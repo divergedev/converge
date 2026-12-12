@@ -96,6 +96,12 @@ func TestClient_WorkflowStartQueryAndAbort(t *testing.T) {
 	if _, err := c.StartJanitor(ctx, "", workflows.JanitorInput{}); err == nil {
 		t.Fatal("expected error for missing janitor runID")
 	}
+	if _, err := c.StartAbortChange(ctx, workflows.AbortChangeInput{ChangeID: "42"}); err == nil {
+		t.Fatal("expected error for missing AbortChangeInput RepoPath")
+	}
+	if _, err := c.StartAbortChange(ctx, workflows.AbortChangeInput{RepoPath: "org/app"}); err == nil {
+		t.Fatal("expected error for missing AbortChangeInput ChangeID")
+	}
 
 	run, err := c.StartRepoTask(ctx, workflows.RepoTaskInput{
 		Order:    converge.WorkOrder{RunID: "r1"},
@@ -120,8 +126,28 @@ func TestClient_WorkflowStartQueryAndAbort(t *testing.T) {
 		t.Fatalf("StartJanitor got run=%v err=%v", janRun, err)
 	}
 
-	if len(ft.execs) != 4 {
-		t.Fatalf("expected 4 workflow executions, got %d", len(ft.execs))
+	abortRun, err := c.StartAbortChange(ctx, workflows.AbortChangeInput{
+		Order:    converge.WorkOrder{RunID: "a1"},
+		RepoPath: "org/app",
+		ChangeID: "42",
+		Branch:   "converge/r1",
+		Reason:   "operator abort",
+		Actor:    "alice",
+	})
+	if err != nil || abortRun.GetID() != "converge-abort-a1" {
+		t.Fatalf("StartAbortChange got run=%v err=%v", abortRun, err)
+	}
+
+	abortFallbackRun, err := c.StartAbortChange(ctx, workflows.AbortChangeInput{
+		RepoPath: "org/app",
+		ChangeID: "99",
+	})
+	if err != nil || abortFallbackRun.GetID() != "converge-abort-org-app-99" {
+		t.Fatalf("StartAbortChange fallback ID got run=%v err=%v", abortFallbackRun, err)
+	}
+
+	if len(ft.execs) != 6 {
+		t.Fatalf("expected 6 workflow executions, got %d", len(ft.execs))
 	}
 	for _, ex := range ft.execs {
 		if ex.opts.TaskQueue != defaultTaskQueue {

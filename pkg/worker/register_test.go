@@ -32,6 +32,7 @@ func TestRegister_RegistersAllWorkflowsAndActivities(t *testing.T) {
 	wantWorkflows := []interface{}{
 		workflows.RepoWriteLeaseWorkflow,
 		workflows.RepoTaskWorkflow,
+		workflows.AbortChangeWorkflow,
 		workflows.StagedTaskWorkflow,
 		workflows.FleetRolloutWorkflow,
 		workflows.FactoryRunWorkflow,
@@ -63,8 +64,8 @@ func TestRegister_NilSafety(t *testing.T) {
 
 	reg := &fakeRegistry{}
 	Register(reg, nil)
-	if len(reg.workflowPtrs) != 6 {
-		t.Fatalf("expected 6 workflows even when acts is nil, got %d", len(reg.workflowPtrs))
+	if len(reg.workflowPtrs) != 7 {
+		t.Fatalf("expected 7 workflows even when acts is nil, got %d", len(reg.workflowPtrs))
 	}
 	if len(reg.activities) != 0 {
 		t.Fatalf("expected 0 activity registrations when acts is nil, got %d", len(reg.activities))

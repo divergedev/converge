@@ -24,6 +24,7 @@ type SandboxRequest struct {
 	Driver         string
 	Model          string
 	Command        string
+	PoolRef        string
 }
 
 // SandboxResult captures the sandbox execution outcome prior to out-of-band diff inspection.

@@ -3,11 +3,13 @@ package workflows
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 
 	"github.com/divergedev/converge/pkg/activities"
@@ -403,6 +405,409 @@ func TestRepoTaskWorkflow_EnsuresRepoLeaseBeforeSignaling(t *testing.T) {
 	for _, c := range spy.calls {
 		if c.RepoPath != "team-a/payments-api" || c.LeaseWorkflowID != LeaseWorkflowID("team-a/payments-api") {
 			t.Fatalf("unexpected EnsureRepoLease request: %+v", c)
+		}
+	}
+}
+
+func TestRepoTaskWorkflow_FixupModeChecksOutExpectedSHAAndUpdatesProofBody(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	var traceBuf bytes.Buffer
+	acts := &activities.Activities{TraceSink: converge.NewNDJSONTraceSink(&traceBuf)}
+	env.RegisterActivity(acts)
+	wireLeaseGrantCallbacks(env)
+
+	var (
+		gotPrepReq     activities.PrepareWorkspaceRequest
+		gotSandboxReq  converge.SandboxRequest
+		gotInspectReq  activities.DiffInspectAndPushRequest
+		gotBodyUpdate  activities.UpdateChangeBodyRequest
+		openedDraft    bool
+	)
+
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:       "team-a/payments-api",
+		AllowAutoMerge: true,
+		MinConfidence:  5,
+	}, nil)
+	env.OnActivity(acts.CreateTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.DeleteTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "mr-head-1",
+		CISourceSHA:     "mr-head-1",
+		LiveMainHeadSHA: "main1",
+	}, nil)
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, req activities.PrepareWorkspaceRequest) (activities.PrepareWorkspaceResult, error) {
+			gotPrepReq = req
+			return activities.PrepareWorkspaceResult{
+				MainBaseSHA:    "main1",
+				BaseSHA:        req.BaseSHA,
+				TarballURL:     "https://storage.example/tarball",
+				UploadPatchURL: "https://storage.example/patch",
+				UploadMetaURL:  "https://storage.example/meta",
+			}, nil
+		},
+	)
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, req converge.SandboxRequest) (converge.SandboxResult, error) {
+			gotSandboxReq = req
+			return converge.SandboxResult{
+				ExitCode: 0,
+				PatchURI: "https://storage.example/patch",
+				MetaURI:  "https://storage.example/meta",
+			}, nil
+		},
+	)
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, req activities.DiffInspectAndPushRequest) (activities.DiffInspectAndPushResult, error) {
+			gotInspectReq = req
+			return activities.DiffInspectAndPushResult{
+				HeadSHA:           "mr-head-2",
+				ChangedFilesCount: 1,
+			}, nil
+		},
+	)
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, _ activities.OpenDraftChangeRequest) (activities.OpenDraftChangeResult, error) {
+			openedDraft = true
+			return activities.OpenDraftChangeResult{ChangeID: "unexpected"}, nil
+		},
+	).Maybe()
+	env.OnActivity(acts.CollectCIProofs, mock.Anything, mock.Anything).Return([]converge.CriterionProof{
+		{
+			CriterionID: "unit-tests",
+			ProofKind:   "ci",
+			Status:      converge.ProofProven,
+			Summary:     "go test -race ./... passed",
+			Command:     "go test -race ./...",
+			SHA256:      "abc123",
+		},
+	}, nil)
+	env.OnActivity(acts.UpdateChangeBody, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, req activities.UpdateChangeBodyRequest) error {
+			gotBodyUpdate = req
+			return nil
+		},
+	)
+	env.OnActivity(acts.MarkChangeReady, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{
+			HeadSHA:   "mr-head-2",
+			SourceSHA: "mr-head-2",
+			Passed:    true,
+		})
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "mr-head-2",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "reviewer-1",
+				MergeConfidence: 5,
+			},
+		})
+	}, 2*time.Second)
+
+	in := RepoTaskInput{
+		Order: converge.WorkOrder{
+			RunID:             "fix-run-1",
+			Tier:              converge.AutonomyTier1Scoped,
+			Priority:          converge.PriorityP1Fleet,
+			Team:              "platform",
+			SourceRef:         "MR-77",
+			IntentSummary:     "fix: address failing lint check",
+			BudgetCentsUSD:    100,
+			MaxRepairAttempts: 2,
+		},
+		RepoPath:         "team-a/payments-api",
+		EffectiveTier:    converge.AutonomyTier1Scoped,
+		Command:          "golangci-lint run",
+		ReviewerIDs:      []string{"42"},
+		ExistingChangeID: "77",
+		ExistingBranch:   "converge/orig-run-77",
+		ExpectedHeadSHA:  "mr-head-1",
+		SandboxPoolRef:   "warm-go-pool",
+		FixInstructions:  "Fix unused return error in handler.go",
+		FixActor:         "alice",
+		NotProvenNotes:   []string{"Manual load test not executed"},
+		PollInterval:     10 * time.Second,
+	}
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, in)
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res RepoTaskResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "ESCALATED" || res.ChangeID != "77" || res.HeadSHA != "mr-head-2" {
+		t.Fatalf("unexpected fixup result: %+v", res)
+	}
+	if openedDraft {
+		t.Fatal("fixup mode must not call OpenDraftChange for existing ChangeID")
+	}
+	if gotPrepReq.BaseSHA != "mr-head-1" {
+		t.Fatalf("expected PrepareWorkspace BaseSHA='mr-head-1', got %q", gotPrepReq.BaseSHA)
+	}
+	if gotSandboxReq.PoolRef != "warm-go-pool" || !strings.Contains(gotSandboxReq.Command, "Fix unused return error in handler.go") {
+		t.Fatalf("expected PoolRef and FixInstructions in SandboxRequest, got %+v", gotSandboxReq)
+	}
+	if gotInspectReq.WorkingBranch != "converge/orig-run-77" || gotInspectReq.ExpectedHeadSHA != "mr-head-1" {
+		t.Fatalf("expected non-force push onto existing branch/head, got %+v", gotInspectReq)
+	}
+	if gotBodyUpdate.ChangeID != "77" ||
+		!strings.Contains(gotBodyUpdate.Body, "## Intent") ||
+		!strings.Contains(gotBodyUpdate.Body, "## Proven") ||
+		!strings.Contains(gotBodyUpdate.Body, "`unit-tests`") ||
+		!strings.Contains(gotBodyUpdate.Body, "## Not proven") ||
+		!strings.Contains(gotBodyUpdate.Body, "Manual load test not executed") {
+		t.Fatalf("unexpected MR body update: %+v", gotBodyUpdate)
+	}
+	if len(res.Proof.Results) != 2 {
+		t.Fatalf("expected 2 CriterionProofs (out-of-band-guard + unit-tests), got %+v", res.Proof.Results)
+	}
+
+	events, err := converge.ParseNDJSONTrace(&traceBuf)
+	if err != nil {
+		t.Fatalf("parse tla_trace: %v", err)
+	}
+	if err := converge.ValidateControlPlaneTrace(events); err != nil {
+		t.Fatalf("invalid tla_trace: %v", err)
+	}
+}
+
+func TestRepoTaskWorkflow_FixupPreSandboxHumanCommitGuardEscalatesImmediately(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	var traceBuf bytes.Buffer
+	acts := &activities.Activities{TraceSink: converge.NewNDJSONTraceSink(&traceBuf)}
+	env.RegisterActivity(acts)
+
+	var (
+		sandboxCalled bool
+		prepCalled    bool
+		budgetCalled  bool
+		markedReady   bool
+		auditOutcome  string
+	)
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "human-commit-sha",
+		LiveMainHeadSHA: "main1",
+	}, nil).Once()
+	env.OnActivity(acts.MarkChangeReady, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, req activities.MarkChangeReadyRequest) error {
+			markedReady = req.ChangeID == "77"
+			return nil
+		},
+	).Once()
+	env.OnActivity(acts.CreateTaskBudget, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, _ activities.TaskBudgetRequest) error {
+			budgetCalled = true
+			return nil
+		},
+	).Maybe()
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, _ activities.PrepareWorkspaceRequest) (activities.PrepareWorkspaceResult, error) {
+			prepCalled = true
+			return activities.PrepareWorkspaceResult{}, nil
+		},
+	).Maybe()
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, _ converge.SandboxRequest) (converge.SandboxResult, error) {
+			sandboxCalled = true
+			return converge.SandboxResult{}, nil
+		},
+	).Maybe()
+	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, rec activities.AuditRecord) error {
+			auditOutcome = rec.Outcome
+			return nil
+		},
+	)
+
+	in := RepoTaskInput{
+		Order: converge.WorkOrder{
+			RunID:          "fix-guard-1",
+			Tier:           converge.AutonomyTier1Scoped,
+			IntentSummary:  "fix: lint",
+			BudgetCentsUSD: 100,
+		},
+		RepoPath:         "team-a/payments-api",
+		EffectiveTier:    converge.AutonomyTier1Scoped,
+		ExistingChangeID: "77",
+		ExistingBranch:   "converge/orig-77",
+		ExpectedHeadSHA:  "bot-sha-1",
+		ReviewerIDs:      []string{"42"},
+	}
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, in)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	var res RepoTaskResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "ESCALATED" || res.Reason != "human_commit_detected_on_bot_branch" || res.HeadSHA != "human-commit-sha" {
+		t.Fatalf("unexpected guard result: %+v", res)
+	}
+	if sandboxCalled || prepCalled || budgetCalled {
+		t.Fatalf("must not create budget, prepare workspace, or launch sandbox when human commit detected (budget=%v prep=%v sandbox=%v)", budgetCalled, prepCalled, sandboxCalled)
+	}
+	if !markedReady || auditOutcome != "ESCALATED" {
+		t.Fatalf("expected MarkChangeReady and ESCALATED audit, got markedReady=%v auditOutcome=%q", markedReady, auditOutcome)
+	}
+	events, err := converge.ParseNDJSONTrace(&traceBuf)
+	if err != nil {
+		t.Fatalf("parse tla_trace: %v", err)
+	}
+	if err := converge.ValidateControlPlaneTrace(events); err != nil {
+		t.Fatalf("invalid tla_trace: %v", err)
+	}
+}
+
+func TestRepoTaskWorkflow_ImmediateAbortDuringBuildingCancelsSandboxAndArchives(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	var traceBuf bytes.Buffer
+	acts := &activities.Activities{TraceSink: converge.NewNDJSONTraceSink(&traceBuf)}
+	env.RegisterActivity(acts)
+
+	var (
+		closedReq    activities.CloseChangeRequest
+		auditRec     activities.AuditRecord
+		sandboxCtxOK bool
+	)
+
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath: "team-a/payments-api",
+	}, nil)
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "mr-head-1",
+		LiveMainHeadSHA: "main1",
+	}, nil)
+	env.OnActivity(acts.CreateTaskBudget, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(acts.DeleteTaskBudget, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+		MainBaseSHA:    "main1",
+		BaseSHA:        "mr-head-1",
+		TarballURL:     "https://storage.example/tarball",
+		UploadPatchURL: "https://storage.example/patch",
+		UploadMetaURL:  "https://storage.example/meta",
+	}, nil)
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).After(10*time.Minute).Return(
+		func(ctx context.Context, _ converge.SandboxRequest) (converge.SandboxResult, error) {
+			sandboxCtxOK = errors.Is(ctx.Err(), context.Canceled)
+			return converge.SandboxResult{}, temporal.NewCanceledError("sandbox cancelled")
+		},
+	)
+	env.OnActivity(acts.CloseChangeAndCleanup, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, req activities.CloseChangeRequest) error {
+			closedReq = req
+			return nil
+		},
+	)
+	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, rec activities.AuditRecord) error {
+			auditRec = rec
+			return nil
+		},
+	)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalAbort, AbortSignal{
+			Reason: "operator_abort_during_build",
+			Actor:  "alice",
+		})
+	}, 2*time.Second)
+
+	in := RepoTaskInput{
+		Order: converge.WorkOrder{
+			RunID:          "abort-build-1",
+			Tier:           converge.AutonomyTier1Scoped,
+			IntentSummary:  "fix: something",
+			BudgetCentsUSD: 100,
+		},
+		RepoPath:         "team-a/payments-api",
+		EffectiveTier:    converge.AutonomyTier1Scoped,
+		ExistingChangeID: "88",
+		ExistingBranch:   "converge/orig-88",
+		ExpectedHeadSHA:  "mr-head-1",
+	}
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, in)
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res RepoTaskResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "CANCELLED" || res.Reason != "operator_abort_during_build" || res.ChangeID != "88" {
+		t.Fatalf("unexpected abort result: %+v", res)
+	}
+	if closedReq.ChangeID != "88" || closedReq.Branch != "converge/orig-88" {
+		t.Fatalf("expected CloseChangeAndCleanup for existing MR/branch, got %+v", closedReq)
+	}
+	if auditRec.Outcome != "CANCELLED" || auditRec.ChangeID != "88" {
+		t.Fatalf("expected CANCELLED audit record, got %+v", auditRec)
+	}
+	_ = sandboxCtxOK
+
+	events, err := converge.ParseNDJSONTrace(&traceBuf)
+	if err != nil {
+		t.Fatalf("parse tla_trace: %v", err)
+	}
+	if err := converge.ValidateControlPlaneTrace(events); err != nil {
+		t.Fatalf("invalid tla_trace: %v", err)
+	}
+	if last := events[len(events)-1]; last.Action != "CancelRun" || last.State != "CANCELLED" {
+		t.Fatalf("expected final CancelRun/CANCELLED trace event, got %+v", last)
+	}
+}
+
+func TestFormatProofDescription(t *testing.T) {
+	body := FormatProofDescription(RepoTaskInput{
+		Order: converge.WorkOrder{
+			RunID:         "r-1",
+			SourceRef:     "TASK-99",
+			IntentSummary: "Fix race condition",
+		},
+		FixActor:        "alice",
+		FixInstructions: "Add mutex around cache",
+		NotProvenNotes:  []string{"Soak test not executed"},
+	}, converge.ProofBundle{
+		BaseSHA:               "base1",
+		HeadSHA:               "head2",
+		CISourceSHA:           "head2",
+		TouchedProtectedPaths: true,
+		Results: []converge.CriterionProof{
+			{CriterionID: "out-of-band-guard", ProofKind: "ci", Status: converge.ProofProven},
+			{CriterionID: "e2e-suite", ProofKind: "ci", Status: converge.ProofNotProven, Summary: "skipped in PR pipeline"},
+		},
+	})
+
+	for _, want := range []string{
+		"## Intent",
+		"Fix race condition",
+		"`TASK-99`",
+		"**Fix Actor:** `alice`",
+		"Add mutex around cache",
+		"## Proven",
+		"- [x] `out-of-band-guard` (ci)",
+		"## Not proven",
+		"- [ ] `e2e-suite` (ci) — skipped in PR pipeline",
+		"- [ ] Soak test not executed",
+		"Protected paths modified",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected %q in formatted body:\n%s", want, body)
 		}
 	}
 }

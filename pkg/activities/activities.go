@@ -109,6 +109,16 @@ type LeaseEnsurer interface {
 	EnsureRepoLease(ctx context.Context, repoPath, leaseWorkflowID string) error
 }
 
+// ChangeBodyUpdater updates the description body of an existing pull/merge request.
+type ChangeBodyUpdater interface {
+	UpdateChangeBody(ctx context.Context, repoPath, changeID, body string) error
+}
+
+// ProofCollector collects CI-backed criterion proofs for a passing change head SHA.
+type ProofCollector interface {
+	CollectCIProofs(ctx context.Context, repoPath, changeID, headSHA string) ([]converge.CriterionProof, error)
+}
+
 const defaultSandboxHeartbeatInterval = 30 * time.Second
 
 // Activities hosts stateless Temporal activity implementations with injected dependencies.
@@ -124,6 +134,8 @@ type Activities struct {
 	Digest                   DigestReporter
 	Auditor                  AuditArchiver
 	LeaseEnsurer             LeaseEnsurer
+	BodyUpdater              ChangeBodyUpdater
+	ProofCollector           ProofCollector
 	TraceSink                converge.TraceSink
 	Janitor                  JanitorSweeper
 	OnAudit                  func(rec AuditRecord)
@@ -417,6 +429,36 @@ func (a *Activities) CloseChangeAndCleanup(ctx context.Context, req CloseChangeR
 		return nil
 	}
 	return a.Poller.CloseChange(ctx, req.RepoPath, req.ChangeID, req.Branch, req.Reason)
+}
+
+// UpdateChangeBodyRequest updates the body/description of an existing change request.
+type UpdateChangeBodyRequest struct {
+	RepoPath string `json:"repoPath"`
+	ChangeID string `json:"changeId"`
+	Body     string `json:"body"`
+}
+
+// UpdateChangeBody updates the change request description when a BodyUpdater is configured.
+func (a *Activities) UpdateChangeBody(ctx context.Context, req UpdateChangeBodyRequest) error {
+	if a.BodyUpdater == nil {
+		return nil
+	}
+	return a.BodyUpdater.UpdateChangeBody(ctx, req.RepoPath, req.ChangeID, req.Body)
+}
+
+// CollectCIProofsRequest requests CI-verified criterion proofs for a change head SHA.
+type CollectCIProofsRequest struct {
+	RepoPath string `json:"repoPath"`
+	ChangeID string `json:"changeId"`
+	HeadSHA  string `json:"headSha"`
+}
+
+// CollectCIProofs gathers CI-backed criterion proofs when a ProofCollector is configured.
+func (a *Activities) CollectCIProofs(ctx context.Context, req CollectCIProofsRequest) ([]converge.CriterionProof, error) {
+	if a.ProofCollector == nil {
+		return nil, nil
+	}
+	return a.ProofCollector.CollectCIProofs(ctx, req.RepoPath, req.ChangeID, req.HeadSHA)
 }
 
 // PublishWaveDigest consolidates failed wave items into one tracking issue.

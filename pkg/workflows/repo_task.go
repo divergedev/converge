@@ -21,17 +21,24 @@ const (
 
 // RepoTaskInput supplies all bounded inputs for executing a single repository work order.
 type RepoTaskInput struct {
-	Order              converge.WorkOrder `json:"order"`
-	RepoPath           string             `json:"repoPath"`
-	EffectiveTier      converge.AutonomyTier `json:"effectiveTier"`
-	CodemodOnly        bool               `json:"codemodOnly"`
-	Command            string             `json:"command,omitempty"`
-	Model              string             `json:"model,omitempty"`
-	ReviewerIDs        []string           `json:"reviewerIds,omitempty"`
-	LeaseWorkflowID    string             `json:"leaseWorkflowId,omitempty"`
-	PollInterval       time.Duration      `json:"pollInterval,omitempty"`
-	LeaseWaitTimeout   time.Duration      `json:"leaseWaitTimeout,omitempty"`
-	VerifyTimeout      time.Duration      `json:"verifyTimeout,omitempty"`
+	Order            converge.WorkOrder    `json:"order"`
+	RepoPath         string                `json:"repoPath"`
+	EffectiveTier    converge.AutonomyTier `json:"effectiveTier"`
+	CodemodOnly      bool                  `json:"codemodOnly"`
+	Command          string                `json:"command,omitempty"`
+	Model            string                `json:"model,omitempty"`
+	ReviewerIDs      []string              `json:"reviewerIds,omitempty"`
+	LeaseWorkflowID  string                `json:"leaseWorkflowId,omitempty"`
+	PollInterval     time.Duration         `json:"pollInterval,omitempty"`
+	LeaseWaitTimeout time.Duration         `json:"leaseWaitTimeout,omitempty"`
+	VerifyTimeout    time.Duration         `json:"verifyTimeout,omitempty"`
+	ExistingChangeID string                `json:"existingChangeId,omitempty"`
+	ExistingBranch   string                `json:"existingBranch,omitempty"`
+	ExpectedHeadSHA  string                `json:"expectedHeadSha,omitempty"`
+	SandboxPoolRef   string                `json:"sandboxPoolRef,omitempty"`
+	FixInstructions  string                `json:"fixInstructions,omitempty"`
+	FixActor         string                `json:"fixActor,omitempty"`
+	NotProvenNotes   []string              `json:"notProvenNotes,omitempty"`
 }
 
 // RepoTaskResult captures the terminal outcome of RepoTaskWorkflow.
@@ -94,11 +101,16 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		leaseWFID = LeaseWorkflowID(in.RepoPath)
 	}
 	workingBranch := fmt.Sprintf("converge/%s", in.Order.RunID)
+	if trimmedBranch := strings.TrimSpace(in.ExistingBranch); trimmedBranch != "" {
+		workingBranch = trimmedBranch
+	}
 
 	snap := TaskStateSnapshot{
 		RunID:    in.Order.RunID,
 		RepoPath: in.RepoPath,
 		State:    "INIT",
+		ChangeID: strings.TrimSpace(in.ExistingChangeID),
+		HeadSHA:  strings.TrimSpace(in.ExpectedHeadSHA),
 	}
 	if err := workflow.SetQueryHandler(ctx, QueryTaskState, func() (TaskStateSnapshot, error) {
 		return snap, nil
@@ -247,6 +259,37 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		return res, nil
 	}
 
+	// Pre-sandbox human-commit safety guard for fixup runs targeting an existing change request.
+	if snap.ChangeID != "" && snap.HeadSHA != "" {
+		var liveStart converge.MergeState
+		if err := workflow.ExecuteActivity(shortCtx, actRef.GetLiveMergeState, activities.PollChangeStatusRequest{
+			RepoPath: in.RepoPath,
+			ChangeID: snap.ChangeID,
+		}).Get(ctx, &liveStart); err != nil {
+			return RepoTaskResult{}, err
+		}
+		if liveStart.ChangeHeadSHA != "" && liveStart.ChangeHeadSHA != snap.HeadSHA {
+			_ = workflow.ExecuteActivity(shortCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+				RepoPath:    in.RepoPath,
+				ChangeID:    snap.ChangeID,
+				ReviewerIDs: in.ReviewerIDs,
+			}).Get(ctx, nil)
+			snap.State = "ESCALATED"
+			emitTrace(shortCtx, "EscalateDraft", "ESCALATED", 0, 0)
+			res = RepoTaskResult{
+				RunID:    in.Order.RunID,
+				RepoPath: in.RepoPath,
+				Outcome:  "ESCALATED",
+				ChangeID: snap.ChangeID,
+				HeadSHA:  liveStart.ChangeHeadSHA,
+				Attempts: 0,
+				Reason:   "human_commit_detected_on_bot_branch",
+				Proof:    proof,
+			}
+			return res, nil
+		}
+	}
+
 	var policy converge.RepoPolicy
 	if err := workflow.ExecuteActivity(shortCtx, actRef.ResolveRepoPolicy, activities.ResolveRepoPolicyRequest{
 		RepoPath: in.RepoPath,
@@ -276,11 +319,15 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		snap.Attempts = attempt
 
-		var ws activities.PrepareWorkspaceResult
-		if err := workflow.ExecuteActivity(shortCtx, actRef.PrepareWorkspace, activities.PrepareWorkspaceRequest{
+		prepReq := activities.PrepareWorkspaceRequest{
 			RunID:    in.Order.RunID,
 			RepoPath: in.RepoPath,
-		}).Get(ctx, &ws); err != nil {
+		}
+		if snap.ChangeID != "" && snap.HeadSHA != "" {
+			prepReq.BaseSHA = snap.HeadSHA
+		}
+		var ws activities.PrepareWorkspaceResult
+		if err := workflow.ExecuteActivity(shortCtx, actRef.PrepareWorkspace, prepReq).Get(ctx, &ws); err != nil {
 			return RepoTaskResult{}, err
 		}
 		proof.BaseSHA = ws.BaseSHA
@@ -289,8 +336,8 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		snap.State = "BUILDING"
 		emitTrace(shortCtx, startBuildAction(attempt), "BUILDING", attempt, 0)
 
-		var sbRes converge.SandboxResult
-		if err := workflow.ExecuteActivity(sandboxCtx, actRef.ExecuteSandbox, converge.SandboxRequest{
+		sbCtx, cancelSB := workflow.WithCancel(sandboxCtx)
+		sbFuture := workflow.ExecuteActivity(sbCtx, actRef.ExecuteSandbox, converge.SandboxRequest{
 			RunID:          in.Order.RunID,
 			RepoPath:       in.RepoPath,
 			BaseSHA:        ws.BaseSHA,
@@ -300,16 +347,77 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			CodemodOnly:    in.CodemodOnly,
 			Driver:         in.Order.Driver,
 			Model:          in.Model,
-			Command:        buildSandboxCommand(in.Command, lastDiagnostic),
-		}).Get(ctx, &sbRes); err != nil {
-			if temporal.IsCanceledError(err) {
-				snap.State = "CANCELLED"
-				emitTrace(shortCtx, "CancelRun", "CANCELLED", attempt, 0)
-				res = RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "CANCELLED", Attempts: attempt, Reason: "cancelled"}
-				return res, nil
+			PoolRef:        in.SandboxPoolRef,
+			Command:        buildSandboxCommand(in.Command, in.FixInstructions, lastDiagnostic, attempt),
+		})
+
+		var (
+			sbRes      converge.SandboxResult
+			sbErr      error
+			sbSettled  bool
+			sbAborted  bool
+			sbAbortWhy string
+		)
+		for !sbSettled {
+			sel := workflow.NewSelector(ctx)
+			sel.AddFuture(sbFuture, func(f workflow.Future) {
+				sbErr = f.Get(ctx, &sbRes)
+				sbSettled = true
+			})
+			if !sbAborted {
+				sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
+					var sig AbortSignal
+					c.Receive(ctx, &sig)
+					sbAborted = true
+					sbAbortWhy = strings.TrimSpace(sig.Reason)
+					cancelSB()
+				})
+				sel.AddReceive(ctx.Done(), func(c workflow.ReceiveChannel, _ bool) {
+					c.Receive(ctx, nil)
+					sbAborted = true
+					sbAbortWhy = "workflow_cancelled"
+					cancelSB()
+				})
 			}
+			sel.Select(ctx)
+		}
+		cancelSB()
+
+		if sbAborted || temporal.IsCanceledError(sbErr) {
+			reason := sbAbortWhy
+			if reason == "" {
+				reason = "cancelled"
+			}
+			closeCtx := shortCtx
+			if ctx.Err() != nil {
+				disconnCtx, _ := workflow.NewDisconnectedContext(ctx)
+				closeCtx = workflow.WithActivityOptions(disconnCtx, shortOpts)
+			}
+			snap.State = "CANCELLED"
+			emitTrace(closeCtx, "CancelRun", "CANCELLED", attempt, 0)
+			if snap.ChangeID != "" {
+				_ = workflow.ExecuteActivity(closeCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
+					RepoPath: in.RepoPath,
+					ChangeID: snap.ChangeID,
+					Branch:   branchForCleanup(workingBranch),
+					Reason:   reason,
+				}).Get(closeCtx, nil)
+			}
+			res = RepoTaskResult{
+				RunID:    in.Order.RunID,
+				RepoPath: in.RepoPath,
+				Outcome:  "CANCELLED",
+				ChangeID: snap.ChangeID,
+				HeadSHA:  snap.HeadSHA,
+				Attempts: attempt,
+				Reason:   reason,
+				Proof:    proof,
+			}
+			return res, nil
+		}
+		if sbErr != nil {
 			lastFailureDigest = fmt.Sprintf("sandbox_err_%d", attempt)
-			lastDiagnostic = err.Error()
+			lastDiagnostic = sbErr.Error()
 			continue
 		}
 
@@ -508,17 +616,22 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		cancelVerifyDeadline()
 
 		if aborted {
+			closeCtx := shortCtx
+			if ctx.Err() != nil {
+				disconnCtx, _ := workflow.NewDisconnectedContext(ctx)
+				closeCtx = workflow.WithActivityOptions(disconnCtx, shortOpts)
+			}
 			snap.State = "CANCELLED"
-			emitTrace(shortCtx, "CancelRun", "CANCELLED", attempt, 0)
+			emitTrace(closeCtx, "CancelRun", "CANCELLED", attempt, 0)
 			if snap.ChangeID != "" {
-				_ = workflow.ExecuteActivity(shortCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
+				_ = workflow.ExecuteActivity(closeCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
 					RepoPath: in.RepoPath,
 					ChangeID: snap.ChangeID,
-					Branch:   workingBranch,
+					Branch:   branchForCleanup(workingBranch),
 					Reason:   abortMsg,
-				}).Get(ctx, nil)
+				}).Get(closeCtx, nil)
 			}
-			res = RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "CANCELLED", ChangeID: snap.ChangeID, Attempts: attempt, Reason: abortMsg, Proof: proof}
+			res = RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "CANCELLED", ChangeID: snap.ChangeID, HeadSHA: snap.HeadSHA, Attempts: attempt, Reason: abortMsg, Proof: proof}
 			return res, nil
 		}
 
@@ -542,7 +655,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			_ = workflow.ExecuteActivity(shortCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
 				RepoPath: in.RepoPath,
 				ChangeID: snap.ChangeID,
-				Branch:   workingBranch,
+				Branch:   branchForCleanup(workingBranch),
 				Reason:   "tier0_ci_failed_consolidated_to_digest",
 			}).Get(ctx, nil)
 			snap.State = "ESCALATED"
@@ -579,6 +692,23 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			Proof:    proof,
 		}
 		return res, nil
+	}
+
+	var ciProofs []converge.CriterionProof
+	if err := workflow.ExecuteActivity(shortCtx, actRef.CollectCIProofs, activities.CollectCIProofsRequest{
+		RepoPath: in.RepoPath,
+		ChangeID: snap.ChangeID,
+		HeadSHA:  snap.HeadSHA,
+	}).Get(ctx, &ciProofs); err == nil && len(ciProofs) > 0 {
+		proof.Results = append(proof.Results, ciProofs...)
+	}
+
+	if snap.ChangeID != "" {
+		_ = workflow.ExecuteActivity(shortCtx, actRef.UpdateChangeBody, activities.UpdateChangeBodyRequest{
+			RepoPath: in.RepoPath,
+			ChangeID: snap.ChangeID,
+			Body:     FormatProofDescription(in, proof),
+		}).Get(ctx, nil)
 	}
 
 	emitTrace(shortCtx, "RecordReview", "PUBLISHED", snap.Attempts, 0)
@@ -716,11 +846,148 @@ func startBuildAction(attempt int) string {
 	return "RetryBuild"
 }
 
-func buildSandboxCommand(baseCmd, priorDiag string) string {
-	if strings.TrimSpace(priorDiag) == "" {
+func buildSandboxCommand(baseCmd, fixInstructions, priorDiag string, attempt int) string {
+	hasFix := attempt == 1 && strings.TrimSpace(fixInstructions) != ""
+	hasDiag := strings.TrimSpace(priorDiag) != ""
+	if !hasFix && !hasDiag {
 		return baseCmd
 	}
-	return strings.TrimSpace(baseCmd + "\n# Prior CI failure diagnostic:\n" + priorDiag)
+	cmd := strings.TrimSpace(baseCmd)
+	if hasFix {
+		fixBlock := "# Fix instructions:\n" + strings.TrimSpace(fixInstructions)
+		if cmd != "" {
+			cmd += "\n" + fixBlock
+		} else {
+			cmd = fixBlock
+		}
+	}
+	if hasDiag {
+		diagBlock := "# Prior CI failure diagnostic:\n" + strings.TrimSpace(priorDiag)
+		if cmd != "" {
+			cmd += "\n" + diagBlock
+		} else {
+			cmd = diagBlock
+		}
+	}
+	return cmd
+}
+
+// FormatProofDescription renders a structured markdown description containing Intent,
+// Proven criteria, and Not proven items for the change request body.
+func FormatProofDescription(in RepoTaskInput, proof converge.ProofBundle) string {
+	var b strings.Builder
+
+	b.WriteString("## Intent\n\n")
+	intent := strings.TrimSpace(in.Order.IntentSummary)
+	if intent == "" {
+		intent = "Automated repository change"
+	}
+	b.WriteString(intent)
+	b.WriteString("\n\n")
+	fmt.Fprintf(&b, "- **Run ID:** `%s`\n", strings.TrimSpace(in.Order.RunID))
+	if src := strings.TrimSpace(in.Order.SourceRef); src != "" {
+		fmt.Fprintf(&b, "- **Source Ref:** `%s`\n", src)
+	}
+	if proof.BaseSHA != "" {
+		fmt.Fprintf(&b, "- **Base SHA:** `%s`\n", proof.BaseSHA)
+	}
+	if proof.HeadSHA != "" {
+		fmt.Fprintf(&b, "- **Head SHA:** `%s`\n", proof.HeadSHA)
+	}
+	if proof.CISourceSHA != "" {
+		fmt.Fprintf(&b, "- **CI Source SHA:** `%s`\n", proof.CISourceSHA)
+	}
+	fmt.Fprintf(&b, "- **Codemod Only:** `%t`\n", proof.CodemodOnly)
+	if actor := strings.TrimSpace(in.FixActor); actor != "" {
+		fmt.Fprintf(&b, "- **Fix Actor:** `%s`\n", actor)
+	}
+	if fix := strings.TrimSpace(in.FixInstructions); fix != "" {
+		fmt.Fprintf(&b, "- **Fix Instructions:** %s\n", fix)
+	}
+
+	b.WriteString("\n## Proven\n\n")
+	provenCount := 0
+	for _, r := range proof.Results {
+		if r.Status != converge.ProofProven {
+			continue
+		}
+		provenCount++
+		writeProofBullet(&b, true, r)
+	}
+	if provenCount == 0 {
+		b.WriteString("- None\n")
+	}
+
+	b.WriteString("\n## Not proven\n\n")
+	notProvenCount := 0
+	for _, r := range proof.Results {
+		if r.Status == converge.ProofProven {
+			continue
+		}
+		notProvenCount++
+		writeProofBullet(&b, false, r)
+	}
+	for _, note := range in.NotProvenNotes {
+		trimmed := strings.TrimSpace(note)
+		if trimmed == "" {
+			continue
+		}
+		notProvenCount++
+		fmt.Fprintf(&b, "- [ ] %s\n", trimmed)
+	}
+	if proof.TouchedProtectedPaths {
+		notProvenCount++
+		b.WriteString("- [ ] Protected paths modified (requires human review)\n")
+	}
+	if notProvenCount == 0 {
+		b.WriteString("- None\n")
+	}
+
+	return b.String()
+}
+
+func writeProofBullet(b *strings.Builder, checked bool, r converge.CriterionProof) {
+	mark := " "
+	if checked {
+		mark = "x"
+	}
+	kind := strings.TrimSpace(r.ProofKind)
+	if kind == "" {
+		kind = string(r.Status)
+	}
+	fmt.Fprintf(b, "- [%s] `%s` (%s)", mark, strings.TrimSpace(r.CriterionID), kind)
+	if summary := strings.TrimSpace(r.Summary); summary != "" {
+		fmt.Fprintf(b, " — %s", summary)
+	}
+	if cmd := strings.TrimSpace(r.Command); cmd != "" {
+		fmt.Fprintf(b, " · command: `%s`", cmd)
+	}
+	if sha := strings.TrimSpace(r.SHA256); sha != "" {
+		fmt.Fprintf(b, " · sha256: `%s`", sha)
+	}
+	if uri := strings.TrimSpace(r.ArtifactURI); uri != "" {
+		fmt.Fprintf(b, " · artifact: `%s`", uri)
+	}
+	b.WriteByte('\n')
+}
+
+func isSafeFactoryBranchToDelete(branch string) bool {
+	b := strings.TrimSpace(branch)
+	if b == "" {
+		return false
+	}
+	lower := strings.ToLower(b)
+	if lower == "main" || lower == "master" || lower == "trunk" || lower == "develop" || lower == "head" {
+		return false
+	}
+	return strings.HasPrefix(b, "converge/") || strings.HasPrefix(b, "factory/")
+}
+
+func branchForCleanup(branch string) string {
+	if isSafeFactoryBranchToDelete(branch) {
+		return strings.TrimSpace(branch)
+	}
+	return ""
 }
 
 func escalationReason(flags activities.ControlFlags, rev converge.ReviewDecision) string {

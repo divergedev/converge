@@ -550,9 +550,13 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	cr.Spec.Repository.UploadPatchURL = req.UploadPatchURL
 	cr.Spec.Repository.UploadMetaURL = req.UploadMetaURL
 
-	usesTemplate := e.poolRef != "" || e.templateRef != ""
+	poolRef := strings.TrimSpace(req.PoolRef)
+	if poolRef == "" {
+		poolRef = e.poolRef
+	}
+	usesTemplate := poolRef != "" || e.templateRef != ""
 	cr.Spec.Sandbox.Provider = e.provider
-	cr.Spec.Sandbox.PoolRef = e.poolRef
+	cr.Spec.Sandbox.PoolRef = poolRef
 	cr.Spec.Sandbox.TemplateRef = e.templateRef
 	if !usesTemplate {
 		cr.Spec.Sandbox.Image = e.image

@@ -66,6 +66,11 @@ func JanitorWorkflowID(runID string) string {
 	return fmt.Sprintf("converge-janitor-%s", strings.TrimSpace(runID))
 }
 
+// AbortChangeWorkflowID returns the deterministic workflow ID for a post-completion abort run.
+func AbortChangeWorkflowID(runID string) string {
+	return fmt.Sprintf("converge-abort-%s", strings.TrimSpace(runID))
+}
+
 func (c *Client) startOptions(id string) sdkclient.StartWorkflowOptions {
 	return sdkclient.StartWorkflowOptions{
 		ID:                    id,
@@ -111,6 +116,23 @@ func (c *Client) StartJanitor(ctx context.Context, runID string, in workflows.Ja
 		return nil, errors.New("janitor runID is required")
 	}
 	return c.temporal.ExecuteWorkflow(ctx, c.startOptions(JanitorWorkflowID(trimmed)), workflows.JanitorWorkflow, in)
+}
+
+// StartAbortChange starts workflows.AbortChangeWorkflow with duplicate-ID rejection.
+func (c *Client) StartAbortChange(ctx context.Context, in workflows.AbortChangeInput) (sdkclient.WorkflowRun, error) {
+	repoPath := strings.TrimSpace(in.RepoPath)
+	if repoPath == "" {
+		return nil, errors.New("AbortChangeInput RepoPath is required")
+	}
+	changeID := strings.TrimSpace(in.ChangeID)
+	if changeID == "" {
+		return nil, errors.New("AbortChangeInput ChangeID is required")
+	}
+	idKey := strings.TrimSpace(in.Order.RunID)
+	if idKey == "" {
+		idKey = fmt.Sprintf("%s-%s", strings.ReplaceAll(strings.Trim(repoPath, "/"), "/", "-"), changeID)
+	}
+	return c.temporal.ExecuteWorkflow(ctx, c.startOptions(AbortChangeWorkflowID(idKey)), workflows.AbortChangeWorkflow, in)
 }
 
 // QueryTaskState reads live state from a running RepoTaskWorkflow.

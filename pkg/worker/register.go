@@ -14,6 +14,7 @@ func Register(r sdkworker.Registry, acts *activities.Activities) {
 	}
 	r.RegisterWorkflow(workflows.RepoWriteLeaseWorkflow)
 	r.RegisterWorkflow(workflows.RepoTaskWorkflow)
+	r.RegisterWorkflow(workflows.AbortChangeWorkflow)
 	r.RegisterWorkflow(workflows.StagedTaskWorkflow)
 	r.RegisterWorkflow(workflows.FleetRolloutWorkflow)
 	r.RegisterWorkflow(workflows.FactoryRunWorkflow)

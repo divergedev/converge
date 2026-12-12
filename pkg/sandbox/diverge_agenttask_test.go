@@ -498,3 +498,68 @@ func TestDivergeAgentTaskExecutor_WatchStreamFallbackCacheAndPreview(t *testing.
 		}
 	})
 }
+
+func TestDivergeAgentTaskExecutor_PoolRefOverride(t *testing.T) {
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL:     "https://k8s.example.invalid",
+		PoolRef:          "default-pool",
+		Image:            "should-be-omitted",
+		RuntimeClassName: "gvisor",
+		EgressBaseURL:    "http://forwarder.factory-system:8080",
+		NonceLookup:      func(string) (string, bool) { return "secret-nonce", true },
+		UseSecretEnv:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Per-request PoolRef overrides executor default PoolRef.
+	overrideCR := exec.buildManifest("converge-pool-override", converge.SandboxRequest{
+		RunID:   "pool-override",
+		PoolRef: "  gpu-pool  ",
+		Command: "go test ./...",
+	})
+	if overrideCR.Spec.Sandbox.PoolRef != "gpu-pool" {
+		t.Fatalf("expected request PoolRef override 'gpu-pool', got %q", overrideCR.Spec.Sandbox.PoolRef)
+	}
+	if overrideCR.Spec.Sandbox.Image != "" || overrideCR.Spec.Sandbox.RuntimeClassName != "" || overrideCR.Spec.Sandbox.EphemeralWorkspace {
+		t.Fatalf("expected inline fields omitted when PoolRef override is active, got %+v", overrideCR.Spec.Sandbox)
+	}
+
+	// Empty request PoolRef falls back to executor default PoolRef.
+	fallbackCR := exec.buildManifest("converge-pool-fallback", converge.SandboxRequest{
+		RunID:   "pool-fallback",
+		PoolRef: "   ",
+		Command: "go test ./...",
+	})
+	if fallbackCR.Spec.Sandbox.PoolRef != "default-pool" {
+		t.Fatalf("expected fallback PoolRef 'default-pool', got %q", fallbackCR.Spec.Sandbox.PoolRef)
+	}
+
+	// Executor with no PoolRef/TemplateRef becomes template-backed when req.PoolRef is set.
+	inlineExec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL:     "https://k8s.example.invalid",
+		Image:            "ghcr.io/divergedev/converge-builder:v0.4.0",
+		RuntimeClassName: "gvisor",
+		EgressBaseURL:    "http://forwarder.factory-system:8080",
+		NonceLookup:      func(string) (string, bool) { return "secret-nonce", true },
+		UseSecretEnv:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	promotedCR := inlineExec.buildManifest("converge-pool-promoted", converge.SandboxRequest{
+		RunID:   "pool-promoted",
+		PoolRef: "warm-rust-pool",
+		Command: "cargo test",
+	})
+	if promotedCR.Spec.Sandbox.PoolRef != "warm-rust-pool" {
+		t.Fatalf("expected promoted PoolRef 'warm-rust-pool', got %q", promotedCR.Spec.Sandbox.PoolRef)
+	}
+	if promotedCR.Spec.Sandbox.Image != "" || promotedCR.Spec.Sandbox.RuntimeClassName != "" || promotedCR.Spec.Sandbox.EphemeralWorkspace {
+		t.Fatalf("expected inline pod fields omitted when req.PoolRef promotes to template, got %+v", promotedCR.Spec.Sandbox)
+	}
+	if len(promotedCR.Spec.Sandbox.SecretEnv) != 0 {
+		t.Fatalf("expected SecretEnv omitted when req.PoolRef promotes to template, got %+v", promotedCR.Spec.Sandbox.SecretEnv)
+	}
+}

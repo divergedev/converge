@@ -225,6 +225,18 @@ func (g *GitLabProvider) MarkChangeReady(ctx context.Context, repoPath, changeID
 	return doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, endpoint, g.headers(), payload, nil)
 }
 
+// UpdateChangeBody updates the merge request description body.
+func (g *GitLabProvider) UpdateChangeBody(ctx context.Context, repoPath, changeID, body string) error {
+	trimmedID := strings.TrimSpace(changeID)
+	if trimmedID == "" {
+		return errors.New("gitlab changeID is required")
+	}
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(trimmedID))
+	return doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, endpoint, g.headers(), map[string]interface{}{
+		"description": body,
+	}, nil)
+}
+
 // AtomicMerge merges an MR iff remote HEAD matches expectedHeadSHA, deleting its source branch.
 func (g *GitLabProvider) AtomicMerge(ctx context.Context, repoPath, changeID, expectedHeadSHA string) error {
 	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/merge")

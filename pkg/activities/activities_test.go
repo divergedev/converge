@@ -119,6 +119,19 @@ func (f *fakeAuditor) Archive(ctx context.Context, rec AuditRecord) error {
 	return nil
 }
 
+type fakeBodyUpdater struct{ updates []string }
+
+func (f *fakeBodyUpdater) UpdateChangeBody(_ context.Context, repoPath, changeID, body string) error {
+	f.updates = append(f.updates, repoPath+"#"+changeID+":"+body)
+	return nil
+}
+
+type fakeProofCollector struct{ proofs []converge.CriterionProof }
+
+func (f fakeProofCollector) CollectCIProofs(_ context.Context, repoPath, changeID, headSHA string) ([]converge.CriterionProof, error) {
+	return f.proofs, nil
+}
+
 type fakeJanitor struct{ calls []string }
 
 func (f *fakeJanitor) SweepOrphanDrafts(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error) {
@@ -199,6 +212,12 @@ func TestActivities_MissingRequiredConfigAndNilOptionalDefaults(t *testing.T) {
 	}
 	if err := empty.CloseChangeAndCleanup(ctx, CloseChangeRequest{}); err != nil {
 		t.Fatal(err)
+	}
+	if err := empty.UpdateChangeBody(ctx, UpdateChangeBodyRequest{RepoPath: "org/repo", ChangeID: "1", Body: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if proofs, err := empty.CollectCIProofs(ctx, CollectCIProofsRequest{RepoPath: "org/repo", ChangeID: "1", HeadSHA: "abc"}); err != nil || proofs != nil {
+		t.Fatalf("unexpected CollectCIProofs nil default: proofs=%v err=%v", proofs, err)
 	}
 	if url, err := empty.PublishWaveDigest(ctx, DigestRequest{}); err != nil || url != "" {
 		t.Fatalf("unexpected digest output: %q %v", url, err)
@@ -307,21 +326,29 @@ func TestActivities_EndToEndDelegation(t *testing.T) {
 	poller := &fakePoller{}
 	auditor := &fakeAuditor{}
 	janitor := &fakeJanitor{}
+	bodyUpdater := &fakeBodyUpdater{}
+	proofCollector := fakeProofCollector{
+		proofs: []converge.CriterionProof{
+			{CriterionID: "ci-unit", ProofKind: "ci", Status: converge.ProofProven, Summary: "go test passed"},
+		},
+	}
 	var traceBuf bytes.Buffer
 
 	var auditOutcomes []string
 	var openedDrafts []string
 	acts := &Activities{
-		VCS:       vcs,
-		Policy:    fakePolicy{},
-		Store:     fakeStore{},
-		Budget:    budget,
-		Control:   fakeControl{flags: ControlFlags{AutoMergePaused: true}},
-		Inspector: fakeInspector{},
-		Poller:    poller,
-		Digest:    fakeDigest{},
-		Auditor:   auditor,
-		TraceSink: converge.NewNDJSONTraceSink(&traceBuf),
+		VCS:            vcs,
+		Policy:         fakePolicy{},
+		Store:          fakeStore{},
+		Budget:         budget,
+		Control:        fakeControl{flags: ControlFlags{AutoMergePaused: true}},
+		Inspector:      fakeInspector{},
+		Poller:         poller,
+		Digest:         fakeDigest{},
+		Auditor:        auditor,
+		BodyUpdater:    bodyUpdater,
+		ProofCollector: proofCollector,
+		TraceSink:      converge.NewNDJSONTraceSink(&traceBuf),
 		Janitor:   janitor,
 		OnAudit: func(rec AuditRecord) {
 			auditOutcomes = append(auditOutcomes, rec.Outcome)
@@ -386,6 +413,12 @@ func TestActivities_EndToEndDelegation(t *testing.T) {
 	}
 	if err := acts.CloseChangeAndCleanup(ctx, CloseChangeRequest{RepoPath: "team/app", ChangeID: "chg-42", Reason: "done"}); err != nil || len(poller.closed) != 1 {
 		t.Fatalf("unexpected close cleanup: closed=%v err=%v", poller.closed, err)
+	}
+	if err := acts.UpdateChangeBody(ctx, UpdateChangeBodyRequest{RepoPath: "team/app", ChangeID: "chg-42", Body: "## Intent"}); err != nil || len(bodyUpdater.updates) != 1 || bodyUpdater.updates[0] != "team/app#chg-42:## Intent" {
+		t.Fatalf("unexpected body update: updates=%v err=%v", bodyUpdater.updates, err)
+	}
+	if proofs, err := acts.CollectCIProofs(ctx, CollectCIProofsRequest{RepoPath: "team/app", ChangeID: "chg-42", HeadSHA: "head-99"}); err != nil || len(proofs) != 1 || proofs[0].CriterionID != "ci-unit" {
+		t.Fatalf("unexpected CollectCIProofs: proofs=%+v err=%v", proofs, err)
 	}
 	if url, err := acts.PublishWaveDigest(ctx, DigestRequest{WaveID: "w1"}); err != nil || url == "" {
 		t.Fatalf("unexpected digest url: %q %v", url, err)
