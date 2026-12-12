@@ -51,8 +51,29 @@ type DivergeAgentTaskConfig struct {
 	EgressProxyNamespace    string
 	EgressProxyPodSelector  map[string]string
 	AllowedEgressCIDRs      []string
+	CacheVolumes            []CacheVolumeConfig
+	Preview                 *PreviewConfig
+	UseWatch                bool
 	OnHeartbeat             func(phase string)
 	Now                     func() time.Time
+}
+
+// CacheVolumeConfig configures a PVC cache mount on an inline AgentTask sandbox.
+type CacheVolumeConfig struct {
+	Name      string
+	ClaimName string
+	MountPath string
+	SubPath   string
+	ReadOnly  *bool
+}
+
+// PreviewConfig enables an ephemeral Diverge preview Environment for holdout verification.
+type PreviewConfig struct {
+	Enabled bool
+	Service string
+	Image   string
+	Port    int32
+	Branch  string
 }
 
 // DivergeAgentTaskExecutor submits, monitors, and reaps divergedev.com/v1alpha1 AgentTask CRs
@@ -78,6 +99,9 @@ type DivergeAgentTaskExecutor struct {
 	egressProxyNamespace   string
 	egressProxyPodSelector map[string]string
 	allowedEgressCIDRs     []string
+	cacheVolumes           []CacheVolumeConfig
+	preview                *PreviewConfig
+	useWatch               bool
 	onHeartbeat            func(phase string)
 	now                    func() time.Time
 }
@@ -149,6 +173,15 @@ func NewDivergeAgentTaskExecutor(cfg DivergeAgentTaskConfig) (*DivergeAgentTaskE
 	if len(cfg.AllowedEgressCIDRs) > 0 {
 		cidrsCopy = append([]string(nil), cfg.AllowedEgressCIDRs...)
 	}
+	var cacheCopy []CacheVolumeConfig
+	if len(cfg.CacheVolumes) > 0 {
+		cacheCopy = append([]CacheVolumeConfig(nil), cfg.CacheVolumes...)
+	}
+	var previewCopy *PreviewConfig
+	if cfg.Preview != nil {
+		cp := *cfg.Preview
+		previewCopy = &cp
+	}
 
 	return &DivergeAgentTaskExecutor{
 		apiServer:              rawURL,
@@ -171,6 +204,9 @@ func NewDivergeAgentTaskExecutor(cfg DivergeAgentTaskConfig) (*DivergeAgentTaskE
 		egressProxyNamespace:   strings.TrimSpace(cfg.EgressProxyNamespace),
 		egressProxyPodSelector: selectorCopy,
 		allowedEgressCIDRs:     cidrsCopy,
+		cacheVolumes:           cacheCopy,
+		preview:                previewCopy,
+		useWatch:               cfg.UseWatch,
 		onHeartbeat:            cfg.OnHeartbeat,
 		now:                    nowFn,
 	}, nil
@@ -181,12 +217,29 @@ type envVarJSON struct {
 	Value string `json:"value"`
 }
 
+type cacheVolumeJSON struct {
+	Name      string `json:"name"`
+	ClaimName string `json:"claimName"`
+	MountPath string `json:"mountPath"`
+	SubPath   string `json:"subPath,omitempty"`
+	ReadOnly  *bool  `json:"readOnly,omitempty"`
+}
+
+type previewSpecJSON struct {
+	Enabled bool   `json:"enabled,omitempty"`
+	Service string `json:"service,omitempty"`
+	Image   string `json:"image,omitempty"`
+	Port    int32  `json:"port,omitempty"`
+	Branch  string `json:"branch,omitempty"`
+}
+
 type agentTaskManifest struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Metadata   struct {
 		Name              string            `json:"name"`
 		Namespace         string            `json:"namespace,omitempty"`
+		ResourceVersion   string            `json:"resourceVersion,omitempty"`
 		Labels            map[string]string `json:"labels,omitempty"`
 		CreationTimestamp string            `json:"creationTimestamp,omitempty"`
 	} `json:"metadata"`
@@ -201,6 +254,7 @@ type agentTaskManifest struct {
 			UploadPatchURL string `json:"uploadPatchURL,omitempty"`
 			UploadMetaURL  string `json:"uploadMetaURL,omitempty"`
 		} `json:"repository"`
+		Preview *previewSpecJSON `json:"preview,omitempty"`
 		Sandbox struct {
 			Provider               string            `json:"provider,omitempty"`
 			PoolRef                string            `json:"poolRef,omitempty"`
@@ -215,14 +269,17 @@ type agentTaskManifest struct {
 			EgressProxyNamespace   string            `json:"egressProxyNamespace,omitempty"`
 			EgressProxyPodSelector map[string]string `json:"egressProxyPodSelector,omitempty"`
 			AllowedEgressCIDRs     []string          `json:"allowedEgressCIDRs,omitempty"`
+			CacheVolumes           []cacheVolumeJSON `json:"cacheVolumes,omitempty"`
 		} `json:"sandbox"`
 	} `json:"spec"`
 	Status struct {
-		Phase             string `json:"phase,omitempty"`
-		Message           string `json:"message,omitempty"`
-		ExitCode          *int32 `json:"exitCode,omitempty"`
-		TerminationReason string `json:"terminationReason,omitempty"`
-		Artifacts         *struct {
+		Phase                  string `json:"phase,omitempty"`
+		Message                string `json:"message,omitempty"`
+		ExitCode               *int32 `json:"exitCode,omitempty"`
+		TerminationReason      string `json:"terminationReason,omitempty"`
+		PreviewEnvironmentName string `json:"previewEnvironmentName,omitempty"`
+		PreviewURL             string `json:"previewURL,omitempty"`
+		Artifacts              *struct {
 			PatchSHA256 string `json:"patchSha256,omitempty"`
 			MetaSHA256  string `json:"metaSha256,omitempty"`
 		} `json:"artifacts,omitempty"`
@@ -233,8 +290,16 @@ type agentTaskList struct {
 	Items []agentTaskManifest `json:"items"`
 }
 
+var errWatchUnsupported = errors.New("kubernetes watch stream unsupported")
+
+type agentTaskWatchEvent struct {
+	Type   string            `json:"type"`
+	Object agentTaskManifest `json:"object"`
+}
+
 // Execute creates an isolated external AgentTask CR (pushMode: "none", ephemeralWorkspace: true),
-// polls until Completed or Failed, and deletes the CR cleanly if ctx is cancelled.
+// observes completion via Watch (with automatic poll fallback) or polling, and deletes the CR cleanly
+// if ctx is cancelled.
 func (e *DivergeAgentTaskExecutor) Execute(ctx context.Context, req converge.SandboxRequest) (converge.SandboxResult, error) {
 	if strings.TrimSpace(req.RunID) == "" {
 		return converge.SandboxResult{}, errors.New("sandbox request requires RunID")
@@ -249,6 +314,101 @@ func (e *DivergeAgentTaskExecutor) Execute(ctx context.Context, req converge.San
 		return converge.SandboxResult{}, fmt.Errorf("create AgentTask %s: %w", name, err)
 	}
 
+	if e.useWatch {
+		return e.watchLoop(ctx, name, req, started)
+	}
+	return e.pollLoop(ctx, name, req, started)
+}
+
+func (e *DivergeAgentTaskExecutor) watchLoop(ctx context.Context, name string, req converge.SandboxRequest, started time.Time) (converge.SandboxResult, error) {
+	objectURL := e.itemURL(name)
+	var resourceVersion string
+	for {
+		res, nextRV, done, err := e.watchOnce(ctx, name, resourceVersion, req, started)
+		if nextRV != "" {
+			resourceVersion = nextRV
+		}
+		if done {
+			return res, err
+		}
+		if err == nil {
+			if ctx.Err() != nil {
+				e.bestEffortDelete(objectURL)
+				return converge.SandboxResult{DurationMS: e.now().Sub(started).Milliseconds()}, ctx.Err()
+			}
+			continue
+		}
+		if ctx.Err() != nil {
+			e.bestEffortDelete(objectURL)
+			return converge.SandboxResult{DurationMS: e.now().Sub(started).Milliseconds()}, ctx.Err()
+		}
+		// Fall back seamlessly to polling if watch is unsupported or a transient proxy drop occurs.
+		return e.pollLoop(ctx, name, req, started)
+	}
+}
+
+func (e *DivergeAgentTaskExecutor) watchOnce(ctx context.Context, name, resourceVersion string, req converge.SandboxRequest, started time.Time) (converge.SandboxResult, string, bool, error) {
+	watchURL := e.collectionURL() + "?watch=true&timeoutSeconds=60&fieldSelector=" + url.QueryEscape("metadata.name="+name)
+	if resourceVersion != "" {
+		watchURL += "&resourceVersion=" + url.QueryEscape(resourceVersion)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, watchURL, nil)
+	if err != nil {
+		return converge.SandboxResult{}, resourceVersion, false, err
+	}
+	httpReq.Header.Set("Accept", "application/json")
+	if tok, err := e.authToken(); err != nil {
+		return converge.SandboxResult{}, resourceVersion, false, err
+	} else if tok != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+tok)
+	}
+
+	var transport http.RoundTripper
+	if e.client != nil {
+		transport = e.client.Transport
+	}
+	streamClient := &http.Client{Transport: transport}
+	resp, err := streamClient.Do(httpReq)
+	if err != nil {
+		return converge.SandboxResult{}, resourceVersion, false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	switch resp.StatusCode {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return converge.SandboxResult{}, resourceVersion, false, errWatchUnsupported
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return converge.SandboxResult{}, resourceVersion, false, fmt.Errorf("kubernetes watch HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+	}
+
+	dec := json.NewDecoder(resp.Body)
+	lastRV := resourceVersion
+	for {
+		var ev agentTaskWatchEvent
+		if err := dec.Decode(&ev); err != nil {
+			if errors.Is(err, io.EOF) {
+				return converge.SandboxResult{}, lastRV, false, nil
+			}
+			return converge.SandboxResult{}, lastRV, false, err
+		}
+		if rv := strings.TrimSpace(ev.Object.Metadata.ResourceVersion); rv != "" {
+			lastRV = rv
+		}
+		if ev.Type == "ERROR" {
+			return converge.SandboxResult{}, lastRV, false, errWatchUnsupported
+		}
+		if e.onHeartbeat != nil && ev.Object.Status.Phase != "" {
+			e.onHeartbeat(ev.Object.Status.Phase)
+		}
+		if res, done, termErr := e.evaluateTerminalState(name, &ev.Object, req, started); done {
+			return res, lastRV, true, termErr
+		}
+	}
+}
+
+func (e *DivergeAgentTaskExecutor) pollLoop(ctx context.Context, name string, req converge.SandboxRequest, started time.Time) (converge.SandboxResult, error) {
 	objectURL := e.itemURL(name)
 	for {
 		var cur agentTaskManifest
@@ -263,41 +423,8 @@ func (e *DivergeAgentTaskExecutor) Execute(ctx context.Context, req converge.San
 		if e.onHeartbeat != nil && cur.Status.Phase != "" {
 			e.onHeartbeat(cur.Status.Phase)
 		}
-
-		durationMS := e.now().Sub(started).Milliseconds()
-		var patchSHA string
-		if cur.Status.Artifacts != nil {
-			patchSHA = cur.Status.Artifacts.PatchSHA256
-		}
-		switch cur.Status.Phase {
-		case "Completed":
-			exitCode := 0
-			if cur.Status.ExitCode != nil {
-				exitCode = int(*cur.Status.ExitCode)
-			}
-			return converge.SandboxResult{
-				ExitCode:          exitCode,
-				TerminationReason: cur.Status.TerminationReason,
-				PatchSHA256:       patchSHA,
-				PatchURI:          relativeObjectKey(req.UploadPatchURL),
-				MetaURI:           relativeObjectKey(req.UploadMetaURL),
-				DurationMS:        durationMS,
-			}, nil
-		case "Failed":
-			msg := strings.TrimSpace(cur.Status.Message)
-			if msg == "" {
-				msg = "execution failed"
-			}
-			exitCode := 1
-			if cur.Status.ExitCode != nil && *cur.Status.ExitCode != 0 {
-				exitCode = int(*cur.Status.ExitCode)
-			}
-			return converge.SandboxResult{
-				ExitCode:          exitCode,
-				TerminationReason: cur.Status.TerminationReason,
-				PatchSHA256:       patchSHA,
-				DurationMS:        durationMS,
-			}, fmt.Errorf("diverge AgentTask %s failed: %s", name, msg)
+		if res, done, termErr := e.evaluateTerminalState(name, &cur, req, started); done {
+			return res, termErr
 		}
 
 		timer := time.NewTimer(e.pollInterval)
@@ -308,6 +435,48 @@ func (e *DivergeAgentTaskExecutor) Execute(ctx context.Context, req converge.San
 			return converge.SandboxResult{DurationMS: e.now().Sub(started).Milliseconds()}, ctx.Err()
 		case <-timer.C:
 		}
+	}
+}
+
+func (e *DivergeAgentTaskExecutor) evaluateTerminalState(name string, cur *agentTaskManifest, req converge.SandboxRequest, started time.Time) (converge.SandboxResult, bool, error) {
+	durationMS := e.now().Sub(started).Milliseconds()
+	var patchSHA string
+	if cur.Status.Artifacts != nil {
+		patchSHA = cur.Status.Artifacts.PatchSHA256
+	}
+	switch cur.Status.Phase {
+	case "Completed":
+		exitCode := 0
+		if cur.Status.ExitCode != nil {
+			exitCode = int(*cur.Status.ExitCode)
+		}
+		return converge.SandboxResult{
+			ExitCode:          exitCode,
+			TerminationReason: cur.Status.TerminationReason,
+			PatchSHA256:       patchSHA,
+			PreviewURL:        cur.Status.PreviewURL,
+			PatchURI:          relativeObjectKey(req.UploadPatchURL),
+			MetaURI:           relativeObjectKey(req.UploadMetaURL),
+			DurationMS:        durationMS,
+		}, true, nil
+	case "Failed":
+		msg := strings.TrimSpace(cur.Status.Message)
+		if msg == "" {
+			msg = "execution failed"
+		}
+		exitCode := 1
+		if cur.Status.ExitCode != nil && *cur.Status.ExitCode != 0 {
+			exitCode = int(*cur.Status.ExitCode)
+		}
+		return converge.SandboxResult{
+			ExitCode:          exitCode,
+			TerminationReason: cur.Status.TerminationReason,
+			PatchSHA256:       patchSHA,
+			PreviewURL:        cur.Status.PreviewURL,
+			DurationMS:        durationMS,
+		}, true, fmt.Errorf("diverge AgentTask %s failed: %s", name, msg)
+	default:
+		return converge.SandboxResult{}, false, nil
 	}
 }
 
@@ -382,6 +551,17 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 		cr.Spec.Sandbox.Image = e.image
 		cr.Spec.Sandbox.RuntimeClassName = e.runtimeClass
 		cr.Spec.Sandbox.EphemeralWorkspace = true
+		if len(e.cacheVolumes) > 0 {
+			vols := make([]cacheVolumeJSON, 0, len(e.cacheVolumes))
+			for _, cv := range e.cacheVolumes {
+				vols = append(vols, cacheVolumeJSON(cv))
+			}
+			cr.Spec.Sandbox.CacheVolumes = vols
+		}
+	}
+	if e.preview != nil {
+		p := previewSpecJSON(*e.preview)
+		cr.Spec.Preview = &p
 	}
 	cr.Spec.Sandbox.TimeoutSeconds = e.timeoutSec
 	if e.enableNetworkProfile {

@@ -259,3 +259,140 @@ func TestDivergeAgentTaskExecutor_FailedCancelAndJanitorSweep(t *testing.T) {
 		t.Fatalf("unexpected wet janitor sweep: %+v deleted=%v err=%v", wet, deleted, err)
 	}
 }
+
+func TestDivergeAgentTaskExecutor_WatchStreamFallbackCacheAndPreview(t *testing.T) {
+	t.Run("watch NDJSON stream completes with zero polling", func(t *testing.T) {
+		var getPollCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/agenttasks"):
+				w.WriteHeader(http.StatusCreated)
+			case r.Method == http.MethodGet && r.URL.Query().Get("watch") == "true":
+				w.Header().Set("Content-Type", "application/json")
+				enc := json.NewEncoder(w)
+				_ = enc.Encode(map[string]interface{}{
+					"type": "ADDED",
+					"object": map[string]interface{}{
+						"metadata": map[string]string{"name": "converge-watch-1", "resourceVersion": "1"},
+						"status":   map[string]string{"phase": "Pending"},
+					},
+				})
+				_ = enc.Encode(map[string]interface{}{
+					"type": "MODIFIED",
+					"object": map[string]interface{}{
+						"metadata": map[string]string{"name": "converge-watch-1", "resourceVersion": "2"},
+						"status":   map[string]string{"phase": "Active"},
+					},
+				})
+				_ = enc.Encode(map[string]interface{}{
+					"type": "MODIFIED",
+					"object": map[string]interface{}{
+						"metadata": map[string]string{"name": "converge-watch-1", "resourceVersion": "3"},
+						"status": map[string]interface{}{
+							"phase":      "Completed",
+							"previewURL": "https://agent-preview-watch-1.preview.invalid",
+							"artifacts":  map[string]string{"patchSha256": "cafebabe"},
+						},
+					},
+				})
+			case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/agenttasks/"):
+				getPollCount.Add(1)
+				http.NotFound(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		var heartbeats []string
+		ro := true
+		exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+			APIServerURL: srv.URL,
+			UseWatch:     true,
+			CacheVolumes: []CacheVolumeConfig{
+				{
+					Name:      "gomod-cache",
+					ClaimName: "shared-gomod-pvc",
+					MountPath: "/cache/gomod",
+					SubPath:   "linux-amd64",
+					ReadOnly:  &ro,
+				},
+			},
+			Preview: &PreviewConfig{
+				Enabled: true,
+				Service: "payments-api",
+				Image:   "ghcr.io/example/payments:candidate",
+				Port:    8080,
+			},
+			OnHeartbeat: func(phase string) {
+				heartbeats = append(heartbeats, phase)
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := exec.Execute(t.Context(), converge.SandboxRequest{
+			RunID:          "watch-1",
+			Command:        "go test ./...",
+			UploadPatchURL: "https://store/artifacts/patch.diff",
+			UploadMetaURL:  "https://store/artifacts/meta.json",
+		})
+		if err != nil {
+			t.Fatalf("Execute via watch failed: %v", err)
+		}
+		if res.PreviewURL != "https://agent-preview-watch-1.preview.invalid" || res.PatchSHA256 != "cafebabe" {
+			t.Fatalf("unexpected watch SandboxResult: %+v", res)
+		}
+		if !slices.Equal(heartbeats, []string{"Pending", "Active", "Completed"}) {
+			t.Fatalf("unexpected watch heartbeats: %v", heartbeats)
+		}
+		if getPollCount.Load() != 0 {
+			t.Fatalf("expected 0 fallback poll GETs on successful watch, got %d", getPollCount.Load())
+		}
+
+		cr := exec.buildManifest("converge-watch-1", converge.SandboxRequest{RunID: "watch-1", Command: "test"})
+		if len(cr.Spec.Sandbox.CacheVolumes) != 1 || cr.Spec.Sandbox.CacheVolumes[0].ClaimName != "shared-gomod-pvc" {
+			t.Fatalf("expected CacheVolumes in manifest, got %+v", cr.Spec.Sandbox.CacheVolumes)
+		}
+		if cr.Spec.Preview == nil || !cr.Spec.Preview.Enabled || cr.Spec.Preview.Port != 8080 {
+			t.Fatalf("expected Preview spec in manifest, got %+v", cr.Spec.Preview)
+		}
+	})
+
+	t.Run("watch falls back to polling on HTTP 405", func(t *testing.T) {
+		var pollCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/agenttasks"):
+				w.WriteHeader(http.StatusCreated)
+			case r.Method == http.MethodGet && r.URL.Query().Get("watch") == "true":
+				http.Error(w, "watch not supported", http.StatusMethodNotAllowed)
+			case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/agenttasks/"):
+				pollCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"status": map[string]string{"phase": "Completed"},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+			APIServerURL: srv.URL,
+			UseWatch:     true,
+			PollInterval: time.Millisecond,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := exec.Execute(t.Context(), converge.SandboxRequest{RunID: "watch-fallback", Command: "test"})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("expected fallback poll to succeed, got res=%+v err=%v", res, err)
+		}
+		if pollCalls.Load() != 1 {
+			t.Fatalf("expected 1 fallback poll call, got %d", pollCalls.Load())
+		}
+	})
+}

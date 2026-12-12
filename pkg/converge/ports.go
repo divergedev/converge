@@ -31,6 +31,7 @@ type SandboxResult struct {
 	ExitCode          int
 	TerminationReason string
 	PatchSHA256       string
+	PreviewURL        string
 	PatchURI          string
 	MetaURI           string
 	DurationMS        int64
