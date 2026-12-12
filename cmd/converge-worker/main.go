@@ -342,9 +342,6 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	gitBase := strings.TrimRight(strings.TrimSpace(cfg.GitBaseURL), "/")
-	if gitBase == "" {
-		gitBase = strings.TrimRight(strings.TrimSpace(cfg.VCSBaseURL), "/")
-	}
 	var (
 		repoURLFor   func(string) string
 		stageTarball storage.TarballStager
@@ -364,6 +361,33 @@ func run(ctx context.Context, args []string) error {
 		branchPusher = &inspector.LocalGitBranchPusher{
 			RepoURLFor:     repoURLFor,
 			HTTPAuthHeader: gitAuth,
+		}
+	} else {
+		switch strings.ToLower(strings.TrimSpace(cfg.VCSProvider)) {
+		case "gitlab":
+			if tok := strings.TrimSpace(os.Getenv("CONVERGE_GITLAB_TOKEN")); tok != "" {
+				glCfg := vcs.GitLabConfig{BaseURL: cfg.VCSBaseURL, Token: tok}
+				stageTarball, err = vcs.NewGitLabArchiveStager(glCfg)
+				if err != nil {
+					return fmt.Errorf("init gitlab http stager: %w", err)
+				}
+				branchPusher, err = vcs.NewGitLabCommitPusher(glCfg)
+				if err != nil {
+					return fmt.Errorf("init gitlab http pusher: %w", err)
+				}
+			}
+		case "github":
+			if tok := strings.TrimSpace(os.Getenv("CONVERGE_GITHUB_TOKEN")); tok != "" {
+				ghCfg := vcs.GitHubConfig{BaseURL: cfg.VCSBaseURL, Token: tok}
+				stageTarball, err = vcs.NewGitHubArchiveStager(ghCfg)
+				if err != nil {
+					return fmt.Errorf("init github http stager: %w", err)
+				}
+				branchPusher, err = vcs.NewGitHubCommitPusher(ghCfg)
+				if err != nil {
+					return fmt.Errorf("init github http pusher: %w", err)
+				}
+			}
 		}
 	}
 

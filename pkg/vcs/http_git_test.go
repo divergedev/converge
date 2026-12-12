@@ -1,0 +1,245 @@
+package vcs
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/divergedev/converge/pkg/inspector"
+)
+
+func TestHTTPArchiveStagers_GitLabAndGitHub(t *testing.T) {
+	var rawBuf bytes.Buffer
+	gw := gzip.NewWriter(&rawBuf)
+	tw := tar.NewWriter(gw)
+	_ = tw.WriteHeader(&tar.Header{Name: "repo-abc123/", Typeflag: tar.TypeDir, Mode: 0o755})
+	_ = tw.WriteHeader(&tar.Header{Name: "repo-abc123/go.mod", Mode: 0o644, Size: int64(len("module ex\n"))})
+	_, _ = tw.Write([]byte("module ex\n"))
+	_ = tw.WriteHeader(&tar.Header{Name: "repo-abc123/docs/ref.md", Typeflag: tar.TypeSymlink, Mode: 0o777, Linkname: "../go.mod"})
+	_ = tw.Close()
+	_ = gw.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("PRIVATE-TOKEN") != "gl-tok" && r.Header.Get("Authorization") != "Bearer gh-tok" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write(rawBuf.Bytes())
+	}))
+	defer srv.Close()
+
+	glStager, err := NewGitLabArchiveStager(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	strippedGL, err := glStager(t.Context(), "r1", "org/repo", "abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ghStager, err := NewGitHubArchiveStager(GitHubConfig{BaseURL: srv.URL, Token: "gh-tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	strippedGH, err := ghStager(t.Context(), "r1", "org/repo", "abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, archive := range [][]byte{strippedGL, strippedGH} {
+		gr, err := gzip.NewReader(bytes.NewReader(archive))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := tar.NewReader(gr)
+		hdr, err := tr.Next()
+		if err != nil || hdr.Name != "go.mod" {
+			t.Fatalf("expected stripped go.mod, got %v err=%v", hdr, err)
+		}
+		body, _ := io.ReadAll(tr)
+		if string(body) != "module ex\n" {
+			t.Fatalf("unexpected body %q", string(body))
+		}
+		_ = gr.Close()
+	}
+}
+
+func TestGitLabCommitPusher_RetryMoveExecAndNoNewline(t *testing.T) {
+	branchExists := false
+	var posted struct {
+		Branch   string               `json:"branch"`
+		StartSHA string               `json:"start_sha"`
+		Actions  []gitlabCommitAction `json:"actions"`
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/branches/"):
+			if !branchExists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"commit": map[string]string{"id": "head99"}})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/files/hello.txt/raw"):
+			_, _ = w.Write([]byte("line1\nold\nline3"))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/repository/commits"):
+			posted = struct {
+				Branch   string               `json:"branch"`
+				StartSHA string               `json:"start_sha"`
+				Actions  []gitlabCommitAction `json:"actions"`
+			}{}
+			_ = json.NewDecoder(r.Body).Decode(&posted)
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "commit-1"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	pusher, err := NewGitLabCommitPusher(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	patch := strings.Join([]string{
+		"diff --git a/hello.txt b/hello.txt",
+		"--- a/hello.txt",
+		"+++ b/hello.txt",
+		"@@ -1,3 +1,3 @@",
+		" line1",
+		"-old",
+		"+new",
+		" line3",
+		"\\ No newline at end of file",
+		"diff --git a/run.sh b/run.sh",
+		"new file mode 100755",
+		"--- /dev/null",
+		"+++ b/run.sh",
+		"@@ -0,0 +1 @@",
+		"+#!/bin/sh",
+		"diff --git a/a.txt b/b.txt",
+		"similarity index 100%",
+		"rename from a.txt",
+		"rename to b.txt",
+	}, "\n")
+
+	sha, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:      "org/repo",
+		BaseSHA:       "base1",
+		WorkingBranch: "converge/r1",
+		Patch:         []byte(patch),
+		CommitTitle:   "fix: update",
+	})
+	if err != nil || sha != "commit-1" {
+		t.Fatalf("got sha=%q err=%v", sha, err)
+	}
+	if posted.StartSHA != "base1" || len(posted.Actions) != 3 {
+		t.Fatalf("unexpected posted payload: %+v", posted)
+	}
+	if posted.Actions[0].Content != "line1\nnew\nline3" {
+		t.Fatalf("expected no-newline preserved, got %q", posted.Actions[0].Content)
+	}
+	if posted.Actions[1].ExecuteFileMode == nil || !*posted.Actions[1].ExecuteFileMode {
+		t.Fatalf("expected execute_filemode=true, got %+v", posted.Actions[1])
+	}
+	if posted.Actions[2].Action != "move" || posted.Actions[2].PreviousPath != "a.txt" {
+		t.Fatalf("expected pure move action, got %+v", posted.Actions[2])
+	}
+
+	branchExists = true
+	if _, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:      "org/repo",
+		WorkingBranch: "converge/r1",
+		Patch:         []byte("diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n line1\n-old\n+retry\n line3\n"),
+		CommitTitle:   "fix: retry",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if posted.StartSHA != "" {
+		t.Fatalf("expected start_sha omitted on retry, got %q", posted.StartSHA)
+	}
+}
+
+func TestGitHubCommitPusher_CreatesAndUpdatesBranchViaGitDataAPI(t *testing.T) {
+	refExists := false
+	var (
+		createdRef string
+		patchedRef bool
+		treeCount  int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/git/ref/heads/"):
+			if !refExists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"object": map[string]string{"sha": "branch-head-1"}})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/git/commits/"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"tree": map[string]string{"sha": "base-tree-1"}})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/contents/"):
+			_, _ = w.Write([]byte("before\n"))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git/blobs"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "blob-sha-1"})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git/trees"):
+			var body struct {
+				Tree []githubTreeEntry `json:"tree"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			treeCount = len(body.Tree)
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "new-tree-1"})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git/commits"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "gh-commit-1"})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git/refs"):
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			createdRef = body["ref"]
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPatch && strings.Contains(r.URL.Path, "/git/refs/heads/"):
+			patchedRef = true
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	pusher, err := NewGitHubCommitPusher(GitHubConfig{BaseURL: srv.URL, Token: "gh-tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	patch := "diff --git a/app.go b/app.go\n--- a/app.go\n+++ b/app.go\n@@ -1 +1 @@\n-before\n+after\n"
+	sha, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:      "org/repo",
+		BaseSHA:       "base-1",
+		WorkingBranch: "converge/r1",
+		Patch:         []byte(patch),
+		CommitTitle:   "fix: gh",
+	})
+	if err != nil || sha != "gh-commit-1" {
+		t.Fatalf("got sha=%q err=%v", sha, err)
+	}
+	if createdRef != "refs/heads/converge/r1" || treeCount != 1 {
+		t.Fatalf("unexpected GitHub ref=%q treeCount=%d", createdRef, treeCount)
+	}
+
+	refExists = true
+	if _, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:      "org/repo",
+		WorkingBranch: "converge/r1",
+		Patch:         []byte(patch),
+		CommitTitle:   "fix: gh retry",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !patchedRef {
+		t.Fatal("expected PATCH /git/refs/heads/... on retry branch update")
+	}
+}

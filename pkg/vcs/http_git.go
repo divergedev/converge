@@ -1,0 +1,814 @@
+package vcs
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/divergedev/converge/pkg/inspector"
+	"github.com/divergedev/converge/pkg/storage"
+)
+
+const (
+	defaultMaxArchiveBytes      int64 = 128 << 20
+	defaultMaxUncompressedBytes int64 = 256 << 20
+	noNewlineMarker                   = "\\ No newline at end of file"
+	defaultBotAuthorName              = "converge-bot"
+	defaultBotAuthorEmail             = "converge-bot@localhost"
+)
+
+// NewGitLabArchiveStager downloads a repository archive via GitLab REST v4, validates bounded
+// sizes and safe relative symlinks, and strips the outer archive directory.
+func NewGitLabArchiveStager(cfg GitLabConfig) (storage.TarballStager, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if base == "" {
+		return nil, errors.New("gitlab BaseURL is required")
+	}
+	tok := strings.TrimSpace(cfg.Token)
+	if tok == "" {
+		return nil, errors.New("gitlab Token is required")
+	}
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 30 * time.Second}
+	}
+	return func(ctx context.Context, _ string, repoPath, baseSHA string) ([]byte, error) {
+		trimmedRepo := strings.Trim(strings.TrimSpace(repoPath), "/")
+		trimmedSHA := strings.TrimSpace(baseSHA)
+		if trimmedRepo == "" || trimmedSHA == "" {
+			return nil, errors.New("repoPath and baseSHA are required for archive staging")
+		}
+		endpoint := fmt.Sprintf("%s/api/v4/projects/%s/repository/archive.tar.gz?sha=%s",
+			base,
+			url.PathEscape(trimmedRepo),
+			url.QueryEscape(trimmedSHA),
+		)
+		return fetchAndStripArchive(ctx, hc, endpoint, map[string]string{
+			"PRIVATE-TOKEN": tok,
+		}, defaultMaxArchiveBytes, defaultMaxUncompressedBytes)
+	}, nil
+}
+
+// NewGitHubArchiveStager downloads a repository tarball via GitHub REST v3, validates
+// bounded sizes and safe relative symlinks, and strips the outer directory prefix.
+func NewGitHubArchiveStager(cfg GitHubConfig) (storage.TarballStager, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if base == "" {
+		base = "https://api.github.com"
+	}
+	tok := strings.TrimSpace(cfg.Token)
+	if tok == "" {
+		return nil, errors.New("github Token is required")
+	}
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 30 * time.Second}
+	}
+	return func(ctx context.Context, _ string, repoPath, baseSHA string) ([]byte, error) {
+		trimmedRepo := strings.Trim(strings.TrimSpace(repoPath), "/")
+		trimmedSHA := strings.TrimSpace(baseSHA)
+		if trimmedRepo == "" || trimmedSHA == "" {
+			return nil, errors.New("repoPath and baseSHA are required for archive staging")
+		}
+		endpoint := fmt.Sprintf("%s/repos/%s/tarball/%s",
+			base,
+			trimmedRepo,
+			url.PathEscape(trimmedSHA),
+		)
+		return fetchAndStripArchive(ctx, hc, endpoint, map[string]string{
+			"Authorization": "Bearer " + tok,
+			"Accept":        "application/vnd.github+json",
+		}, defaultMaxArchiveBytes, defaultMaxUncompressedBytes)
+	}, nil
+}
+
+func fetchAndStripArchive(ctx context.Context, hc *http.Client, endpoint string, headers map[string]string, maxCompressed, maxUncompressed int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create archive request: %w", err)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch archive: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("fetch archive HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+	rawGz, err := io.ReadAll(io.LimitReader(resp.Body, maxCompressed+1))
+	if err != nil {
+		return nil, fmt.Errorf("read archive: %w", err)
+	}
+	if int64(len(rawGz)) > maxCompressed {
+		return nil, fmt.Errorf("archive exceeds maximum size of %d bytes", maxCompressed)
+	}
+	return stripTopLevelTarDir(rawGz, maxUncompressed)
+}
+
+func stripTopLevelTarDir(rawGz []byte, maxUncompressed int64) ([]byte, error) {
+	gr, err := gzip.NewReader(bytes.NewReader(rawGz))
+	if err != nil {
+		return nil, fmt.Errorf("open archive gzip: %w", err)
+	}
+	defer func() { _ = gr.Close() }()
+
+	tr := tar.NewReader(gr)
+	var outBuf bytes.Buffer
+	gw := gzip.NewWriter(&outBuf)
+	tw := tar.NewWriter(gw)
+	var totalUncompressed int64
+
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read archive tar entry: %w", err)
+		}
+		if hdr.Typeflag == tar.TypeLink {
+			return nil, fmt.Errorf("unsupported hard link entry in archive: %q", hdr.Name)
+		}
+
+		cleanName := path.Clean(strings.TrimLeft(hdr.Name, "/"))
+		parts := strings.SplitN(cleanName, "/", 2)
+		if len(parts) < 2 || parts[1] == "" || parts[1] == "." {
+			continue
+		}
+		rel := path.Clean(parts[1])
+		if rel == "." || strings.HasPrefix(rel, "..") || path.IsAbs(rel) {
+			return nil, fmt.Errorf("invalid archive path: %q", hdr.Name)
+		}
+		if hdr.Typeflag == tar.TypeSymlink && !isSafeRelativeSymlink(rel, hdr.Linkname) {
+			return nil, fmt.Errorf("unsafe symlink in archive: %q -> %q", rel, hdr.Linkname)
+		}
+		if hdr.Size > 0 && maxUncompressed > 0 && totalUncompressed+hdr.Size > maxUncompressed {
+			return nil, fmt.Errorf("uncompressed archive exceeds maximum size of %d bytes", maxUncompressed)
+		}
+
+		newHdr := *hdr
+		newHdr.Name = rel
+		if err := tw.WriteHeader(&newHdr); err != nil {
+			return nil, err
+		}
+		if hdr.Size > 0 {
+			remaining := hdr.Size
+			if maxUncompressed > 0 {
+				remaining = maxUncompressed - totalUncompressed + 1
+			}
+			n, err := io.CopyN(tw, io.LimitReader(tr, remaining), hdr.Size)
+			if err != nil {
+				return nil, err
+			}
+			totalUncompressed += n
+			if maxUncompressed > 0 && totalUncompressed > maxUncompressed {
+				return nil, fmt.Errorf("uncompressed archive exceeds maximum size of %d bytes", maxUncompressed)
+			}
+		}
+	}
+
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	if err := gw.Close(); err != nil {
+		return nil, err
+	}
+	return outBuf.Bytes(), nil
+}
+
+func isSafeRelativeSymlink(relPath, linkTarget string) bool {
+	if strings.TrimSpace(linkTarget) == "" || path.IsAbs(linkTarget) {
+		return false
+	}
+	resolved := path.Clean(path.Join(path.Dir(relPath), linkTarget))
+	return resolved != ".." && !strings.HasPrefix(resolved, "../")
+}
+
+// GitLabCommitPusher implements inspector.BranchPusher using GitLab REST commits API
+// with zero local git binary required.
+type GitLabCommitPusher struct {
+	provider    *GitLabProvider
+	authorName  string
+	authorEmail string
+}
+
+var _ inspector.BranchPusher = (*GitLabCommitPusher)(nil)
+
+// NewGitLabCommitPusher constructs a pure-HTTP GitLab BranchPusher.
+func NewGitLabCommitPusher(cfg GitLabConfig) (*GitLabCommitPusher, error) {
+	prov, err := NewGitLabProvider(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &GitLabCommitPusher{
+		provider:    prov,
+		authorName:  defaultBotAuthorName,
+		authorEmail: defaultBotAuthorEmail,
+	}, nil
+}
+
+type gitlabCommitAction struct {
+	Action          string `json:"action"`
+	FilePath        string `json:"file_path"`
+	PreviousPath    string `json:"previous_path,omitempty"`
+	Content         string `json:"content,omitempty"`
+	ExecuteFileMode *bool  `json:"execute_filemode,omitempty"`
+}
+
+// ApplyAndPush parses req.Patch, fetches affected files at req.BaseSHA, and creates or
+// appends onto req.WorkingBranch via POST /api/v4/projects/:id/repository/commits.
+func (p *GitLabCommitPusher) ApplyAndPush(ctx context.Context, req inspector.ApplyAndPushRequest) (string, error) {
+	repo := strings.Trim(strings.TrimSpace(req.RepoPath), "/")
+	branch := strings.TrimPrefix(strings.TrimSpace(req.WorkingBranch), "refs/heads/")
+	if repo == "" || branch == "" {
+		return "", errors.New("repoPath and workingBranch are required")
+	}
+
+	exists, branchHeadSHA, err := p.branchExists(ctx, repo, branch)
+	if err != nil {
+		return "", fmt.Errorf("check branch %s: %w", branch, err)
+	}
+	baseRef := strings.TrimSpace(req.BaseSHA)
+	if !exists && baseRef == "" {
+		return "", errors.New("baseSHA is required when creating a new working branch")
+	}
+	if baseRef == "" && exists {
+		baseRef = branchHeadSHA
+	}
+
+	filePatches, err := parseUnifiedDiff(req.Patch)
+	if err != nil {
+		return "", fmt.Errorf("parse unified diff: %w", err)
+	}
+	if len(filePatches) == 0 {
+		return "", errors.New("patch produced zero file actions")
+	}
+
+	actions := make([]gitlabCommitAction, 0, len(filePatches))
+	for _, fp := range filePatches {
+		switch {
+		case fp.oldPath == "" && fp.newPath != "":
+			content, err := applyHunks("", fp.hunks)
+			if err != nil {
+				return "", fmt.Errorf("create %s: %w", fp.newPath, err)
+			}
+			actions = append(actions, gitlabCommitAction{
+				Action:          "create",
+				FilePath:        fp.newPath,
+				Content:         content,
+				ExecuteFileMode: fp.executeFileMode,
+			})
+		case fp.newPath == "" && fp.oldPath != "":
+			actions = append(actions, gitlabCommitAction{
+				Action:   "delete",
+				FilePath: fp.oldPath,
+			})
+		case fp.oldPath != "" && fp.newPath != "" && fp.oldPath != fp.newPath && len(fp.hunks) == 0:
+			actions = append(actions, gitlabCommitAction{
+				Action:          "move",
+				PreviousPath:    fp.oldPath,
+				FilePath:        fp.newPath,
+				ExecuteFileMode: fp.executeFileMode,
+			})
+		case fp.oldPath != "" && fp.newPath != "":
+			raw, err := p.fetchRawFile(ctx, repo, fp.oldPath, baseRef)
+			if err != nil {
+				return "", fmt.Errorf("fetch base file %s@%s: %w", fp.oldPath, baseRef, err)
+			}
+			content, err := applyHunks(raw, fp.hunks)
+			if err != nil {
+				return "", fmt.Errorf("apply patch to %s: %w", fp.newPath, err)
+			}
+			if fp.oldPath != fp.newPath {
+				actions = append(actions, gitlabCommitAction{
+					Action:          "move",
+					PreviousPath:    fp.oldPath,
+					FilePath:        fp.newPath,
+					Content:         content,
+					ExecuteFileMode: fp.executeFileMode,
+				})
+			} else {
+				actions = append(actions, gitlabCommitAction{
+					Action:          "update",
+					FilePath:        fp.newPath,
+					Content:         content,
+					ExecuteFileMode: fp.executeFileMode,
+				})
+			}
+		}
+	}
+
+	payload := map[string]interface{}{
+		"branch":         branch,
+		"commit_message": req.CommitTitle,
+		"author_name":    p.authorName,
+		"author_email":   p.authorEmail,
+		"actions":        actions,
+	}
+	if !exists {
+		payload["start_sha"] = baseRef
+	}
+
+	endpoint := p.provider.projectAPI(repo, "/repository/commits")
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := doJSONRequest(ctx, p.provider.client, "gitlab", http.MethodPost, endpoint, p.provider.headers(), payload, &out); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(out.ID) == "" {
+		return "", errors.New("gitlab commit response missing id")
+	}
+	return out.ID, nil
+}
+
+func (p *GitLabCommitPusher) branchExists(ctx context.Context, repo, branch string) (bool, string, error) {
+	endpoint := p.provider.projectAPI(repo, "/repository/branches/"+url.PathEscape(branch))
+	var out gitlabBranchResp
+	err := doJSONRequest(ctx, p.provider.client, "gitlab", http.MethodGet, endpoint, p.provider.headers(), nil, &out)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			return false, "", nil
+		}
+		return false, "", err
+	}
+	return true, strings.TrimSpace(out.Commit.ID), nil
+}
+
+func (p *GitLabCommitPusher) fetchRawFile(ctx context.Context, repo, filePath, ref string) (string, error) {
+	endpoint := fmt.Sprintf("%s/api/v4/projects/%s/repository/files/%s/raw?ref=%s",
+		p.provider.baseURL,
+		url.PathEscape(repo),
+		url.PathEscape(filePath),
+		url.QueryEscape(ref),
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	for k, v := range p.provider.headers() {
+		req.Header.Set(k, v)
+	}
+	resp, err := p.provider.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", &APIError{Provider: "gitlab", StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(data))}
+	}
+	return string(data), nil
+}
+
+// GitHubCommitPusher implements inspector.BranchPusher via GitHub's Git Data REST v3 API
+// (blobs, trees, commits, refs) with zero local git binary required.
+type GitHubCommitPusher struct {
+	provider *GitHubProvider
+}
+
+var _ inspector.BranchPusher = (*GitHubCommitPusher)(nil)
+
+// NewGitHubCommitPusher constructs a pure-HTTP GitHub BranchPusher.
+func NewGitHubCommitPusher(cfg GitHubConfig) (*GitHubCommitPusher, error) {
+	prov, err := NewGitHubProvider(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &GitHubCommitPusher{provider: prov}, nil
+}
+
+type githubTreeEntry struct {
+	Path string  `json:"path"`
+	Mode string  `json:"mode"`
+	Type string  `json:"type"`
+	SHA  *string `json:"sha"`
+}
+
+// ApplyAndPush applies req.Patch via GitHub's Git Data API and creates or updates req.WorkingBranch.
+func (p *GitHubCommitPusher) ApplyAndPush(ctx context.Context, req inspector.ApplyAndPushRequest) (string, error) {
+	repo := strings.Trim(strings.TrimSpace(req.RepoPath), "/")
+	branch := strings.TrimPrefix(strings.TrimSpace(req.WorkingBranch), "refs/heads/")
+	if repo == "" || branch == "" {
+		return "", errors.New("repoPath and workingBranch are required")
+	}
+
+	exists, branchHeadSHA, err := p.branchExists(ctx, repo, branch)
+	if err != nil {
+		return "", fmt.Errorf("check branch %s: %w", branch, err)
+	}
+	parentSHA := strings.TrimSpace(req.BaseSHA)
+	if exists && branchHeadSHA != "" {
+		parentSHA = branchHeadSHA
+	}
+	if parentSHA == "" {
+		return "", errors.New("baseSHA is required when creating a new working branch")
+	}
+
+	var parentCommit struct {
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	commitURL := p.provider.repoAPI(repo, "/git/commits/"+url.PathEscape(parentSHA))
+	if err := doJSONRequest(ctx, p.provider.client, "github", http.MethodGet, commitURL, p.provider.headers(), nil, &parentCommit); err != nil {
+		return "", fmt.Errorf("get parent commit %s: %w", parentSHA, err)
+	}
+
+	filePatches, err := parseUnifiedDiff(req.Patch)
+	if err != nil {
+		return "", fmt.Errorf("parse unified diff: %w", err)
+	}
+	if len(filePatches) == 0 {
+		return "", errors.New("patch produced zero file actions")
+	}
+
+	entries := make([]githubTreeEntry, 0, len(filePatches))
+	for _, fp := range filePatches {
+		mode := "100644"
+		if fp.executeFileMode != nil && *fp.executeFileMode {
+			mode = "100755"
+		}
+
+		switch {
+		case fp.oldPath == "" && fp.newPath != "":
+			content, err := applyHunks("", fp.hunks)
+			if err != nil {
+				return "", fmt.Errorf("create %s: %w", fp.newPath, err)
+			}
+			blobSHA, err := p.createBlob(ctx, repo, content)
+			if err != nil {
+				return "", err
+			}
+			entries = append(entries, githubTreeEntry{Path: fp.newPath, Mode: mode, Type: "blob", SHA: &blobSHA})
+		case fp.newPath == "" && fp.oldPath != "":
+			entries = append(entries, githubTreeEntry{Path: fp.oldPath, Mode: "100644", Type: "blob", SHA: nil})
+		case fp.oldPath != "" && fp.newPath != "":
+			raw, err := p.fetchRawFile(ctx, repo, fp.oldPath, parentSHA)
+			if err != nil {
+				return "", fmt.Errorf("fetch base file %s@%s: %w", fp.oldPath, parentSHA, err)
+			}
+			content := raw
+			if len(fp.hunks) > 0 {
+				content, err = applyHunks(raw, fp.hunks)
+				if err != nil {
+					return "", fmt.Errorf("apply patch to %s: %w", fp.newPath, err)
+				}
+			}
+			blobSHA, err := p.createBlob(ctx, repo, content)
+			if err != nil {
+				return "", err
+			}
+			entries = append(entries, githubTreeEntry{Path: fp.newPath, Mode: mode, Type: "blob", SHA: &blobSHA})
+			if fp.oldPath != fp.newPath {
+				entries = append(entries, githubTreeEntry{Path: fp.oldPath, Mode: "100644", Type: "blob", SHA: nil})
+			}
+		}
+	}
+
+	var treeResp struct {
+		SHA string `json:"sha"`
+	}
+	if err := doJSONRequest(ctx, p.provider.client, "github", http.MethodPost, p.provider.repoAPI(repo, "/git/trees"), p.provider.headers(), map[string]interface{}{
+		"base_tree": parentCommit.Tree.SHA,
+		"tree":      entries,
+	}, &treeResp); err != nil {
+		return "", fmt.Errorf("create git tree: %w", err)
+	}
+
+	var newCommit struct {
+		SHA string `json:"sha"`
+	}
+	if err := doJSONRequest(ctx, p.provider.client, "github", http.MethodPost, p.provider.repoAPI(repo, "/git/commits"), p.provider.headers(), map[string]interface{}{
+		"message": req.CommitTitle,
+		"tree":    treeResp.SHA,
+		"parents": []string{parentSHA},
+	}, &newCommit); err != nil {
+		return "", fmt.Errorf("create git commit: %w", err)
+	}
+
+	if exists {
+		refURL := p.provider.repoAPI(repo, "/git/refs/heads/"+escapeRefPath(branch))
+		if err := doJSONRequest(ctx, p.provider.client, "github", http.MethodPatch, refURL, p.provider.headers(), map[string]interface{}{
+			"sha":   newCommit.SHA,
+			"force": false,
+		}, nil); err != nil {
+			return "", fmt.Errorf("update git ref %s: %w", branch, err)
+		}
+	} else {
+		if err := doJSONRequest(ctx, p.provider.client, "github", http.MethodPost, p.provider.repoAPI(repo, "/git/refs"), p.provider.headers(), map[string]interface{}{
+			"ref": "refs/heads/" + branch,
+			"sha": newCommit.SHA,
+		}, nil); err != nil {
+			return "", fmt.Errorf("create git ref %s: %w", branch, err)
+		}
+	}
+
+	return newCommit.SHA, nil
+}
+
+func (p *GitHubCommitPusher) branchExists(ctx context.Context, repo, branch string) (bool, string, error) {
+	endpoint := p.provider.repoAPI(repo, "/git/ref/heads/"+escapeRefPath(branch))
+	var out struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	err := doJSONRequest(ctx, p.provider.client, "github", http.MethodGet, endpoint, p.provider.headers(), nil, &out)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			return false, "", nil
+		}
+		return false, "", err
+	}
+	return true, strings.TrimSpace(out.Object.SHA), nil
+}
+
+func (p *GitHubCommitPusher) createBlob(ctx context.Context, repo, content string) (string, error) {
+	var out struct {
+		SHA string `json:"sha"`
+	}
+	if err := doJSONRequest(ctx, p.provider.client, "github", http.MethodPost, p.provider.repoAPI(repo, "/git/blobs"), p.provider.headers(), map[string]interface{}{
+		"content":  content,
+		"encoding": "utf-8",
+	}, &out); err != nil {
+		return "", fmt.Errorf("create blob: %w", err)
+	}
+	return out.SHA, nil
+}
+
+func (p *GitHubCommitPusher) fetchRawFile(ctx context.Context, repo, filePath, ref string) (string, error) {
+	endpoint := fmt.Sprintf("%s/repos/%s/contents/%s?ref=%s",
+		p.provider.baseURL,
+		repo,
+		escapeRefPath(filePath),
+		url.QueryEscape(ref),
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.provider.token)
+	req.Header.Set("Accept", "application/vnd.github.raw")
+	resp, err := p.provider.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", &APIError{Provider: "github", StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(data))}
+	}
+	return string(data), nil
+}
+
+func escapeRefPath(ref string) string {
+	parts := strings.Split(strings.TrimLeft(strings.TrimSpace(ref), "/"), "/")
+	for i, seg := range parts {
+		parts[i] = url.PathEscape(seg)
+	}
+	return strings.Join(parts, "/")
+}
+
+type filePatch struct {
+	oldPath         string
+	newPath         string
+	renameFrom      string
+	renameTo        string
+	executeFileMode *bool
+	hunks           []diffHunk
+}
+
+type diffHunk struct {
+	oldStart int
+	lines    []string
+}
+
+func parseUnifiedDiff(diffBytes []byte) ([]filePatch, error) {
+	rawLines := strings.Split(strings.TrimSuffix(string(diffBytes), "\n"), "\n")
+	var (
+		patches []filePatch
+		cur     *filePatch
+		curHunk *diffHunk
+	)
+
+	flushHunk := func() {
+		if cur != nil && curHunk != nil {
+			cur.hunks = append(cur.hunks, *curHunk)
+			curHunk = nil
+		}
+	}
+	flushFile := func() {
+		flushHunk()
+		if cur != nil {
+			if cur.oldPath == "" && cur.renameFrom != "" {
+				cur.oldPath = cur.renameFrom
+			}
+			if cur.newPath == "" && cur.renameTo != "" {
+				cur.newPath = cur.renameTo
+			}
+			if cur.oldPath != "" || cur.newPath != "" {
+				patches = append(patches, *cur)
+			}
+			cur = nil
+		}
+	}
+
+	for _, line := range rawLines {
+		line = strings.TrimRight(line, "\r")
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			flushFile()
+			cur = &filePatch{}
+		case curHunk == nil && (strings.HasPrefix(line, "new file mode ") || strings.HasPrefix(line, "new mode ")):
+			if cur == nil {
+				cur = &filePatch{}
+			}
+			if strings.HasSuffix(strings.TrimSpace(line), "100755") {
+				v := true
+				cur.executeFileMode = &v
+			} else if strings.HasSuffix(strings.TrimSpace(line), "100644") {
+				v := false
+				cur.executeFileMode = &v
+			}
+		case curHunk == nil && strings.HasPrefix(line, "rename from "):
+			if cur == nil {
+				cur = &filePatch{}
+			}
+			cur.renameFrom = normalizeRawRepoPath(strings.TrimPrefix(line, "rename from "))
+		case curHunk == nil && strings.HasPrefix(line, "rename to "):
+			if cur == nil {
+				cur = &filePatch{}
+			}
+			cur.renameTo = normalizeRawRepoPath(strings.TrimPrefix(line, "rename to "))
+		case strings.HasPrefix(line, "--- "):
+			if cur == nil {
+				cur = &filePatch{}
+			}
+			cur.oldPath = normalizeDiffHeaderPath(strings.TrimPrefix(line, "--- "), "a/")
+		case strings.HasPrefix(line, "+++ "):
+			if cur == nil {
+				cur = &filePatch{}
+			}
+			cur.newPath = normalizeDiffHeaderPath(strings.TrimPrefix(line, "+++ "), "b/")
+		case strings.HasPrefix(line, "@@ "):
+			if cur == nil {
+				return nil, errors.New("hunk encountered before file header")
+			}
+			flushHunk()
+			oldStart, err := parseHunkOldStart(line)
+			if err != nil {
+				return nil, err
+			}
+			curHunk = &diffHunk{oldStart: oldStart}
+		case curHunk != nil && (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-") || strings.HasPrefix(line, noNewlineMarker)):
+			curHunk.lines = append(curHunk.lines, line)
+		}
+	}
+	flushFile()
+	return patches, nil
+}
+
+func normalizeRawRepoPath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	trimmed = strings.Trim(trimmed, `"`)
+	if trimmed == "" || trimmed == "/dev/null" {
+		return ""
+	}
+	return path.Clean(trimmed)
+}
+
+func normalizeDiffHeaderPath(raw, prefix string) string {
+	trimmed := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(trimmed, '\t'); idx >= 0 {
+		trimmed = trimmed[:idx]
+	}
+	trimmed = strings.Trim(trimmed, `"`)
+	if trimmed == "/dev/null" {
+		return ""
+	}
+	trimmed = strings.TrimPrefix(trimmed, prefix)
+	return path.Clean(trimmed)
+}
+
+func parseHunkOldStart(header string) (int, error) {
+	minusIdx := strings.IndexByte(header, '-')
+	if minusIdx < 0 {
+		return 0, fmt.Errorf("invalid hunk header %q", header)
+	}
+	rest := header[minusIdx+1:]
+	end := strings.IndexAny(rest, ", ")
+	if end >= 0 {
+		rest = rest[:end]
+	}
+	n, err := strconv.Atoi(rest)
+	if err != nil {
+		return 0, fmt.Errorf("parse hunk start in %q: %w", header, err)
+	}
+	return n, nil
+}
+
+func applyHunks(base string, hunks []diffHunk) (string, error) {
+	baseHasTrailingNL := strings.HasSuffix(base, "\n")
+	var src []string
+	if base != "" {
+		src = strings.Split(strings.TrimSuffix(base, "\n"), "\n")
+	}
+
+	var out []string
+	srcIdx := 0
+	var prevOp byte
+	outHasTrailingNL := true
+
+	for _, h := range hunks {
+		targetIdx := h.oldStart - 1
+		if h.oldStart == 0 {
+			targetIdx = 0
+		}
+		if targetIdx < srcIdx || targetIdx > len(src) {
+			return "", fmt.Errorf("hunk oldStart=%d out of range for %d lines (cursor=%d)", h.oldStart, len(src), srcIdx)
+		}
+		out = append(out, src[srcIdx:targetIdx]...)
+		srcIdx = targetIdx
+
+		for _, l := range h.lines {
+			if l == "" {
+				continue
+			}
+			if strings.HasPrefix(l, noNewlineMarker) {
+				if prevOp == '+' || prevOp == ' ' {
+					outHasTrailingNL = false
+				}
+				prevOp = 0
+				continue
+			}
+			op := l[0]
+			text := l[1:]
+			switch op {
+			case ' ':
+				if srcIdx >= len(src) || src[srcIdx] != text {
+					return "", fmt.Errorf("context mismatch at line %d: got %q, want %q", srcIdx+1, safeIndex(src, srcIdx), text)
+				}
+				out = append(out, src[srcIdx])
+				srcIdx++
+				outHasTrailingNL = true
+				prevOp = ' '
+			case '-':
+				if srcIdx >= len(src) || src[srcIdx] != text {
+					return "", fmt.Errorf("delete mismatch at line %d: got %q, want %q", srcIdx+1, safeIndex(src, srcIdx), text)
+				}
+				srcIdx++
+				prevOp = '-'
+			case '+':
+				out = append(out, text)
+				outHasTrailingNL = true
+				prevOp = '+'
+			}
+		}
+	}
+
+	if srcIdx < len(src) {
+		out = append(out, src[srcIdx:]...)
+		outHasTrailingNL = baseHasTrailingNL
+	}
+	if len(out) == 0 {
+		return "", nil
+	}
+	joined := strings.Join(out, "\n")
+	if outHasTrailingNL {
+		return joined + "\n", nil
+	}
+	return joined, nil
+}
+
+func safeIndex(lines []string, idx int) string {
+	if idx < 0 || idx >= len(lines) {
+		return "<EOF>"
+	}
+	return lines[idx]
+}
