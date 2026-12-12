@@ -56,7 +56,12 @@ func TestDivergeAgentTaskExecutor_LifecycleAndSecurityContract(t *testing.T) {
 				phase = "Completed"
 			}
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"status": map[string]string{"phase": phase},
+				"status": map[string]interface{}{
+					"phase": phase,
+					"artifacts": map[string]string{
+						"patchSha256": "deadbeef",
+					},
+				},
 			})
 		default:
 			http.NotFound(w, r)
@@ -66,12 +71,17 @@ func TestDivergeAgentTaskExecutor_LifecycleAndSecurityContract(t *testing.T) {
 
 	var heartbeats []string
 	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
-		APIServerURL:     srv.URL,
-		BearerToken:      "k8s-sa-tok",
-		PoolRef:          "warm-go-pool",
-		RuntimeClassName: "gvisor",
-		PollInterval:     time.Millisecond,
-		EgressBaseURL:    "http://converge-worker:8091",
+		APIServerURL:           srv.URL,
+		BearerToken:            "k8s-sa-tok",
+		Image:                  "ghcr.io/divergedev/converge-builder:v0.4.0",
+		RuntimeClassName:       "gvisor",
+		PollInterval:           time.Millisecond,
+		EgressBaseURL:          "http://converge-worker:8091",
+		UseSecretEnv:           true,
+		EnableNetworkProfile:   true,
+		EgressProxyNamespace:   "platform",
+		EgressProxyPodSelector: map[string]string{"app": "egress-proxy"},
+		AllowedEgressCIDRs:     []string{"199.36.153.4/30"},
 		NonceLookup: func(runID string) (string, bool) {
 			return "nonce-" + runID, true
 		},
@@ -97,7 +107,7 @@ func TestDivergeAgentTaskExecutor_LifecycleAndSecurityContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute failed even with 409 attach: %v", err)
 	}
-	if res.ExitCode != 0 || res.PatchURI != "artifacts/run/patch.diff" || res.MetaURI != "artifacts/run/meta.json" {
+	if res.ExitCode != 0 || res.PatchSHA256 != "deadbeef" || res.PatchURI != "artifacts/run/patch.diff" || res.MetaURI != "artifacts/run/meta.json" {
 		t.Fatalf("unexpected SandboxResult: %+v", res)
 	}
 	if !slices.Equal(heartbeats, []string{"Pending", "Active", "Completed"}) {
@@ -118,8 +128,46 @@ func TestDivergeAgentTaskExecutor_LifecycleAndSecurityContract(t *testing.T) {
 		t.Fatalf("expected pushMode=none repository contract, got %+v", repo)
 	}
 	sb := spec["sandbox"].(map[string]interface{})
-	if sb["ephemeralWorkspace"] != true || sb["poolRef"] != "warm-go-pool" || sb["runtimeClassName"] != "gvisor" {
+	if sb["ephemeralWorkspace"] != true || sb["runtimeClassName"] != "gvisor" || sb["networkProfile"] != "egress-proxy-only" {
 		t.Fatalf("unexpected sandbox fields: %+v", sb)
+	}
+	secretEnv, _ := sb["secretEnv"].(map[string]interface{})
+	if secretEnv["CONVERGE_EGRESS_TOKEN"] != "nonce-Run_ABC/123" {
+		t.Fatalf("expected egress token in secretEnv, got %+v", sb)
+	}
+	for _, rawEnv := range sb["env"].([]interface{}) {
+		m := rawEnv.(map[string]interface{})
+		if m["name"] == "CONVERGE_EGRESS_TOKEN" {
+			t.Fatalf("egress token leaked to plaintext env: %+v", m)
+		}
+	}
+}
+
+func TestDivergeAgentTaskExecutor_WarmPoolAndCodemodAirgapped(t *testing.T) {
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL:         "https://k8s.example.invalid",
+		PoolRef:              "warm-go-pool",
+		Image:                "should-be-omitted",
+		RuntimeClassName:     "gvisor",
+		UseSecretEnv:         true,
+		EnableNetworkProfile: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cr := exec.buildManifest("converge-warm-1", converge.SandboxRequest{
+		RunID:       "warm-1",
+		CodemodOnly: true,
+		Command:     "go fix ./...",
+	})
+	if cr.Spec.Sandbox.PoolRef != "warm-go-pool" {
+		t.Fatalf("expected poolRef, got %+v", cr.Spec.Sandbox)
+	}
+	if cr.Spec.Sandbox.Image != "" || cr.Spec.Sandbox.RuntimeClassName != "" || cr.Spec.Sandbox.EphemeralWorkspace {
+		t.Fatalf("expected inline pod template fields omitted when PoolRef is set, got %+v", cr.Spec.Sandbox)
+	}
+	if cr.Spec.Sandbox.NetworkProfile != "airgapped-codemod" {
+		t.Fatalf("expected airgapped-codemod profile, got %q", cr.Spec.Sandbox.NetworkProfile)
 	}
 }
 
@@ -155,7 +203,12 @@ func TestDivergeAgentTaskExecutor_FailedCancelAndJanitorSweep(t *testing.T) {
 				phase = "Active"
 			}
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"status": map[string]string{"phase": phase, "message": "oom killed"},
+				"status": map[string]interface{}{
+					"phase":             phase,
+					"message":           "oom killed",
+					"exitCode":          137,
+					"terminationReason": "OOMKilled",
+				},
 			})
 		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/agenttasks/"):
 			parts := strings.Split(r.URL.Path, "/")
@@ -179,8 +232,8 @@ func TestDivergeAgentTaskExecutor_FailedCancelAndJanitorSweep(t *testing.T) {
 	// Failed phase returns exit code 1 + error message.
 	mode = "fail"
 	res, err := exec.Execute(t.Context(), converge.SandboxRequest{RunID: "fail-1", Command: "test"})
-	if err == nil || !strings.Contains(err.Error(), "oom killed") || res.ExitCode != 1 {
-		t.Fatalf("expected Failed error with oom killed, got res=%+v err=%v", res, err)
+	if err == nil || !strings.Contains(err.Error(), "oom killed") || res.ExitCode != 137 || res.TerminationReason != "OOMKilled" {
+		t.Fatalf("expected Failed error with exitCode=137 and OOMKilled, got res=%+v err=%v", res, err)
 	}
 
 	// Context cancellation deletes the CR.

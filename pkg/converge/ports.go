@@ -28,10 +28,12 @@ type SandboxRequest struct {
 
 // SandboxResult captures the sandbox execution outcome prior to out-of-band diff inspection.
 type SandboxResult struct {
-	ExitCode   int
-	PatchURI   string
-	MetaURI    string
-	DurationMS int64
+	ExitCode          int
+	TerminationReason string
+	PatchSHA256       string
+	PatchURI          string
+	MetaURI           string
+	DurationMS        int64
 }
 
 // SandboxExecutor launches isolated sandboxes (e.g. Diverge AgentTask or Kubernetes agent-sandbox).

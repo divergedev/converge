@@ -46,6 +46,11 @@ type DivergeAgentTaskConfig struct {
 	PollInterval            time.Duration
 	EgressBaseURL           string
 	NonceLookup             func(runID string) (string, bool)
+	UseSecretEnv            bool
+	EnableNetworkProfile    bool
+	EgressProxyNamespace    string
+	EgressProxyPodSelector  map[string]string
+	AllowedEgressCIDRs      []string
 	OnHeartbeat             func(phase string)
 	Now                     func() time.Time
 }
@@ -53,23 +58,28 @@ type DivergeAgentTaskConfig struct {
 // DivergeAgentTaskExecutor submits, monitors, and reaps divergedev.com/v1alpha1 AgentTask CRs
 // over the Kubernetes REST API using pure Go stdlib with zero controller/VCS secrets.
 type DivergeAgentTaskExecutor struct {
-	apiServer    string
-	namespace    string
-	bearerToken  string
-	tokenFile    string
-	client       *http.Client
-	provider     string
-	poolRef      string
-	templateRef  string
-	image        string
-	runtimeClass string
-	timeoutSec   int32
-	ttlSec       int32
-	pollInterval time.Duration
-	egressBase   string
-	nonceLookup  func(runID string) (string, bool)
-	onHeartbeat  func(phase string)
-	now          func() time.Time
+	apiServer              string
+	namespace              string
+	bearerToken            string
+	tokenFile              string
+	client                 *http.Client
+	provider               string
+	poolRef                string
+	templateRef            string
+	image                  string
+	runtimeClass           string
+	timeoutSec             int32
+	ttlSec                 int32
+	pollInterval           time.Duration
+	egressBase             string
+	nonceLookup            func(runID string) (string, bool)
+	useSecretEnv           bool
+	enableNetworkProfile   bool
+	egressProxyNamespace   string
+	egressProxyPodSelector map[string]string
+	allowedEgressCIDRs     []string
+	onHeartbeat            func(phase string)
+	now                    func() time.Time
 }
 
 // NewDivergeAgentTaskExecutor validates cfg and builds a DivergeAgentTaskExecutor.
@@ -128,24 +138,41 @@ func NewDivergeAgentTaskExecutor(cfg DivergeAgentTaskConfig) (*DivergeAgentTaskE
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 
+	var selectorCopy map[string]string
+	if len(cfg.EgressProxyPodSelector) > 0 {
+		selectorCopy = make(map[string]string, len(cfg.EgressProxyPodSelector))
+		for k, v := range cfg.EgressProxyPodSelector {
+			selectorCopy[k] = v
+		}
+	}
+	var cidrsCopy []string
+	if len(cfg.AllowedEgressCIDRs) > 0 {
+		cidrsCopy = append([]string(nil), cfg.AllowedEgressCIDRs...)
+	}
+
 	return &DivergeAgentTaskExecutor{
-		apiServer:    rawURL,
-		namespace:    ns,
-		bearerToken:  strings.TrimSpace(cfg.BearerToken),
-		tokenFile:    strings.TrimSpace(cfg.TokenFile),
-		client:       hc,
-		provider:     prov,
-		poolRef:      strings.TrimSpace(cfg.PoolRef),
-		templateRef:  strings.TrimSpace(cfg.TemplateRef),
-		image:        strings.TrimSpace(cfg.Image),
-		runtimeClass: strings.TrimSpace(cfg.RuntimeClassName),
-		timeoutSec:   timeout,
-		ttlSec:       ttl,
-		pollInterval: poll,
-		egressBase:   strings.TrimRight(strings.TrimSpace(cfg.EgressBaseURL), "/"),
-		nonceLookup:  cfg.NonceLookup,
-		onHeartbeat:  cfg.OnHeartbeat,
-		now:          nowFn,
+		apiServer:              rawURL,
+		namespace:              ns,
+		bearerToken:            strings.TrimSpace(cfg.BearerToken),
+		tokenFile:              strings.TrimSpace(cfg.TokenFile),
+		client:                 hc,
+		provider:               prov,
+		poolRef:                strings.TrimSpace(cfg.PoolRef),
+		templateRef:            strings.TrimSpace(cfg.TemplateRef),
+		image:                  strings.TrimSpace(cfg.Image),
+		runtimeClass:           strings.TrimSpace(cfg.RuntimeClassName),
+		timeoutSec:             timeout,
+		ttlSec:                 ttl,
+		pollInterval:           poll,
+		egressBase:             strings.TrimRight(strings.TrimSpace(cfg.EgressBaseURL), "/"),
+		nonceLookup:            cfg.NonceLookup,
+		useSecretEnv:           cfg.UseSecretEnv,
+		enableNetworkProfile:   cfg.EnableNetworkProfile,
+		egressProxyNamespace:   strings.TrimSpace(cfg.EgressProxyNamespace),
+		egressProxyPodSelector: selectorCopy,
+		allowedEgressCIDRs:     cidrsCopy,
+		onHeartbeat:            cfg.OnHeartbeat,
+		now:                    nowFn,
 	}, nil
 }
 
@@ -175,19 +202,30 @@ type agentTaskManifest struct {
 			UploadMetaURL  string `json:"uploadMetaURL,omitempty"`
 		} `json:"repository"`
 		Sandbox struct {
-			Provider           string       `json:"provider,omitempty"`
-			PoolRef            string       `json:"poolRef,omitempty"`
-			TemplateRef        string       `json:"templateRef,omitempty"`
-			Image              string       `json:"image,omitempty"`
-			RuntimeClassName   string       `json:"runtimeClassName,omitempty"`
-			EphemeralWorkspace bool         `json:"ephemeralWorkspace"`
-			TimeoutSeconds     int32        `json:"timeoutSeconds,omitempty"`
-			Env                []envVarJSON `json:"env,omitempty"`
+			Provider               string            `json:"provider,omitempty"`
+			PoolRef                string            `json:"poolRef,omitempty"`
+			TemplateRef            string            `json:"templateRef,omitempty"`
+			Image                  string            `json:"image,omitempty"`
+			RuntimeClassName       string            `json:"runtimeClassName,omitempty"`
+			EphemeralWorkspace     bool              `json:"ephemeralWorkspace,omitempty"`
+			TimeoutSeconds         int32             `json:"timeoutSeconds,omitempty"`
+			Env                    []envVarJSON      `json:"env,omitempty"`
+			SecretEnv              map[string]string `json:"secretEnv,omitempty"`
+			NetworkProfile         string            `json:"networkProfile,omitempty"`
+			EgressProxyNamespace   string            `json:"egressProxyNamespace,omitempty"`
+			EgressProxyPodSelector map[string]string `json:"egressProxyPodSelector,omitempty"`
+			AllowedEgressCIDRs     []string          `json:"allowedEgressCIDRs,omitempty"`
 		} `json:"sandbox"`
 	} `json:"spec"`
 	Status struct {
-		Phase   string `json:"phase,omitempty"`
-		Message string `json:"message,omitempty"`
+		Phase             string `json:"phase,omitempty"`
+		Message           string `json:"message,omitempty"`
+		ExitCode          *int32 `json:"exitCode,omitempty"`
+		TerminationReason string `json:"terminationReason,omitempty"`
+		Artifacts         *struct {
+			PatchSHA256 string `json:"patchSha256,omitempty"`
+			MetaSHA256  string `json:"metaSha256,omitempty"`
+		} `json:"artifacts,omitempty"`
 	} `json:"status,omitempty"`
 }
 
@@ -227,22 +265,38 @@ func (e *DivergeAgentTaskExecutor) Execute(ctx context.Context, req converge.San
 		}
 
 		durationMS := e.now().Sub(started).Milliseconds()
+		var patchSHA string
+		if cur.Status.Artifacts != nil {
+			patchSHA = cur.Status.Artifacts.PatchSHA256
+		}
 		switch cur.Status.Phase {
 		case "Completed":
+			exitCode := 0
+			if cur.Status.ExitCode != nil {
+				exitCode = int(*cur.Status.ExitCode)
+			}
 			return converge.SandboxResult{
-				ExitCode:   0,
-				PatchURI:   relativeObjectKey(req.UploadPatchURL),
-				MetaURI:    relativeObjectKey(req.UploadMetaURL),
-				DurationMS: durationMS,
+				ExitCode:          exitCode,
+				TerminationReason: cur.Status.TerminationReason,
+				PatchSHA256:       patchSHA,
+				PatchURI:          relativeObjectKey(req.UploadPatchURL),
+				MetaURI:           relativeObjectKey(req.UploadMetaURL),
+				DurationMS:        durationMS,
 			}, nil
 		case "Failed":
 			msg := strings.TrimSpace(cur.Status.Message)
 			if msg == "" {
 				msg = "execution failed"
 			}
+			exitCode := 1
+			if cur.Status.ExitCode != nil && *cur.Status.ExitCode != 0 {
+				exitCode = int(*cur.Status.ExitCode)
+			}
 			return converge.SandboxResult{
-				ExitCode:   1,
-				DurationMS: durationMS,
+				ExitCode:          exitCode,
+				TerminationReason: cur.Status.TerminationReason,
+				PatchSHA256:       patchSHA,
+				DurationMS:        durationMS,
 			}, fmt.Errorf("diverge AgentTask %s failed: %s", name, msg)
 		}
 
@@ -320,13 +374,26 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	cr.Spec.Repository.UploadPatchURL = req.UploadPatchURL
 	cr.Spec.Repository.UploadMetaURL = req.UploadMetaURL
 
+	usesTemplate := e.poolRef != "" || e.templateRef != ""
 	cr.Spec.Sandbox.Provider = e.provider
 	cr.Spec.Sandbox.PoolRef = e.poolRef
 	cr.Spec.Sandbox.TemplateRef = e.templateRef
-	cr.Spec.Sandbox.Image = e.image
-	cr.Spec.Sandbox.RuntimeClassName = e.runtimeClass
-	cr.Spec.Sandbox.EphemeralWorkspace = true
+	if !usesTemplate {
+		cr.Spec.Sandbox.Image = e.image
+		cr.Spec.Sandbox.RuntimeClassName = e.runtimeClass
+		cr.Spec.Sandbox.EphemeralWorkspace = true
+	}
 	cr.Spec.Sandbox.TimeoutSeconds = e.timeoutSec
+	if e.enableNetworkProfile {
+		if req.CodemodOnly {
+			cr.Spec.Sandbox.NetworkProfile = "airgapped-codemod"
+		} else {
+			cr.Spec.Sandbox.NetworkProfile = "egress-proxy-only"
+		}
+		cr.Spec.Sandbox.EgressProxyNamespace = e.egressProxyNamespace
+		cr.Spec.Sandbox.EgressProxyPodSelector = e.egressProxyPodSelector
+		cr.Spec.Sandbox.AllowedEgressCIDRs = e.allowedEgressCIDRs
+	}
 
 	envs := []envVarJSON{
 		{Name: "CONVERGE_RUN_ID", Value: req.RunID},
@@ -338,12 +405,19 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	if req.Model != "" {
 		envs = append(envs, envVarJSON{Name: "CONVERGE_MODEL", Value: req.Model})
 	}
+	if strings.TrimSpace(req.Command) != "" {
+		envs = append(envs, envVarJSON{Name: "CONVERGE_COMMAND", Value: req.Command})
+	}
 	if e.egressBase != "" && e.nonceLookup != nil {
 		if nonce, ok := e.nonceLookup(req.RunID); ok && nonce != "" {
-			envs = append(envs,
-				envVarJSON{Name: "CONVERGE_EGRESS_URL", Value: e.egressBase},
-				envVarJSON{Name: "CONVERGE_EGRESS_TOKEN", Value: nonce},
-			)
+			envs = append(envs, envVarJSON{Name: "CONVERGE_EGRESS_URL", Value: e.egressBase})
+			if e.useSecretEnv && !usesTemplate {
+				cr.Spec.Sandbox.SecretEnv = map[string]string{
+					"CONVERGE_EGRESS_TOKEN": nonce,
+				}
+			} else {
+				envs = append(envs, envVarJSON{Name: "CONVERGE_EGRESS_TOKEN", Value: nonce})
+			}
 		}
 	}
 	cr.Spec.Sandbox.Env = envs
