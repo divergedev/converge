@@ -158,11 +158,11 @@ func TestNonceBudgetStore_ConcurrentSafety(t *testing.T) {
 }
 
 func TestProxy_GoogApiKeyAndHeaderSanitization(t *testing.T) {
-	var seenGoogKey, seenCandelaJob, seenCandelaRegion string
+	var seenGoogKey, seenBillingJob, seenBillingRegion string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenGoogKey = r.Header.Get("X-Goog-Api-Key")
-		seenCandelaJob = r.Header.Get("X-Candela-Job-Id")
-		seenCandelaRegion = r.Header.Get("X-Candela-Region")
+		seenBillingJob = r.Header.Get("X-Billing-Job-Id")
+		seenBillingRegion = r.Header.Get("X-Billing-Region")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer upstream.Close()
@@ -176,6 +176,7 @@ func TestProxy_GoogApiKeyAndHeaderSanitization(t *testing.T) {
 		UpstreamURL:         upURL,
 		UpstreamAPIKey:      "real-key",
 		AllowedPathPrefixes: []string{"/proxy/google/"},
+		StripHeaderPrefixes: []string{"x-billing-"},
 		Store:               store,
 	})
 	if err != nil {
@@ -188,14 +189,14 @@ func TestProxy_GoogApiKeyAndHeaderSanitization(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/proxy/google/v1beta/models/gemini:generateContent", nil)
 	req.Header.Set("X-Goog-Api-Key", nonce)
-	req.Header.Set("X-Candela-Job-Id", "spoofed")
-	req.Header.Set("X-Candela-Region", "spoofed")
+	req.Header.Set("X-Billing-Job-Id", "spoofed")
+	req.Header.Set("X-Billing-Region", "spoofed")
 	rec := httptest.NewRecorder()
 	proxy.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for X-Goog-Api-Key nonce, got %d (%s)", rec.Code, rec.Body.String())
 	}
-	if seenGoogKey != "" || seenCandelaJob != "" || seenCandelaRegion != "" {
-		t.Fatalf("expected spoofable headers stripped, got googKey=%q job=%q region=%q", seenGoogKey, seenCandelaJob, seenCandelaRegion)
+	if seenGoogKey != "" || seenBillingJob != "" || seenBillingRegion != "" {
+		t.Fatalf("expected spoofable headers stripped, got googKey=%q job=%q region=%q", seenGoogKey, seenBillingJob, seenBillingRegion)
 	}
 }

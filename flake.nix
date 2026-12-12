@@ -19,6 +19,7 @@
             golangci-lint
             buf
             protoc-gen-go
+            protoc-gen-connect-go
             tlaplus18
             lefthook
             gitleaks

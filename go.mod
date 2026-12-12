@@ -3,6 +3,7 @@ module github.com/divergedev/converge
 go 1.26.0
 
 require (
+	connectrpc.com/connect v1.21.1
 	github.com/stretchr/testify v1.12.1
 	go.temporal.io/api v1.64.5
 	go.temporal.io/sdk v1.53.0

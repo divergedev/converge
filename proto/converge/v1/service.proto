@@ -1,0 +1,63 @@
+syntax = "proto3";
+package converge.v1;
+
+import "converge/v1/converge.proto";
+
+option go_package = "github.com/divergedev/converge/gen/converge/v1;convergev1";
+
+message SubmitWorkOrderRequest {
+  oneof spec {
+    RepoTaskSpec task = 1;
+    FleetRolloutSpec fleet = 2;
+    FactoryRunSpec factory = 3;
+  }
+  map<string, string> options = 4;
+}
+
+message SubmitWorkOrderResponse {
+  string workflow_id = 1;
+  string run_id = 2;
+}
+
+message GetTaskStatusRequest {
+  string workflow_id = 1;
+}
+
+message GetTaskStatusResponse {
+  TaskStateSnapshot snapshot = 1;
+}
+
+message GetRolloutStatusRequest {
+  string workflow_id = 1;
+}
+
+message GetRolloutStatusResponse {
+  RolloutStateSnapshot snapshot = 1;
+}
+
+message AbortTaskRequest {
+  string workflow_id = 1;
+  string reason = 2;
+  string actor = 3;
+}
+
+message AbortTaskResponse {
+  bool signaled = 1;
+}
+
+message GetControlFlagsRequest {}
+
+message GetControlFlagsResponse {
+  ControlFlags flags = 1;
+}
+
+// ConvergeService exposes typed ConnectRPC (HTTP/JSON + binary Protobuf) operations
+// for submitting work orders, querying workflow snapshots, aborting active tasks, and
+// inspecting control-plane circuit-breaker flags.
+service ConvergeService {
+  rpc SubmitWorkOrder(SubmitWorkOrderRequest) returns (SubmitWorkOrderResponse);
+  rpc GetTaskStatus(GetTaskStatusRequest) returns (GetTaskStatusResponse);
+  rpc GetRolloutStatus(GetRolloutStatusRequest) returns (GetRolloutStatusResponse);
+  rpc AbortTask(AbortTaskRequest) returns (AbortTaskResponse);
+  rpc GetControlFlags(GetControlFlagsRequest) returns (GetControlFlagsResponse);
+}

@@ -19,6 +19,9 @@ import (
 	"github.com/divergedev/converge/pkg/storage"
 )
 
+// ErrHumanCommitDetected indicates a remote branch moved beyond ExpectedHeadSHA.
+var ErrHumanCommitDetected = errors.New("branch head moved since last bot commit")
+
 const (
 	defaultMaxArchiveBytes      int64 = 128 << 20
 	defaultMaxUncompressedBytes int64 = 256 << 20
@@ -202,9 +205,10 @@ func isSafeRelativeSymlink(relPath, linkTarget string) bool {
 // GitLabCommitPusher implements inspector.BranchPusher using GitLab REST commits API
 // with zero local git binary required.
 type GitLabCommitPusher struct {
-	provider    *GitLabProvider
-	authorName  string
-	authorEmail string
+	provider         *GitLabProvider
+	authorName       string
+	authorEmail      string
+	branchNormalizer func(string) string
 }
 
 var _ inspector.BranchPusher = (*GitLabCommitPusher)(nil)
@@ -215,10 +219,19 @@ func NewGitLabCommitPusher(cfg GitLabConfig) (*GitLabCommitPusher, error) {
 	if err != nil {
 		return nil, err
 	}
+	authorName := strings.TrimSpace(cfg.AuthorName)
+	if authorName == "" {
+		authorName = defaultBotAuthorName
+	}
+	authorEmail := strings.TrimSpace(cfg.AuthorEmail)
+	if authorEmail == "" {
+		authorEmail = defaultBotAuthorEmail
+	}
 	return &GitLabCommitPusher{
-		provider:    prov,
-		authorName:  defaultBotAuthorName,
-		authorEmail: defaultBotAuthorEmail,
+		provider:         prov,
+		authorName:       authorName,
+		authorEmail:      authorEmail,
+		branchNormalizer: cfg.BranchNormalizer,
 	}, nil
 }
 
@@ -234,7 +247,11 @@ type gitlabCommitAction struct {
 // appends onto req.WorkingBranch via POST /api/v4/projects/:id/repository/commits.
 func (p *GitLabCommitPusher) ApplyAndPush(ctx context.Context, req inspector.ApplyAndPushRequest) (string, error) {
 	repo := strings.Trim(strings.TrimSpace(req.RepoPath), "/")
-	branch := strings.TrimPrefix(strings.TrimSpace(req.WorkingBranch), "refs/heads/")
+	rawBranch := req.WorkingBranch
+	if p.branchNormalizer != nil {
+		rawBranch = p.branchNormalizer(rawBranch)
+	}
+	branch := strings.TrimPrefix(strings.TrimSpace(rawBranch), "refs/heads/")
 	if repo == "" || branch == "" {
 		return "", errors.New("repoPath and workingBranch are required")
 	}
@@ -242,6 +259,9 @@ func (p *GitLabCommitPusher) ApplyAndPush(ctx context.Context, req inspector.App
 	exists, branchHeadSHA, err := p.branchExists(ctx, repo, branch)
 	if err != nil {
 		return "", fmt.Errorf("check branch %s: %w", branch, err)
+	}
+	if exists && strings.TrimSpace(req.ExpectedHeadSHA) != "" && branchHeadSHA != strings.TrimSpace(req.ExpectedHeadSHA) {
+		return "", fmt.Errorf("%w: got %s, expected %s", ErrHumanCommitDetected, branchHeadSHA, req.ExpectedHeadSHA)
 	}
 	baseRef := strings.TrimSpace(req.BaseSHA)
 	if !exists && baseRef == "" {

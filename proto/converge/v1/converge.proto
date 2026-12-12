@@ -1,6 +1,9 @@
 syntax = "proto3";
 package converge.v1;
 
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
 option go_package = "github.com/divergedev/converge/gen/converge/v1;convergev1";
 
 enum WorkOrderKind {
@@ -81,4 +84,116 @@ message ProofBundle {
   bool touched_protected_paths = 7; // Forces human review + hard-blocks auto-merge
   repeated CriterionProof results = 8;
   int32 spend_cents_usd = 9;
+}
+
+enum ReviewVerdict {
+  REVIEW_VERDICT_UNSPECIFIED = 0;
+  REVIEW_VERDICT_NONE = 1;
+  REVIEW_VERDICT_APPROVED = 2;
+  REVIEW_VERDICT_CHANGES_REQUESTED = 3;
+}
+
+message ReviewDecision {
+  ReviewVerdict verdict = 1;
+  string approved_sha = 2;
+  string author_actor = 3;
+  string approver_actor = 4;
+  int32 merge_confidence = 5;
+  bool truncated_diff = 6;
+}
+
+message ControlFlags {
+  bool paused = 1;
+  bool auto_merge_paused = 2;
+}
+
+message TaskStateSnapshot {
+  string run_id = 1;
+  string repo_path = 2;
+  string state = 3;
+  int32 attempts = 4;
+  string change_id = 5;
+  string head_sha = 6;
+}
+
+message RolloutStateSnapshot {
+  string run_id = 1;
+  int32 total_repos = 2;
+  int32 completed = 3;
+  int32 merged = 4;
+  int32 escalated = 5;
+  int32 failed = 6;
+  int32 cancelled = 7;
+  string halted_reason = 8;
+}
+
+message RepoTaskSpec {
+  WorkOrder order = 1;
+  string repo_path = 2;
+  AutonomyTier effective_tier = 3;
+  bool codemod_only = 4;
+  string command = 5;
+  string model = 6;
+  repeated string reviewer_ids = 7;
+  string lease_workflow_id = 8;
+  google.protobuf.Duration poll_interval = 9;
+  google.protobuf.Duration lease_wait_timeout = 10;
+  google.protobuf.Duration verify_timeout = 11;
+}
+
+message FleetRolloutSpec {
+  WorkOrder order = 1;
+  bool codemod_only = 2;
+  string command = 3;
+  string model = 4;
+  int32 concurrency = 5;
+  int32 max_wave_fail_percent = 6;
+  int32 max_open_human_reviews = 7;
+}
+
+message FactoryRunSpec {
+  WorkOrder order = 1;
+  ExecutionPlan plan = 2;
+  bool codemod_only = 3;
+  string command = 4;
+  string model = 5;
+}
+
+message UsageSummary {
+  int64 input_tokens = 1;
+  int64 output_tokens = 2;
+  int32 spend_cents_usd = 3;
+  int32 turns = 4;
+}
+
+message BuilderMeta {
+  string run_id = 1;
+  string base_sha = 2;
+  string driver = 3;
+  string command = 4;
+  int32 exit_code = 5;
+  bool patch_empty = 6;
+  string patch_sha256 = 7;
+  int64 patch_bytes = 8;
+  google.protobuf.Duration duration = 9;
+  UsageSummary usage = 10;
+}
+
+message TerminationRecord {
+  string patch_sha256 = 1;
+  string meta_sha256 = 2;
+  int64 patch_bytes = 3;
+  int32 exit_code = 4;
+}
+
+message AuditRecord {
+  WorkOrder order = 1;
+  ProofBundle proof = 2;
+  string outcome = 3;
+  string reason = 4;
+  string change_id = 5;
+  string merged_by = 6;
+  google.protobuf.Timestamp timestamp = 7;
+  string prev_hash = 8;
+  string record_hash = 9;
 }

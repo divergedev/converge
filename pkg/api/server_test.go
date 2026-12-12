@@ -1,0 +1,335 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	convergev1 "github.com/divergedev/converge/gen/converge/v1"
+	"github.com/divergedev/converge/gen/converge/v1/convergev1connect"
+	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/workflows"
+	sdkclient "go.temporal.io/sdk/client"
+	"google.golang.org/protobuf/types/known/durationpb"
+)
+
+type fakeWorkflowRun struct {
+	id    string
+	runID string
+}
+
+func (f fakeWorkflowRun) GetID() string                  { return f.id }
+func (f fakeWorkflowRun) GetRunID() string               { return f.runID }
+func (f fakeWorkflowRun) GetFirstExecutionRunID() string { return f.runID }
+func (f fakeWorkflowRun) Get(context.Context, any) error { return nil }
+func (f fakeWorkflowRun) GetWithOptions(context.Context, any, sdkclient.WorkflowRunGetOptions) error {
+	return nil
+}
+
+type spyController struct {
+	lastTask    *workflows.RepoTaskInput
+	lastFleet   *workflows.FleetRolloutInput
+	lastFactory *workflows.FactoryRunInput
+	abortedWF   string
+	abortReason string
+	abortActor  string
+}
+
+func (s *spyController) StartRepoTask(_ context.Context, in workflows.RepoTaskInput) (sdkclient.WorkflowRun, error) {
+	cp := in
+	s.lastTask = &cp
+	return fakeWorkflowRun{id: "converge-task-" + in.Order.RunID, runID: "temporal-run-task"}, nil
+}
+
+func (s *spyController) StartFleetRollout(_ context.Context, in workflows.FleetRolloutInput) (sdkclient.WorkflowRun, error) {
+	cp := in
+	s.lastFleet = &cp
+	return fakeWorkflowRun{id: "converge-fleet-" + in.Order.RunID, runID: "temporal-run-fleet"}, nil
+}
+
+func (s *spyController) StartFactoryRun(_ context.Context, in workflows.FactoryRunInput) (sdkclient.WorkflowRun, error) {
+	cp := in
+	s.lastFactory = &cp
+	return fakeWorkflowRun{id: "converge-factory-" + in.Order.RunID, runID: "temporal-run-factory"}, nil
+}
+
+func (s *spyController) QueryTaskState(_ context.Context, workflowID string) (workflows.TaskStateSnapshot, error) {
+	return workflows.TaskStateSnapshot{
+		RunID:    workflowID,
+		RepoPath: "acme/service",
+		State:    "VERIFYING",
+		Attempts: 2,
+		ChangeID: "42",
+		HeadSHA:  "abc123",
+	}, nil
+}
+
+func (s *spyController) QueryRolloutState(_ context.Context, workflowID string) (workflows.RolloutStateSnapshot, error) {
+	return workflows.RolloutStateSnapshot{
+		RunID:      workflowID,
+		TotalRepos: 10,
+		Completed:  7,
+		Merged:     6,
+		Escalated:  1,
+	}, nil
+}
+
+func (s *spyController) AbortTask(_ context.Context, workflowID, reason, actor string) error {
+	s.abortedWF = workflowID
+	s.abortReason = reason
+	s.abortActor = actor
+	return nil
+}
+
+type stubControlFlagsProvider struct {
+	flags activities.ControlFlags
+}
+
+func (p stubControlFlagsProvider) GetControlFlags(context.Context) (activities.ControlFlags, error) {
+	return p.flags, nil
+}
+
+func TestConnectRPC_ConvergeServiceLifecycleAndAuth(t *testing.T) {
+	ctrl := &spyController{}
+	srv := NewServer(Config{
+		AuthToken: "secret-api-tok",
+		Controller: ctrl,
+		ControlFlags: stubControlFlagsProvider{
+			flags: activities.ControlFlags{Paused: false, AutoMergePaused: true},
+		},
+		PreflightChecks: []TaskPreflightCheck{
+			func(_ context.Context, in workflows.RepoTaskInput, opts map[string]string) *PreflightError {
+				if in.RepoPath == "acme/blocked" && opts["allow_stale_sdk"] != "true" {
+					return &PreflightError{
+						Code:        "PLATFORM-SDK-NOT-LATEST",
+						Message:     "stale sdk detected",
+						HTTPStatus:  http.StatusConflict,
+						ConnectCode: connect.CodeFailedPrecondition,
+					}
+				}
+				return nil
+			},
+		},
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+	ctx := t.Context()
+
+	// Unauthenticated request fails with CodeUnauthenticated.
+	unauthReq := connect.NewRequest(&convergev1.GetControlFlagsRequest{})
+	if _, err := client.GetControlFlags(ctx, unauthReq); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("expected CodeUnauthenticated, got %v", err)
+	}
+
+	authCall := func(headerSetter http.Header) {
+		headerSetter.Set("Authorization", "Bearer secret-api-tok")
+	}
+
+	// DLP rejection on secret token inside WorkOrder.
+	dlpReq := connect.NewRequest(&convergev1.SubmitWorkOrderRequest{
+		Spec: &convergev1.SubmitWorkOrderRequest_Task{
+			Task: &convergev1.RepoTaskSpec{
+				Order: &convergev1.WorkOrder{
+					RunId:         "run-dlp",
+					IntentSummary: "use " + "glpat-" + "synthetic999",
+				},
+				RepoPath: "acme/service",
+			},
+		},
+	})
+	authCall(dlpReq.Header())
+	if _, err := client.SubmitWorkOrder(ctx, dlpReq); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected CodeInvalidArgument for DLP violation, got %v", err)
+	}
+
+	// Preflight rejection.
+	pfReq := connect.NewRequest(&convergev1.SubmitWorkOrderRequest{
+		Spec: &convergev1.SubmitWorkOrderRequest_Task{
+			Task: &convergev1.RepoTaskSpec{
+				Order:    &convergev1.WorkOrder{RunId: "run-pf"},
+				RepoPath: "acme/blocked",
+			},
+		},
+	})
+	authCall(pfReq.Header())
+	if _, err := client.SubmitWorkOrder(ctx, pfReq); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("expected CodeFailedPrecondition, got %v", err)
+	}
+
+	// Successful task submission with duration fields.
+	taskReq := connect.NewRequest(&convergev1.SubmitWorkOrderRequest{
+		Spec: &convergev1.SubmitWorkOrderRequest_Task{
+			Task: &convergev1.RepoTaskSpec{
+				Order: &convergev1.WorkOrder{
+					RunId:          "run-task-1",
+					Tier:           convergev1.AutonomyTier_AUTONOMY_TIER_0_AUTOMATED,
+					Priority:       convergev1.Priority_PRIORITY_P1_FLEET,
+					AllowAutoMerge: true,
+				},
+				RepoPath:      "acme/service",
+				EffectiveTier: convergev1.AutonomyTier_AUTONOMY_TIER_0_AUTOMATED,
+				CodemodOnly:   true,
+				Command:       "gofmt -w .",
+				PollInterval:  durationpb.New(45 * time.Second),
+			},
+		},
+	})
+	authCall(taskReq.Header())
+	taskResp, err := client.SubmitWorkOrder(ctx, taskReq)
+	if err != nil {
+		t.Fatalf("SubmitWorkOrder(task) failed: %v", err)
+	}
+	if taskResp.Msg.GetWorkflowId() != "converge-task-run-task-1" || taskResp.Msg.GetRunId() != "temporal-run-task" {
+		t.Fatalf("unexpected task submit response: %+v", taskResp.Msg)
+	}
+	if ctrl.lastTask == nil || ctrl.lastTask.PollInterval != 45*time.Second || ctrl.lastTask.Order.Tier != converge.AutonomyTier0Automated {
+		t.Fatalf("unexpected decoded RepoTaskInput: %+v", ctrl.lastTask)
+	}
+
+	// Fleet & Factory submissions.
+	fleetReq := connect.NewRequest(&convergev1.SubmitWorkOrderRequest{
+		Spec: &convergev1.SubmitWorkOrderRequest_Fleet{
+			Fleet: &convergev1.FleetRolloutSpec{
+				Order:       &convergev1.WorkOrder{RunId: "wave-1", Team: "platform"},
+				Concurrency: 4,
+			},
+		},
+	})
+	authCall(fleetReq.Header())
+	if _, err := client.SubmitWorkOrder(ctx, fleetReq); err != nil {
+		t.Fatalf("SubmitWorkOrder(fleet) failed: %v", err)
+	}
+	if ctrl.lastFleet == nil || ctrl.lastFleet.Concurrency != 4 {
+		t.Fatalf("unexpected FleetRolloutInput: %+v", ctrl.lastFleet)
+	}
+
+	facReq := connect.NewRequest(&convergev1.SubmitWorkOrderRequest{
+		Spec: &convergev1.SubmitWorkOrderRequest_Factory{
+			Factory: &convergev1.FactoryRunSpec{
+				Order: &convergev1.WorkOrder{RunId: "fac-1"},
+				Plan: &convergev1.ExecutionPlan{
+					EffectiveTier: convergev1.AutonomyTier_AUTONOMY_TIER_2_MULTI_REPO,
+					Dag:           []*convergev1.RepoStep{{RepoPath: "acme/lib"}},
+				},
+			},
+		},
+	})
+	authCall(facReq.Header())
+	if _, err := client.SubmitWorkOrder(ctx, facReq); err != nil {
+		t.Fatalf("SubmitWorkOrder(factory) failed: %v", err)
+	}
+	if ctrl.lastFactory == nil || len(ctrl.lastFactory.Steps) != 1 || ctrl.lastFactory.EffectiveTier != converge.AutonomyTier2MultiRepo {
+		t.Fatalf("unexpected FactoryRunInput: %+v", ctrl.lastFactory)
+	}
+
+	// Queries, AbortTask, and GetControlFlags.
+	tsReq := connect.NewRequest(&convergev1.GetTaskStatusRequest{WorkflowId: "converge-task-run-task-1"})
+	authCall(tsReq.Header())
+	tsResp, err := client.GetTaskStatus(ctx, tsReq)
+	if err != nil || tsResp.Msg.GetSnapshot().GetState() != "VERIFYING" || tsResp.Msg.GetSnapshot().GetAttempts() != 2 {
+		t.Fatalf("GetTaskStatus failed: resp=%+v err=%v", tsResp, err)
+	}
+
+	rsReq := connect.NewRequest(&convergev1.GetRolloutStatusRequest{WorkflowId: "converge-fleet-wave-1"})
+	authCall(rsReq.Header())
+	rsResp, err := client.GetRolloutStatus(ctx, rsReq)
+	if err != nil || rsResp.Msg.GetSnapshot().GetMerged() != 6 {
+		t.Fatalf("GetRolloutStatus failed: resp=%+v err=%v", rsResp, err)
+	}
+
+	abortReq := connect.NewRequest(&convergev1.AbortTaskRequest{WorkflowId: "converge-task-run-task-1", Reason: "manual_stop", Actor: "ops"})
+	authCall(abortReq.Header())
+	abortResp, err := client.AbortTask(ctx, abortReq)
+	if err != nil || !abortResp.Msg.GetSignaled() || ctrl.abortedWF != "converge-task-run-task-1" {
+		t.Fatalf("AbortTask failed: resp=%+v ctrl=%+v err=%v", abortResp, ctrl, err)
+	}
+
+	cfReq := connect.NewRequest(&convergev1.GetControlFlagsRequest{})
+	authCall(cfReq.Header())
+	cfResp, err := client.GetControlFlags(ctx, cfReq)
+	if err != nil || cfResp.Msg.GetFlags().GetPaused() || !cfResp.Msg.GetFlags().GetAutoMergePaused() {
+		t.Fatalf("GetControlFlags failed: resp=%+v err=%v", cfResp, err)
+	}
+}
+
+func TestLegacyWorkOrderHandler_AuthDLPPreflightAndAccepted(t *testing.T) {
+	ctrl := &spyController{}
+	srv := NewServer(Config{
+		AuthToken:  "legacy-tok",
+		Controller: ctrl,
+		PreflightChecks: []TaskPreflightCheck{
+			func(_ context.Context, in workflows.RepoTaskInput, opts map[string]string) *PreflightError {
+				if in.RepoPath == "acme/needs-prepare" && opts["allow_missing_prepare"] != "true" {
+					return &PreflightError{
+						Code:       "CODE-REVIEW-PREPARE-MISSING",
+						HTTPStatus: http.StatusConflict,
+					}
+				}
+				return nil
+			},
+		},
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	post := func(body any, token string) *http.Response {
+		raw, _ := json.Marshal(body)
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/workorders", bytes.NewReader(raw))
+		if token != "" {
+			req.Header.Set("X-Factory-Token", token)
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	if resp := post(SubmitRequest{Kind: "task"}, ""); resp.StatusCode != http.StatusUnauthorized {
+		_ = resp.Body.Close()
+		t.Fatalf("expected 401, got %d", resp.StatusCode)
+	}
+
+	badDLP := SubmitRequest{
+		Kind: "task",
+		Task: &workflows.RepoTaskInput{
+			RepoPath: "acme/svc",
+			Order:    converge.WorkOrder{RunID: "r1", IntentSummary: "ssn 123-45-6789"},
+		},
+	}
+	if resp := post(badDLP, "legacy-tok"); resp.StatusCode != http.StatusUnprocessableEntity {
+		_ = resp.Body.Close()
+		t.Fatalf("expected 422, got %d", resp.StatusCode)
+	}
+
+	blocked := SubmitRequest{
+		Kind: "task",
+		Task: &workflows.RepoTaskInput{
+			RepoPath: "acme/needs-prepare",
+			Order:    converge.WorkOrder{RunID: "r2"},
+		},
+	}
+	if resp := post(blocked, "legacy-tok"); resp.StatusCode != http.StatusConflict {
+		_ = resp.Body.Close()
+		t.Fatalf("expected 409, got %d", resp.StatusCode)
+	}
+
+	blocked.AllowMissingPrepare = true
+	resp := post(blocked, "legacy-tok")
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted when AllowMissingPrepare=true, got %d", resp.StatusCode)
+	}
+}

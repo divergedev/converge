@@ -9,6 +9,8 @@ package convergev1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	durationpb "google.golang.org/protobuf/types/known/durationpb"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -184,6 +186,58 @@ func (x Priority) Number() protoreflect.EnumNumber {
 // Deprecated: Use Priority.Descriptor instead.
 func (Priority) EnumDescriptor() ([]byte, []int) {
 	return file_converge_v1_converge_proto_rawDescGZIP(), []int{2}
+}
+
+type ReviewVerdict int32
+
+const (
+	ReviewVerdict_REVIEW_VERDICT_UNSPECIFIED       ReviewVerdict = 0
+	ReviewVerdict_REVIEW_VERDICT_NONE              ReviewVerdict = 1
+	ReviewVerdict_REVIEW_VERDICT_APPROVED          ReviewVerdict = 2
+	ReviewVerdict_REVIEW_VERDICT_CHANGES_REQUESTED ReviewVerdict = 3
+)
+
+// Enum value maps for ReviewVerdict.
+var (
+	ReviewVerdict_name = map[int32]string{
+		0: "REVIEW_VERDICT_UNSPECIFIED",
+		1: "REVIEW_VERDICT_NONE",
+		2: "REVIEW_VERDICT_APPROVED",
+		3: "REVIEW_VERDICT_CHANGES_REQUESTED",
+	}
+	ReviewVerdict_value = map[string]int32{
+		"REVIEW_VERDICT_UNSPECIFIED":       0,
+		"REVIEW_VERDICT_NONE":              1,
+		"REVIEW_VERDICT_APPROVED":          2,
+		"REVIEW_VERDICT_CHANGES_REQUESTED": 3,
+	}
+)
+
+func (x ReviewVerdict) Enum() *ReviewVerdict {
+	p := new(ReviewVerdict)
+	*p = x
+	return p
+}
+
+func (x ReviewVerdict) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ReviewVerdict) Descriptor() protoreflect.EnumDescriptor {
+	return file_converge_v1_converge_proto_enumTypes[3].Descriptor()
+}
+
+func (ReviewVerdict) Type() protoreflect.EnumType {
+	return &file_converge_v1_converge_proto_enumTypes[3]
+}
+
+func (x ReviewVerdict) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ReviewVerdict.Descriptor instead.
+func (ReviewVerdict) EnumDescriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{3}
 }
 
 type WorkOrder struct {
@@ -706,11 +760,983 @@ func (x *ProofBundle) GetSpendCentsUsd() int32 {
 	return 0
 }
 
+type ReviewDecision struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Verdict         ReviewVerdict          `protobuf:"varint,1,opt,name=verdict,proto3,enum=converge.v1.ReviewVerdict" json:"verdict,omitempty"`
+	ApprovedSha     string                 `protobuf:"bytes,2,opt,name=approved_sha,json=approvedSha,proto3" json:"approved_sha,omitempty"`
+	AuthorActor     string                 `protobuf:"bytes,3,opt,name=author_actor,json=authorActor,proto3" json:"author_actor,omitempty"`
+	ApproverActor   string                 `protobuf:"bytes,4,opt,name=approver_actor,json=approverActor,proto3" json:"approver_actor,omitempty"`
+	MergeConfidence int32                  `protobuf:"varint,5,opt,name=merge_confidence,json=mergeConfidence,proto3" json:"merge_confidence,omitempty"`
+	TruncatedDiff   bool                   `protobuf:"varint,6,opt,name=truncated_diff,json=truncatedDiff,proto3" json:"truncated_diff,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ReviewDecision) Reset() {
+	*x = ReviewDecision{}
+	mi := &file_converge_v1_converge_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReviewDecision) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReviewDecision) ProtoMessage() {}
+
+func (x *ReviewDecision) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_converge_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReviewDecision.ProtoReflect.Descriptor instead.
+func (*ReviewDecision) Descriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *ReviewDecision) GetVerdict() ReviewVerdict {
+	if x != nil {
+		return x.Verdict
+	}
+	return ReviewVerdict_REVIEW_VERDICT_UNSPECIFIED
+}
+
+func (x *ReviewDecision) GetApprovedSha() string {
+	if x != nil {
+		return x.ApprovedSha
+	}
+	return ""
+}
+
+func (x *ReviewDecision) GetAuthorActor() string {
+	if x != nil {
+		return x.AuthorActor
+	}
+	return ""
+}
+
+func (x *ReviewDecision) GetApproverActor() string {
+	if x != nil {
+		return x.ApproverActor
+	}
+	return ""
+}
+
+func (x *ReviewDecision) GetMergeConfidence() int32 {
+	if x != nil {
+		return x.MergeConfidence
+	}
+	return 0
+}
+
+func (x *ReviewDecision) GetTruncatedDiff() bool {
+	if x != nil {
+		return x.TruncatedDiff
+	}
+	return false
+}
+
+type ControlFlags struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Paused          bool                   `protobuf:"varint,1,opt,name=paused,proto3" json:"paused,omitempty"`
+	AutoMergePaused bool                   `protobuf:"varint,2,opt,name=auto_merge_paused,json=autoMergePaused,proto3" json:"auto_merge_paused,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ControlFlags) Reset() {
+	*x = ControlFlags{}
+	mi := &file_converge_v1_converge_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ControlFlags) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ControlFlags) ProtoMessage() {}
+
+func (x *ControlFlags) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_converge_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ControlFlags.ProtoReflect.Descriptor instead.
+func (*ControlFlags) Descriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ControlFlags) GetPaused() bool {
+	if x != nil {
+		return x.Paused
+	}
+	return false
+}
+
+func (x *ControlFlags) GetAutoMergePaused() bool {
+	if x != nil {
+		return x.AutoMergePaused
+	}
+	return false
+}
+
+type TaskStateSnapshot struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	RepoPath      string                 `protobuf:"bytes,2,opt,name=repo_path,json=repoPath,proto3" json:"repo_path,omitempty"`
+	State         string                 `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"`
+	Attempts      int32                  `protobuf:"varint,4,opt,name=attempts,proto3" json:"attempts,omitempty"`
+	ChangeId      string                 `protobuf:"bytes,5,opt,name=change_id,json=changeId,proto3" json:"change_id,omitempty"`
+	HeadSha       string                 `protobuf:"bytes,6,opt,name=head_sha,json=headSha,proto3" json:"head_sha,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TaskStateSnapshot) Reset() {
+	*x = TaskStateSnapshot{}
+	mi := &file_converge_v1_converge_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TaskStateSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TaskStateSnapshot) ProtoMessage() {}
+
+func (x *TaskStateSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_converge_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TaskStateSnapshot.ProtoReflect.Descriptor instead.
+func (*TaskStateSnapshot) Descriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *TaskStateSnapshot) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetRepoPath() string {
+	if x != nil {
+		return x.RepoPath
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetAttempts() int32 {
+	if x != nil {
+		return x.Attempts
+	}
+	return 0
+}
+
+func (x *TaskStateSnapshot) GetChangeId() string {
+	if x != nil {
+		return x.ChangeId
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetHeadSha() string {
+	if x != nil {
+		return x.HeadSha
+	}
+	return ""
+}
+
+type RolloutStateSnapshot struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	TotalRepos    int32                  `protobuf:"varint,2,opt,name=total_repos,json=totalRepos,proto3" json:"total_repos,omitempty"`
+	Completed     int32                  `protobuf:"varint,3,opt,name=completed,proto3" json:"completed,omitempty"`
+	Merged        int32                  `protobuf:"varint,4,opt,name=merged,proto3" json:"merged,omitempty"`
+	Escalated     int32                  `protobuf:"varint,5,opt,name=escalated,proto3" json:"escalated,omitempty"`
+	Failed        int32                  `protobuf:"varint,6,opt,name=failed,proto3" json:"failed,omitempty"`
+	Cancelled     int32                  `protobuf:"varint,7,opt,name=cancelled,proto3" json:"cancelled,omitempty"`
+	HaltedReason  string                 `protobuf:"bytes,8,opt,name=halted_reason,json=haltedReason,proto3" json:"halted_reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RolloutStateSnapshot) Reset() {
+	*x = RolloutStateSnapshot{}
+	mi := &file_converge_v1_converge_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RolloutStateSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RolloutStateSnapshot) ProtoMessage() {}
+
+func (x *RolloutStateSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_converge_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RolloutStateSnapshot.ProtoReflect.Descriptor instead.
+func (*RolloutStateSnapshot) Descriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *RolloutStateSnapshot) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+func (x *RolloutStateSnapshot) GetTotalRepos() int32 {
+	if x != nil {
+		return x.TotalRepos
+	}
+	return 0
+}
+
+func (x *RolloutStateSnapshot) GetCompleted() int32 {
+	if x != nil {
+		return x.Completed
+	}
+	return 0
+}
+
+func (x *RolloutStateSnapshot) GetMerged() int32 {
+	if x != nil {
+		return x.Merged
+	}
+	return 0
+}
+
+func (x *RolloutStateSnapshot) GetEscalated() int32 {
+	if x != nil {
+		return x.Escalated
+	}
+	return 0
+}
+
+func (x *RolloutStateSnapshot) GetFailed() int32 {
+	if x != nil {
+		return x.Failed
+	}
+	return 0
+}
+
+func (x *RolloutStateSnapshot) GetCancelled() int32 {
+	if x != nil {
+		return x.Cancelled
+	}
+	return 0
+}
+
+func (x *RolloutStateSnapshot) GetHaltedReason() string {
+	if x != nil {
+		return x.HaltedReason
+	}
+	return ""
+}
+
+type RepoTaskSpec struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Order            *WorkOrder             `protobuf:"bytes,1,opt,name=order,proto3" json:"order,omitempty"`
+	RepoPath         string                 `protobuf:"bytes,2,opt,name=repo_path,json=repoPath,proto3" json:"repo_path,omitempty"`
+	EffectiveTier    AutonomyTier           `protobuf:"varint,3,opt,name=effective_tier,json=effectiveTier,proto3,enum=converge.v1.AutonomyTier" json:"effective_tier,omitempty"`
+	CodemodOnly      bool                   `protobuf:"varint,4,opt,name=codemod_only,json=codemodOnly,proto3" json:"codemod_only,omitempty"`
+	Command          string                 `protobuf:"bytes,5,opt,name=command,proto3" json:"command,omitempty"`
+	Model            string                 `protobuf:"bytes,6,opt,name=model,proto3" json:"model,omitempty"`
+	ReviewerIds      []string               `protobuf:"bytes,7,rep,name=reviewer_ids,json=reviewerIds,proto3" json:"reviewer_ids,omitempty"`
+	LeaseWorkflowId  string                 `protobuf:"bytes,8,opt,name=lease_workflow_id,json=leaseWorkflowId,proto3" json:"lease_workflow_id,omitempty"`
+	PollInterval     *durationpb.Duration   `protobuf:"bytes,9,opt,name=poll_interval,json=pollInterval,proto3" json:"poll_interval,omitempty"`
+	LeaseWaitTimeout *durationpb.Duration   `protobuf:"bytes,10,opt,name=lease_wait_timeout,json=leaseWaitTimeout,proto3" json:"lease_wait_timeout,omitempty"`
+	VerifyTimeout    *durationpb.Duration   `protobuf:"bytes,11,opt,name=verify_timeout,json=verifyTimeout,proto3" json:"verify_timeout,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RepoTaskSpec) Reset() {
+	*x = RepoTaskSpec{}
+	mi := &file_converge_v1_converge_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RepoTaskSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RepoTaskSpec) ProtoMessage() {}
+
+func (x *RepoTaskSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_converge_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RepoTaskSpec.ProtoReflect.Descriptor instead.
+func (*RepoTaskSpec) Descriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *RepoTaskSpec) GetOrder() *WorkOrder {
+	if x != nil {
+		return x.Order
+	}
+	return nil
+}
+
+func (x *RepoTaskSpec) GetRepoPath() string {
+	if x != nil {
+		return x.RepoPath
+	}
+	return ""
+}
+
+func (x *RepoTaskSpec) GetEffectiveTier() AutonomyTier {
+	if x != nil {
+		return x.EffectiveTier
+	}
+	return AutonomyTier_AUTONOMY_TIER_UNSPECIFIED
+}
+
+func (x *RepoTaskSpec) GetCodemodOnly() bool {
+	if x != nil {
+		return x.CodemodOnly
+	}
+	return false
+}
+
+func (x *RepoTaskSpec) GetCommand() string {
+	if x != nil {
+		return x.Command
+	}
+	return ""
+}
+
+func (x *RepoTaskSpec) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *RepoTaskSpec) GetReviewerIds() []string {
+	if x != nil {
+		return x.ReviewerIds
+	}
+	return nil
+}
+
+func (x *RepoTaskSpec) GetLeaseWorkflowId() string {
+	if x != nil {
+		return x.LeaseWorkflowId
+	}
+	return ""
+}
+
+func (x *RepoTaskSpec) GetPollInterval() *durationpb.Duration {
+	if x != nil {
+		return x.PollInterval
+	}
+	return nil
+}
+
+func (x *RepoTaskSpec) GetLeaseWaitTimeout() *durationpb.Duration {
+	if x != nil {
+		return x.LeaseWaitTimeout
+	}
+	return nil
+}
+
+func (x *RepoTaskSpec) GetVerifyTimeout() *durationpb.Duration {
+	if x != nil {
+		return x.VerifyTimeout
+	}
+	return nil
+}
+
+type FleetRolloutSpec struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Order               *WorkOrder             `protobuf:"bytes,1,opt,name=order,proto3" json:"order,omitempty"`
+	CodemodOnly         bool                   `protobuf:"varint,2,opt,name=codemod_only,json=codemodOnly,proto3" json:"codemod_only,omitempty"`
+	Command             string                 `protobuf:"bytes,3,opt,name=command,proto3" json:"command,omitempty"`
+	Model               string                 `protobuf:"bytes,4,opt,name=model,proto3" json:"model,omitempty"`
+	Concurrency         int32                  `protobuf:"varint,5,opt,name=concurrency,proto3" json:"concurrency,omitempty"`
+	MaxWaveFailPercent  int32                  `protobuf:"varint,6,opt,name=max_wave_fail_percent,json=maxWaveFailPercent,proto3" json:"max_wave_fail_percent,omitempty"`
+	MaxOpenHumanReviews int32                  `protobuf:"varint,7,opt,name=max_open_human_reviews,json=maxOpenHumanReviews,proto3" json:"max_open_human_reviews,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *FleetRolloutSpec) Reset() {
+	*x = FleetRolloutSpec{}
+	mi := &file_converge_v1_converge_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FleetRolloutSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FleetRolloutSpec) ProtoMessage() {}
+
+func (x *FleetRolloutSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_converge_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FleetRolloutSpec.ProtoReflect.Descriptor instead.
+func (*FleetRolloutSpec) Descriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *FleetRolloutSpec) GetOrder() *WorkOrder {
+	if x != nil {
+		return x.Order
+	}
+	return nil
+}
+
+func (x *FleetRolloutSpec) GetCodemodOnly() bool {
+	if x != nil {
+		return x.CodemodOnly
+	}
+	return false
+}
+
+func (x *FleetRolloutSpec) GetCommand() string {
+	if x != nil {
+		return x.Command
+	}
+	return ""
+}
+
+func (x *FleetRolloutSpec) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *FleetRolloutSpec) GetConcurrency() int32 {
+	if x != nil {
+		return x.Concurrency
+	}
+	return 0
+}
+
+func (x *FleetRolloutSpec) GetMaxWaveFailPercent() int32 {
+	if x != nil {
+		return x.MaxWaveFailPercent
+	}
+	return 0
+}
+
+func (x *FleetRolloutSpec) GetMaxOpenHumanReviews() int32 {
+	if x != nil {
+		return x.MaxOpenHumanReviews
+	}
+	return 0
+}
+
+type FactoryRunSpec struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Order         *WorkOrder             `protobuf:"bytes,1,opt,name=order,proto3" json:"order,omitempty"`
+	Plan          *ExecutionPlan         `protobuf:"bytes,2,opt,name=plan,proto3" json:"plan,omitempty"`
+	CodemodOnly   bool                   `protobuf:"varint,3,opt,name=codemod_only,json=codemodOnly,proto3" json:"codemod_only,omitempty"`
+	Command       string                 `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
+	Model         string                 `protobuf:"bytes,5,opt,name=model,proto3" json:"model,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FactoryRunSpec) Reset() {
+	*x = FactoryRunSpec{}
+	mi := &file_converge_v1_converge_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FactoryRunSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FactoryRunSpec) ProtoMessage() {}
+
+func (x *FactoryRunSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_converge_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FactoryRunSpec.ProtoReflect.Descriptor instead.
+func (*FactoryRunSpec) Descriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *FactoryRunSpec) GetOrder() *WorkOrder {
+	if x != nil {
+		return x.Order
+	}
+	return nil
+}
+
+func (x *FactoryRunSpec) GetPlan() *ExecutionPlan {
+	if x != nil {
+		return x.Plan
+	}
+	return nil
+}
+
+func (x *FactoryRunSpec) GetCodemodOnly() bool {
+	if x != nil {
+		return x.CodemodOnly
+	}
+	return false
+}
+
+func (x *FactoryRunSpec) GetCommand() string {
+	if x != nil {
+		return x.Command
+	}
+	return ""
+}
+
+func (x *FactoryRunSpec) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+type UsageSummary struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InputTokens   int64                  `protobuf:"varint,1,opt,name=input_tokens,json=inputTokens,proto3" json:"input_tokens,omitempty"`
+	OutputTokens  int64                  `protobuf:"varint,2,opt,name=output_tokens,json=outputTokens,proto3" json:"output_tokens,omitempty"`
+	SpendCentsUsd int32                  `protobuf:"varint,3,opt,name=spend_cents_usd,json=spendCentsUsd,proto3" json:"spend_cents_usd,omitempty"`
+	Turns         int32                  `protobuf:"varint,4,opt,name=turns,proto3" json:"turns,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UsageSummary) Reset() {
+	*x = UsageSummary{}
+	mi := &file_converge_v1_converge_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UsageSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UsageSummary) ProtoMessage() {}
+
+func (x *UsageSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_converge_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UsageSummary.ProtoReflect.Descriptor instead.
+func (*UsageSummary) Descriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *UsageSummary) GetInputTokens() int64 {
+	if x != nil {
+		return x.InputTokens
+	}
+	return 0
+}
+
+func (x *UsageSummary) GetOutputTokens() int64 {
+	if x != nil {
+		return x.OutputTokens
+	}
+	return 0
+}
+
+func (x *UsageSummary) GetSpendCentsUsd() int32 {
+	if x != nil {
+		return x.SpendCentsUsd
+	}
+	return 0
+}
+
+func (x *UsageSummary) GetTurns() int32 {
+	if x != nil {
+		return x.Turns
+	}
+	return 0
+}
+
+type BuilderMeta struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	BaseSha       string                 `protobuf:"bytes,2,opt,name=base_sha,json=baseSha,proto3" json:"base_sha,omitempty"`
+	Driver        string                 `protobuf:"bytes,3,opt,name=driver,proto3" json:"driver,omitempty"`
+	Command       string                 `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
+	ExitCode      int32                  `protobuf:"varint,5,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	PatchEmpty    bool                   `protobuf:"varint,6,opt,name=patch_empty,json=patchEmpty,proto3" json:"patch_empty,omitempty"`
+	PatchSha256   string                 `protobuf:"bytes,7,opt,name=patch_sha256,json=patchSha256,proto3" json:"patch_sha256,omitempty"`
+	PatchBytes    int64                  `protobuf:"varint,8,opt,name=patch_bytes,json=patchBytes,proto3" json:"patch_bytes,omitempty"`
+	Duration      *durationpb.Duration   `protobuf:"bytes,9,opt,name=duration,proto3" json:"duration,omitempty"`
+	Usage         *UsageSummary          `protobuf:"bytes,10,opt,name=usage,proto3" json:"usage,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BuilderMeta) Reset() {
+	*x = BuilderMeta{}
+	mi := &file_converge_v1_converge_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BuilderMeta) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BuilderMeta) ProtoMessage() {}
+
+func (x *BuilderMeta) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_converge_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BuilderMeta.ProtoReflect.Descriptor instead.
+func (*BuilderMeta) Descriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *BuilderMeta) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+func (x *BuilderMeta) GetBaseSha() string {
+	if x != nil {
+		return x.BaseSha
+	}
+	return ""
+}
+
+func (x *BuilderMeta) GetDriver() string {
+	if x != nil {
+		return x.Driver
+	}
+	return ""
+}
+
+func (x *BuilderMeta) GetCommand() string {
+	if x != nil {
+		return x.Command
+	}
+	return ""
+}
+
+func (x *BuilderMeta) GetExitCode() int32 {
+	if x != nil {
+		return x.ExitCode
+	}
+	return 0
+}
+
+func (x *BuilderMeta) GetPatchEmpty() bool {
+	if x != nil {
+		return x.PatchEmpty
+	}
+	return false
+}
+
+func (x *BuilderMeta) GetPatchSha256() string {
+	if x != nil {
+		return x.PatchSha256
+	}
+	return ""
+}
+
+func (x *BuilderMeta) GetPatchBytes() int64 {
+	if x != nil {
+		return x.PatchBytes
+	}
+	return 0
+}
+
+func (x *BuilderMeta) GetDuration() *durationpb.Duration {
+	if x != nil {
+		return x.Duration
+	}
+	return nil
+}
+
+func (x *BuilderMeta) GetUsage() *UsageSummary {
+	if x != nil {
+		return x.Usage
+	}
+	return nil
+}
+
+type TerminationRecord struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PatchSha256   string                 `protobuf:"bytes,1,opt,name=patch_sha256,json=patchSha256,proto3" json:"patch_sha256,omitempty"`
+	MetaSha256    string                 `protobuf:"bytes,2,opt,name=meta_sha256,json=metaSha256,proto3" json:"meta_sha256,omitempty"`
+	PatchBytes    int64                  `protobuf:"varint,3,opt,name=patch_bytes,json=patchBytes,proto3" json:"patch_bytes,omitempty"`
+	ExitCode      int32                  `protobuf:"varint,4,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TerminationRecord) Reset() {
+	*x = TerminationRecord{}
+	mi := &file_converge_v1_converge_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TerminationRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TerminationRecord) ProtoMessage() {}
+
+func (x *TerminationRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_converge_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TerminationRecord.ProtoReflect.Descriptor instead.
+func (*TerminationRecord) Descriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *TerminationRecord) GetPatchSha256() string {
+	if x != nil {
+		return x.PatchSha256
+	}
+	return ""
+}
+
+func (x *TerminationRecord) GetMetaSha256() string {
+	if x != nil {
+		return x.MetaSha256
+	}
+	return ""
+}
+
+func (x *TerminationRecord) GetPatchBytes() int64 {
+	if x != nil {
+		return x.PatchBytes
+	}
+	return 0
+}
+
+func (x *TerminationRecord) GetExitCode() int32 {
+	if x != nil {
+		return x.ExitCode
+	}
+	return 0
+}
+
+type AuditRecord struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Order         *WorkOrder             `protobuf:"bytes,1,opt,name=order,proto3" json:"order,omitempty"`
+	Proof         *ProofBundle           `protobuf:"bytes,2,opt,name=proof,proto3" json:"proof,omitempty"`
+	Outcome       string                 `protobuf:"bytes,3,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	Reason        string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	ChangeId      string                 `protobuf:"bytes,5,opt,name=change_id,json=changeId,proto3" json:"change_id,omitempty"`
+	MergedBy      string                 `protobuf:"bytes,6,opt,name=merged_by,json=mergedBy,proto3" json:"merged_by,omitempty"`
+	Timestamp     *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	PrevHash      string                 `protobuf:"bytes,8,opt,name=prev_hash,json=prevHash,proto3" json:"prev_hash,omitempty"`
+	RecordHash    string                 `protobuf:"bytes,9,opt,name=record_hash,json=recordHash,proto3" json:"record_hash,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuditRecord) Reset() {
+	*x = AuditRecord{}
+	mi := &file_converge_v1_converge_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuditRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuditRecord) ProtoMessage() {}
+
+func (x *AuditRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_converge_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuditRecord.ProtoReflect.Descriptor instead.
+func (*AuditRecord) Descriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *AuditRecord) GetOrder() *WorkOrder {
+	if x != nil {
+		return x.Order
+	}
+	return nil
+}
+
+func (x *AuditRecord) GetProof() *ProofBundle {
+	if x != nil {
+		return x.Proof
+	}
+	return nil
+}
+
+func (x *AuditRecord) GetOutcome() string {
+	if x != nil {
+		return x.Outcome
+	}
+	return ""
+}
+
+func (x *AuditRecord) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *AuditRecord) GetChangeId() string {
+	if x != nil {
+		return x.ChangeId
+	}
+	return ""
+}
+
+func (x *AuditRecord) GetMergedBy() string {
+	if x != nil {
+		return x.MergedBy
+	}
+	return ""
+}
+
+func (x *AuditRecord) GetTimestamp() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Timestamp
+	}
+	return nil
+}
+
+func (x *AuditRecord) GetPrevHash() string {
+	if x != nil {
+		return x.PrevHash
+	}
+	return ""
+}
+
+func (x *AuditRecord) GetRecordHash() string {
+	if x != nil {
+		return x.RecordHash
+	}
+	return ""
+}
+
 var File_converge_v1_converge_proto protoreflect.FileDescriptor
 
 const file_converge_v1_converge_proto_rawDesc = "" +
 	"\n" +
-	"\x1aconverge/v1/converge.proto\x12\vconverge.v1\"\xcd\x03\n" +
+	"\x1aconverge/v1/converge.proto\x12\vconverge.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xcd\x03\n" +
 	"\tWorkOrder\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12.\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1a.converge.v1.WorkOrderKindR\x04kind\x12-\n" +
@@ -758,7 +1784,98 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\fcodemod_only\x18\x06 \x01(\bR\vcodemodOnly\x126\n" +
 	"\x17touched_protected_paths\x18\a \x01(\bR\x15touchedProtectedPaths\x125\n" +
 	"\aresults\x18\b \x03(\v2\x1b.converge.v1.CriterionProofR\aresults\x12&\n" +
-	"\x0fspend_cents_usd\x18\t \x01(\x05R\rspendCentsUsd*\xd7\x01\n" +
+	"\x0fspend_cents_usd\x18\t \x01(\x05R\rspendCentsUsd\"\x85\x02\n" +
+	"\x0eReviewDecision\x124\n" +
+	"\averdict\x18\x01 \x01(\x0e2\x1a.converge.v1.ReviewVerdictR\averdict\x12!\n" +
+	"\fapproved_sha\x18\x02 \x01(\tR\vapprovedSha\x12!\n" +
+	"\fauthor_actor\x18\x03 \x01(\tR\vauthorActor\x12%\n" +
+	"\x0eapprover_actor\x18\x04 \x01(\tR\rapproverActor\x12)\n" +
+	"\x10merge_confidence\x18\x05 \x01(\x05R\x0fmergeConfidence\x12%\n" +
+	"\x0etruncated_diff\x18\x06 \x01(\bR\rtruncatedDiff\"R\n" +
+	"\fControlFlags\x12\x16\n" +
+	"\x06paused\x18\x01 \x01(\bR\x06paused\x12*\n" +
+	"\x11auto_merge_paused\x18\x02 \x01(\bR\x0fautoMergePaused\"\xb1\x01\n" +
+	"\x11TaskStateSnapshot\x12\x15\n" +
+	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1b\n" +
+	"\trepo_path\x18\x02 \x01(\tR\brepoPath\x12\x14\n" +
+	"\x05state\x18\x03 \x01(\tR\x05state\x12\x1a\n" +
+	"\battempts\x18\x04 \x01(\x05R\battempts\x12\x1b\n" +
+	"\tchange_id\x18\x05 \x01(\tR\bchangeId\x12\x19\n" +
+	"\bhead_sha\x18\x06 \x01(\tR\aheadSha\"\xfd\x01\n" +
+	"\x14RolloutStateSnapshot\x12\x15\n" +
+	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1f\n" +
+	"\vtotal_repos\x18\x02 \x01(\x05R\n" +
+	"totalRepos\x12\x1c\n" +
+	"\tcompleted\x18\x03 \x01(\x05R\tcompleted\x12\x16\n" +
+	"\x06merged\x18\x04 \x01(\x05R\x06merged\x12\x1c\n" +
+	"\tescalated\x18\x05 \x01(\x05R\tescalated\x12\x16\n" +
+	"\x06failed\x18\x06 \x01(\x05R\x06failed\x12\x1c\n" +
+	"\tcancelled\x18\a \x01(\x05R\tcancelled\x12#\n" +
+	"\rhalted_reason\x18\b \x01(\tR\fhaltedReason\"\x88\x04\n" +
+	"\fRepoTaskSpec\x12,\n" +
+	"\x05order\x18\x01 \x01(\v2\x16.converge.v1.WorkOrderR\x05order\x12\x1b\n" +
+	"\trepo_path\x18\x02 \x01(\tR\brepoPath\x12@\n" +
+	"\x0eeffective_tier\x18\x03 \x01(\x0e2\x19.converge.v1.AutonomyTierR\reffectiveTier\x12!\n" +
+	"\fcodemod_only\x18\x04 \x01(\bR\vcodemodOnly\x12\x18\n" +
+	"\acommand\x18\x05 \x01(\tR\acommand\x12\x14\n" +
+	"\x05model\x18\x06 \x01(\tR\x05model\x12!\n" +
+	"\freviewer_ids\x18\a \x03(\tR\vreviewerIds\x12*\n" +
+	"\x11lease_workflow_id\x18\b \x01(\tR\x0fleaseWorkflowId\x12>\n" +
+	"\rpoll_interval\x18\t \x01(\v2\x19.google.protobuf.DurationR\fpollInterval\x12G\n" +
+	"\x12lease_wait_timeout\x18\n" +
+	" \x01(\v2\x19.google.protobuf.DurationR\x10leaseWaitTimeout\x12@\n" +
+	"\x0everify_timeout\x18\v \x01(\v2\x19.google.protobuf.DurationR\rverifyTimeout\"\x9d\x02\n" +
+	"\x10FleetRolloutSpec\x12,\n" +
+	"\x05order\x18\x01 \x01(\v2\x16.converge.v1.WorkOrderR\x05order\x12!\n" +
+	"\fcodemod_only\x18\x02 \x01(\bR\vcodemodOnly\x12\x18\n" +
+	"\acommand\x18\x03 \x01(\tR\acommand\x12\x14\n" +
+	"\x05model\x18\x04 \x01(\tR\x05model\x12 \n" +
+	"\vconcurrency\x18\x05 \x01(\x05R\vconcurrency\x121\n" +
+	"\x15max_wave_fail_percent\x18\x06 \x01(\x05R\x12maxWaveFailPercent\x123\n" +
+	"\x16max_open_human_reviews\x18\a \x01(\x05R\x13maxOpenHumanReviews\"\xc1\x01\n" +
+	"\x0eFactoryRunSpec\x12,\n" +
+	"\x05order\x18\x01 \x01(\v2\x16.converge.v1.WorkOrderR\x05order\x12.\n" +
+	"\x04plan\x18\x02 \x01(\v2\x1a.converge.v1.ExecutionPlanR\x04plan\x12!\n" +
+	"\fcodemod_only\x18\x03 \x01(\bR\vcodemodOnly\x12\x18\n" +
+	"\acommand\x18\x04 \x01(\tR\acommand\x12\x14\n" +
+	"\x05model\x18\x05 \x01(\tR\x05model\"\x94\x01\n" +
+	"\fUsageSummary\x12!\n" +
+	"\finput_tokens\x18\x01 \x01(\x03R\vinputTokens\x12#\n" +
+	"\routput_tokens\x18\x02 \x01(\x03R\foutputTokens\x12&\n" +
+	"\x0fspend_cents_usd\x18\x03 \x01(\x05R\rspendCentsUsd\x12\x14\n" +
+	"\x05turns\x18\x04 \x01(\x05R\x05turns\"\xdb\x02\n" +
+	"\vBuilderMeta\x12\x15\n" +
+	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x19\n" +
+	"\bbase_sha\x18\x02 \x01(\tR\abaseSha\x12\x16\n" +
+	"\x06driver\x18\x03 \x01(\tR\x06driver\x12\x18\n" +
+	"\acommand\x18\x04 \x01(\tR\acommand\x12\x1b\n" +
+	"\texit_code\x18\x05 \x01(\x05R\bexitCode\x12\x1f\n" +
+	"\vpatch_empty\x18\x06 \x01(\bR\n" +
+	"patchEmpty\x12!\n" +
+	"\fpatch_sha256\x18\a \x01(\tR\vpatchSha256\x12\x1f\n" +
+	"\vpatch_bytes\x18\b \x01(\x03R\n" +
+	"patchBytes\x125\n" +
+	"\bduration\x18\t \x01(\v2\x19.google.protobuf.DurationR\bduration\x12/\n" +
+	"\x05usage\x18\n" +
+	" \x01(\v2\x19.converge.v1.UsageSummaryR\x05usage\"\x95\x01\n" +
+	"\x11TerminationRecord\x12!\n" +
+	"\fpatch_sha256\x18\x01 \x01(\tR\vpatchSha256\x12\x1f\n" +
+	"\vmeta_sha256\x18\x02 \x01(\tR\n" +
+	"metaSha256\x12\x1f\n" +
+	"\vpatch_bytes\x18\x03 \x01(\x03R\n" +
+	"patchBytes\x12\x1b\n" +
+	"\texit_code\x18\x04 \x01(\x05R\bexitCode\"\xcf\x02\n" +
+	"\vAuditRecord\x12,\n" +
+	"\x05order\x18\x01 \x01(\v2\x16.converge.v1.WorkOrderR\x05order\x12.\n" +
+	"\x05proof\x18\x02 \x01(\v2\x18.converge.v1.ProofBundleR\x05proof\x12\x18\n" +
+	"\aoutcome\x18\x03 \x01(\tR\aoutcome\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\x12\x1b\n" +
+	"\tchange_id\x18\x05 \x01(\tR\bchangeId\x12\x1b\n" +
+	"\tmerged_by\x18\x06 \x01(\tR\bmergedBy\x128\n" +
+	"\ttimestamp\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x1b\n" +
+	"\tprev_hash\x18\b \x01(\tR\bprevHash\x12\x1f\n" +
+	"\vrecord_hash\x18\t \x01(\tR\n" +
+	"recordHash*\xd7\x01\n" +
 	"\rWorkOrderKind\x12\x1f\n" +
 	"\x1bWORK_ORDER_KIND_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17WORK_ORDER_KIND_CVE_FIX\x10\x01\x12\"\n" +
@@ -776,7 +1893,12 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\x14PRIORITY_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14PRIORITY_P0_SECURITY\x10\x01\x12\x15\n" +
 	"\x11PRIORITY_P1_FLEET\x10\x02\x12\x17\n" +
-	"\x13PRIORITY_P2_PRODUCT\x10\x03B;Z9github.com/divergedev/converge/gen/converge/v1;convergev1b\x06proto3"
+	"\x13PRIORITY_P2_PRODUCT\x10\x03*\x8b\x01\n" +
+	"\rReviewVerdict\x12\x1e\n" +
+	"\x1aREVIEW_VERDICT_UNSPECIFIED\x10\x00\x12\x17\n" +
+	"\x13REVIEW_VERDICT_NONE\x10\x01\x12\x1b\n" +
+	"\x17REVIEW_VERDICT_APPROVED\x10\x02\x12$\n" +
+	" REVIEW_VERDICT_CHANGES_REQUESTED\x10\x03B;Z9github.com/divergedev/converge/gen/converge/v1;convergev1b\x06proto3"
 
 var (
 	file_converge_v1_converge_proto_rawDescOnce sync.Once
@@ -790,32 +1912,60 @@ func file_converge_v1_converge_proto_rawDescGZIP() []byte {
 	return file_converge_v1_converge_proto_rawDescData
 }
 
-var file_converge_v1_converge_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_converge_v1_converge_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_converge_v1_converge_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_converge_v1_converge_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_converge_v1_converge_proto_goTypes = []any{
-	(WorkOrderKind)(0),          // 0: converge.v1.WorkOrderKind
-	(AutonomyTier)(0),           // 1: converge.v1.AutonomyTier
-	(Priority)(0),               // 2: converge.v1.Priority
-	(*WorkOrder)(nil),           // 3: converge.v1.WorkOrder
-	(*RepoStep)(nil),            // 4: converge.v1.RepoStep
-	(*AcceptanceCriterion)(nil), // 5: converge.v1.AcceptanceCriterion
-	(*ExecutionPlan)(nil),       // 6: converge.v1.ExecutionPlan
-	(*CriterionProof)(nil),      // 7: converge.v1.CriterionProof
-	(*ProofBundle)(nil),         // 8: converge.v1.ProofBundle
+	(WorkOrderKind)(0),            // 0: converge.v1.WorkOrderKind
+	(AutonomyTier)(0),             // 1: converge.v1.AutonomyTier
+	(Priority)(0),                 // 2: converge.v1.Priority
+	(ReviewVerdict)(0),            // 3: converge.v1.ReviewVerdict
+	(*WorkOrder)(nil),             // 4: converge.v1.WorkOrder
+	(*RepoStep)(nil),              // 5: converge.v1.RepoStep
+	(*AcceptanceCriterion)(nil),   // 6: converge.v1.AcceptanceCriterion
+	(*ExecutionPlan)(nil),         // 7: converge.v1.ExecutionPlan
+	(*CriterionProof)(nil),        // 8: converge.v1.CriterionProof
+	(*ProofBundle)(nil),           // 9: converge.v1.ProofBundle
+	(*ReviewDecision)(nil),        // 10: converge.v1.ReviewDecision
+	(*ControlFlags)(nil),          // 11: converge.v1.ControlFlags
+	(*TaskStateSnapshot)(nil),     // 12: converge.v1.TaskStateSnapshot
+	(*RolloutStateSnapshot)(nil),  // 13: converge.v1.RolloutStateSnapshot
+	(*RepoTaskSpec)(nil),          // 14: converge.v1.RepoTaskSpec
+	(*FleetRolloutSpec)(nil),      // 15: converge.v1.FleetRolloutSpec
+	(*FactoryRunSpec)(nil),        // 16: converge.v1.FactoryRunSpec
+	(*UsageSummary)(nil),          // 17: converge.v1.UsageSummary
+	(*BuilderMeta)(nil),           // 18: converge.v1.BuilderMeta
+	(*TerminationRecord)(nil),     // 19: converge.v1.TerminationRecord
+	(*AuditRecord)(nil),           // 20: converge.v1.AuditRecord
+	(*durationpb.Duration)(nil),   // 21: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil), // 22: google.protobuf.Timestamp
 }
 var file_converge_v1_converge_proto_depIdxs = []int32{
-	0, // 0: converge.v1.WorkOrder.kind:type_name -> converge.v1.WorkOrderKind
-	1, // 1: converge.v1.WorkOrder.tier:type_name -> converge.v1.AutonomyTier
-	2, // 2: converge.v1.WorkOrder.priority:type_name -> converge.v1.Priority
-	1, // 3: converge.v1.ExecutionPlan.effective_tier:type_name -> converge.v1.AutonomyTier
-	4, // 4: converge.v1.ExecutionPlan.dag:type_name -> converge.v1.RepoStep
-	5, // 5: converge.v1.ExecutionPlan.criteria:type_name -> converge.v1.AcceptanceCriterion
-	7, // 6: converge.v1.ProofBundle.results:type_name -> converge.v1.CriterionProof
-	7, // [7:7] is the sub-list for method output_type
-	7, // [7:7] is the sub-list for method input_type
-	7, // [7:7] is the sub-list for extension type_name
-	7, // [7:7] is the sub-list for extension extendee
-	0, // [0:7] is the sub-list for field type_name
+	0,  // 0: converge.v1.WorkOrder.kind:type_name -> converge.v1.WorkOrderKind
+	1,  // 1: converge.v1.WorkOrder.tier:type_name -> converge.v1.AutonomyTier
+	2,  // 2: converge.v1.WorkOrder.priority:type_name -> converge.v1.Priority
+	1,  // 3: converge.v1.ExecutionPlan.effective_tier:type_name -> converge.v1.AutonomyTier
+	5,  // 4: converge.v1.ExecutionPlan.dag:type_name -> converge.v1.RepoStep
+	6,  // 5: converge.v1.ExecutionPlan.criteria:type_name -> converge.v1.AcceptanceCriterion
+	8,  // 6: converge.v1.ProofBundle.results:type_name -> converge.v1.CriterionProof
+	3,  // 7: converge.v1.ReviewDecision.verdict:type_name -> converge.v1.ReviewVerdict
+	4,  // 8: converge.v1.RepoTaskSpec.order:type_name -> converge.v1.WorkOrder
+	1,  // 9: converge.v1.RepoTaskSpec.effective_tier:type_name -> converge.v1.AutonomyTier
+	21, // 10: converge.v1.RepoTaskSpec.poll_interval:type_name -> google.protobuf.Duration
+	21, // 11: converge.v1.RepoTaskSpec.lease_wait_timeout:type_name -> google.protobuf.Duration
+	21, // 12: converge.v1.RepoTaskSpec.verify_timeout:type_name -> google.protobuf.Duration
+	4,  // 13: converge.v1.FleetRolloutSpec.order:type_name -> converge.v1.WorkOrder
+	4,  // 14: converge.v1.FactoryRunSpec.order:type_name -> converge.v1.WorkOrder
+	7,  // 15: converge.v1.FactoryRunSpec.plan:type_name -> converge.v1.ExecutionPlan
+	21, // 16: converge.v1.BuilderMeta.duration:type_name -> google.protobuf.Duration
+	17, // 17: converge.v1.BuilderMeta.usage:type_name -> converge.v1.UsageSummary
+	4,  // 18: converge.v1.AuditRecord.order:type_name -> converge.v1.WorkOrder
+	9,  // 19: converge.v1.AuditRecord.proof:type_name -> converge.v1.ProofBundle
+	22, // 20: converge.v1.AuditRecord.timestamp:type_name -> google.protobuf.Timestamp
+	21, // [21:21] is the sub-list for method output_type
+	21, // [21:21] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_converge_v1_converge_proto_init() }
@@ -828,8 +1978,8 @@ func file_converge_v1_converge_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_converge_v1_converge_proto_rawDesc), len(file_converge_v1_converge_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   6,
+			NumEnums:      4,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

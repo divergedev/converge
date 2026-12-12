@@ -20,21 +20,24 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 - `pkg/converge` — Core types (`WorkOrder`, `ProofBundle`, `MergeState`), `EvaluateAutoMerge` safety fence, protected-path & diff-content guards, DAG topological planner, and TLA+ trace validator (`ValidateControlPlaneTrace`).
 - `pkg/workflows` — Deterministic Temporal workflows (`RepoWriteLeaseWorkflow`, `RepoTaskWorkflow`, `FleetRolloutWorkflow`, `FactoryRunWorkflow`, `JanitorWorkflow`) and signal/query contracts.
 - `pkg/activities` — Stateless Temporal activity wrappers and janitor sweep interfaces.
-- `pkg/vcs` — GitLab & GitHub REST `VCSProvider`, `ChangeStatusPoller`, and `DigestReporter` adapters behind `RateLimitedVCSProvider`.
+- `pkg/vcs` — GitLab & GitHub REST `VCSProvider`, `ChangeStatusPoller`, and `DigestReporter` adapters behind `RateLimitedVCSProvider`, plus `DualIdentityProvider`, `GitLabCodeownersAuditor`, `GitLabNotePoster`, and `RateLimitedHTTPClient`.
 - `pkg/sandbox` — Zero-credential local (`CommandSandboxExecutor`), remote (`RemoteSandboxExecutor`), and Kubernetes `divergedev.com/v1alpha1` (`DivergeAgentTaskExecutor`) sandbox runners with secret-scrubbed environments and traversal-safe `.tar.gz` unpacking.
 - `pkg/inspector` — Out-of-band patch fetcher, unified-diff path/suppression inspector (`PatchInspector`), and isolated `LocalGitBranchPusher`.
 - `pkg/judge` — Independent judge evaluators (`RuleBasedEvaluator`, fail-closed `HTTPModelEvaluator` with diff truncation clamping) and HMAC-signed `/webhooks/converge` verdict emitter.
 - `pkg/janitor` — Periodic cleanup implementation (`CompositeSweeper`) backing `JanitorWorkflow`.
-- `pkg/egress` — Fail-closed `NonceBudgetStore` (`BudgetManager`) and HTTP nonce-swapping LLM reverse proxy (`Proxy`).
-- `pkg/storage` — Local filesystem (`SignedLocalStore`) and S3/GCS-interop SigV4 presigned (`S3Store`) artifact stores enforcing method- and expiry-bound URLs.
+- `pkg/egress` — Fail-closed `NonceBudgetStore` (`BudgetManager`), stateful nonce-swapping reverse proxy (`Proxy`), and multi-replica stateless HMAC reverse proxy (`NewStatelessProxy`).
+- `pkg/storage` — Local filesystem (`SignedLocalStore`), S3/GCS-interop SigV4 presigned (`S3Store`), and Workload Identity IAM `signBlob` (`GCSStore`) artifact stores enforcing method- and expiry-bound URLs.
+- `pkg/cloudauth` — Workload Identity metadata token provider and bearer-authenticated HTTP client helpers.
+- `pkg/dlp` — Pre-ingestion deterministic secret, PII/PHI, and payload-size scanner (`CheckWorkOrder`).
+- `pkg/api` — ConnectRPC `ConvergeService` (`SubmitWorkOrder`, `GetTaskStatus`, `GetRolloutStatus`, `AbortTask`, `GetControlFlags`) with backwards-compatible `POST /api/v1/workorders` intake and pluggable preflight checks.
 - `pkg/policy` — Fail-closed JSON `PolicyLoader` and `FileControlFlagsProvider`.
 - `pkg/webhook` — Signature-verified GitHub, GitLab, and internal webhook router dispatching Temporal signals with multi-replica `TemporalWorkflowResolver` lookup plus `/healthz`.
-- `pkg/audit` — Hash-chained zero-snippet NDJSON provenance archiver (`NDJSONArchiver`) and offline `VerifyChain` verifier.
+- `pkg/audit` — Hash-chained zero-snippet NDJSON provenance archiver (`NDJSONArchiver`), S3/GCS WORM archivers (`S3AuditArchiver`, `GCSWORMArchiver`), and offline `VerifyChain` verifier.
 - `pkg/driver` — Builder CLI drivers (`AgyDriver`, `OpenCodeDriver`, `ClaudeDriver`) and stream-json token/cache telemetry parser.
 - `pkg/worker` — Temporal `worker.Registry` wiring helper.
 - `pkg/client` — Typed Temporal workflow launcher, query, and abort client (`Client`).
 - `pkg/metrics` — Zero-dependency Prometheus metrics `Registry` and `/metrics` HTTP handler.
-- `gen/converge/v1` — Generated Protobuf Go bindings from `proto/converge/v1/converge.proto`.
+- `gen/converge/v1` — Generated Protobuf & ConnectRPC Go bindings from `proto/converge/v1/{converge,service}.proto`.
 - `pkg/integration` — End-to-end five-role verification suite wiring `RepoTaskWorkflow`, real bare Git repos, signed artifact store, sandbox execution, patch inspection, VCS provider, trace validation, and audit hashing.
 
 ## Commands

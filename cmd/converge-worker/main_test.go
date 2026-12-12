@@ -200,6 +200,57 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 	if janCfg.JanitorScheduleID != "custom-janitor" || janCfg.JanitorMaxAge.Hours() != 48 || janCfg.JanitorInterval.Hours() != 6 {
 		t.Fatalf("unexpected janitor config parsed: %+v", janCfg)
 	}
+
+	fullCfg, fullErr := ParseFlags([]string{
+		"--api-addr", ":8085",
+		"--gcs-bucket", "staging-bkt",
+		"--gcs-prefix", "factory",
+		"--gcs-sa-email", "sa@example.iam.gserviceaccount.com",
+		"--gcs-base-url", "https://storage.googleapis.com",
+		"--gcs-iam-base-url", "https://iamcredentials.googleapis.com",
+		"--audit-gcs-bucket", "worm-audit-bkt",
+		"--audit-gcs-base-url", "https://storage.googleapis.com",
+		"--audit-prefix", "audit",
+		"--vcs-provider", "gitlab",
+		"--vcs-base-url", "https://gitlab.example.com",
+		"--gitlab-digest-project", "org/digest",
+		"--codeowners-audit",
+		"--note-header-title", "Converge Factory",
+		"--diverge-api-server", "https://k8s.example.com",
+		"--diverge-template-ref", "sandbox-go",
+		"--diverge-use-secret-env=false",
+		"--diverge-enable-network-profile=false",
+		"--diverge-egress-proxy-namespace", "factory-system",
+		"--diverge-egress-proxy-app", "egress-proxy",
+		"--diverge-allowed-egress-cidrs", "10.0.0.0/8,192.168.0.0/16",
+	})
+	if fullErr != nil {
+		t.Fatalf("ParseFlags plug-and-play flags: %v", fullErr)
+	}
+	if err := fullCfg.Validate(); err != nil {
+		t.Fatalf("Validate plug-and-play flags: %v", err)
+	}
+	if fullCfg.APIAddr != ":8085" || fullCfg.GCSBucket != "staging-bkt" || fullCfg.AuditGCSBucket != "worm-audit-bkt" ||
+		!fullCfg.CodeownersAudit || fullCfg.DivergeTemplateRef != "sandbox-go" || fullCfg.DivergeUseSecretEnv || fullCfg.DivergeEnableNetworkProfile {
+		t.Fatalf("unexpected plug-and-play config: %+v", fullCfg)
+	}
+
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		GCSBaseURL:        "not-a-url",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for invalid gcs-base-url")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		AuditS3Prefix:     "audit",
+	}).Validate(); err == nil {
+		t.Fatal("expected error when audit-s3-prefix set without s3-endpoint/s3-bucket")
+	}
 }
 
 func TestResolveGitHTTPAuthHeader(t *testing.T) {

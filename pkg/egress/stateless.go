@@ -1,0 +1,260 @@
+package egress
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	defaultJobIDHeader  = "X-Converge-Job-Id"
+	maxSanitizedTaskLen = 128
+	statelessNonceVer   = "cvg1"
+)
+
+type jobIDContextKey struct{}
+
+// SanitizeTaskID normalizes any runID into ^[a-zA-Z0-9\-._]{1,128}$. When characters are
+// replaced or runID exceeds 128 bytes, an 8-hex-char SHA-256 suffix prevents collisions.
+func SanitizeTaskID(runID string) string {
+	trimmed := strings.TrimSpace(runID)
+	if trimmed == "" {
+		return "task"
+	}
+
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	modified := false
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('-')
+			modified = true
+		}
+	}
+
+	cleaned := strings.Trim(b.String(), "-")
+	if cleaned != b.String() {
+		modified = true
+	}
+	if !modified && len(cleaned) > 0 && len(cleaned) <= maxSanitizedTaskLen {
+		return cleaned
+	}
+
+	sum := sha256.Sum256([]byte(trimmed))
+	suffix := hex.EncodeToString(sum[:4])
+	if cleaned == "" {
+		cleaned = "task"
+	}
+	maxPrefix := maxSanitizedTaskLen - 1 - len(suffix)
+	if len(cleaned) > maxPrefix {
+		cleaned = strings.TrimRight(cleaned[:maxPrefix], "-")
+		if cleaned == "" {
+			cleaned = "task"
+		}
+	}
+	return cleaned + "-" + suffix
+}
+
+// SignNonce mints a stateless HMAC-SHA256 bearer token cvg1.<taskID>.<expUnix>.<hexHMAC>.
+func SignNonce(signingKey, runID string, exp time.Time) string {
+	key := strings.TrimSpace(signingKey)
+	if key == "" || strings.TrimSpace(runID) == "" {
+		return ""
+	}
+	taskID := SanitizeTaskID(runID)
+	payload := fmt.Sprintf("%s.%s.%d", statelessNonceVer, taskID, exp.UTC().Unix())
+	return payload + "." + computeNonceHMAC(key, payload)
+}
+
+// VerifySignedNonce validates a stateless cvg1.<taskID>.<expUnix>.<hexHMAC> token against now.
+func VerifySignedNonce(signingKey, token string, now time.Time) (string, bool) {
+	key := strings.TrimSpace(signingKey)
+	if key == "" || !strings.HasPrefix(token, statelessNonceVer+".") {
+		return "", false
+	}
+	lastDot := strings.LastIndexByte(token, '.')
+	if lastDot <= len(statelessNonceVer)+1 {
+		return "", false
+	}
+	sigHex := token[lastDot+1:]
+	payload := token[:lastDot]
+
+	prevDot := strings.LastIndexByte(payload, '.')
+	if prevDot <= len(statelessNonceVer)+1 {
+		return "", false
+	}
+	expStr := payload[prevDot+1:]
+	taskID := payload[len(statelessNonceVer)+1 : prevDot]
+	if !isValidTaskID(taskID) {
+		return "", false
+	}
+
+	expUnix, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || now.UTC().Unix() > expUnix {
+		return "", false
+	}
+
+	gotSig, err := hex.DecodeString(sigHex)
+	if err != nil {
+		return "", false
+	}
+	wantSig, err := hex.DecodeString(computeNonceHMAC(key, payload))
+	if err != nil || !hmac.Equal(gotSig, wantSig) {
+		return "", false
+	}
+	return taskID, true
+}
+
+func computeNonceHMAC(signingKey, payload string) string {
+	mac := hmac.New(sha256.New, []byte(signingKey))
+	_, _ = mac.Write([]byte(payload))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func isValidTaskID(id string) bool {
+	if len(id) == 0 || len(id) > maxSanitizedTaskLen {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// StatelessProxyConfig configures a multi-replica LLM egress reverse proxy validating
+// stateless HMAC sandbox nonces, stripping untrusted headers, and injecting JobIDHeader.
+type StatelessProxyConfig struct {
+	UpstreamURL         *url.URL
+	UpstreamAPIKey      string
+	UpstreamAuthHeader  string
+	UpstreamAuthPrefix  string
+	SigningKey          string
+	JobIDHeader         string
+	StripHeaderPrefixes []string
+	AllowedPathPrefixes []string
+	OnRequest           func(status string)
+	Now                 func() time.Time
+	Transport           http.RoundTripper
+}
+
+// NewStatelessProxy constructs a stateless HMAC-authenticated outbound LLM egress reverse proxy.
+func NewStatelessProxy(cfg StatelessProxyConfig) (http.Handler, error) {
+	if cfg.UpstreamURL == nil || (cfg.UpstreamURL.Scheme != "http" && cfg.UpstreamURL.Scheme != "https") || cfg.UpstreamURL.Host == "" {
+		return nil, errors.New("stateless egress proxy UpstreamURL must be a valid HTTP(S) URL")
+	}
+	signingKey := strings.TrimSpace(cfg.SigningKey)
+	if signingKey == "" {
+		return nil, errors.New("stateless egress proxy SigningKey is required")
+	}
+
+	rawPrefixes := cfg.AllowedPathPrefixes
+	if len(rawPrefixes) == 0 {
+		rawPrefixes = []string{"/proxy/google/", "/proxy/anthropic/", "/v1beta/", "/v1/"}
+	}
+	cleanPrefixes := make([]string, 0, len(rawPrefixes))
+	for _, p := range rawPrefixes {
+		if cleaned := path.Clean("/" + strings.TrimSpace(p)); cleaned != "" && cleaned != "/" {
+			cleanPrefixes = append(cleanPrefixes, cleaned)
+		}
+	}
+	if len(cleanPrefixes) == 0 {
+		return nil, errors.New("stateless egress proxy AllowedPathPrefixes must not be empty")
+	}
+
+	authHeader := strings.TrimSpace(cfg.UpstreamAuthHeader)
+	authPrefix := cfg.UpstreamAuthPrefix
+	if authHeader == "" {
+		authHeader = "Authorization"
+		if authPrefix == "" {
+			authPrefix = "Bearer "
+		}
+	}
+	jobIDHeader := strings.TrimSpace(cfg.JobIDHeader)
+	if jobIDHeader == "" {
+		jobIDHeader = defaultJobIDHeader
+	}
+
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	upstreamKey := strings.TrimSpace(cfg.UpstreamAPIKey)
+
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(cfg.UpstreamURL)
+			pr.Out.Host = cfg.UpstreamURL.Host
+			pr.Out.Header.Del("Authorization")
+			pr.Out.Header.Del("X-Api-Key")
+			pr.Out.Header.Del("X-Goog-Api-Key")
+			pr.Out.Header.Del(jobIDHeader)
+			for name := range pr.Out.Header {
+				lowerName := strings.ToLower(name)
+				for _, pref := range cfg.StripHeaderPrefixes {
+					if pref != "" && strings.HasPrefix(lowerName, strings.ToLower(strings.TrimSpace(pref))) {
+						pr.Out.Header.Del(name)
+						break
+					}
+				}
+			}
+			if upstreamKey != "" {
+				pr.Out.Header.Set(authHeader, authPrefix+upstreamKey)
+			}
+			if taskID, ok := pr.In.Context().Value(jobIDContextKey{}).(string); ok && taskID != "" {
+				pr.Out.Header.Set(jobIDHeader, taskID)
+			}
+		},
+	}
+	if cfg.Transport != nil {
+		rp.Transport = cfg.Transport
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record := func(status string) {
+			if cfg.OnRequest != nil {
+				cfg.OnRequest(status)
+			}
+		}
+
+		if !isPathAllowed(r.URL.Path, r.URL.EscapedPath(), cleanPrefixes) {
+			record("403")
+			http.Error(w, "disallowed egress path", http.StatusForbidden)
+			return
+		}
+
+		tok, ok := extractNonce(r)
+		if !ok {
+			record("401")
+			http.Error(w, "missing sandbox egress token", http.StatusUnauthorized)
+			return
+		}
+
+		taskID, valid := VerifySignedNonce(signingKey, tok, nowFn().UTC())
+		if !valid {
+			record("401")
+			http.Error(w, "invalid or expired sandbox egress token", http.StatusUnauthorized)
+			return
+		}
+
+		record("200")
+		ctx := context.WithValue(r.Context(), jobIDContextKey{}, taskID)
+		rp.ServeHTTP(w, r.WithContext(ctx))
+	}), nil
+}

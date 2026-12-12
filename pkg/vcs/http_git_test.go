@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -163,6 +164,72 @@ func TestGitLabCommitPusher_RetryMoveExecAndNoNewline(t *testing.T) {
 	}
 	if posted.StartSHA != "" {
 		t.Fatalf("expected start_sha omitted on retry, got %q", posted.StartSHA)
+	}
+}
+
+func TestGitLabCommitPusher_HumanCommitMismatchAndCustomAuthor(t *testing.T) {
+	var seenBranch, seenAuthorName, seenAuthorEmail string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/branches/"):
+			seenBranch = r.RequestURI
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"commit": map[string]string{"id": "human-moved-sha"}})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/files/hello.txt/raw"):
+			_, _ = w.Write([]byte("old\n"))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/repository/commits"):
+			var body struct {
+				AuthorName  string `json:"author_name"`
+				AuthorEmail string `json:"author_email"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			seenAuthorName = body.AuthorName
+			seenAuthorEmail = body.AuthorEmail
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "commit-2"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	pusher, err := NewGitLabCommitPusher(GitLabConfig{
+		BaseURL:     srv.URL,
+		Token:       "gl-tok",
+		AuthorName:  "custom-bot",
+		AuthorEmail: "custom-bot@example.invalid",
+		BranchNormalizer: func(b string) string {
+			return "custom/" + strings.TrimPrefix(b, "converge/")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	patch := []byte("diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-old\n+new\n")
+	if _, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:        "org/repo",
+		WorkingBranch:   "converge/r1",
+		ExpectedHeadSHA: "bot-sha-1",
+		Patch:           patch,
+		CommitTitle:     "fix: update",
+	}); !errors.Is(err, ErrHumanCommitDetected) {
+		t.Fatalf("expected ErrHumanCommitDetected, got %v", err)
+	}
+	if !strings.HasSuffix(seenBranch, "/custom%2Fr1") {
+		t.Fatalf("expected normalized branch path, got %q", seenBranch)
+	}
+
+	sha, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:        "org/repo",
+		WorkingBranch:   "converge/r1",
+		ExpectedHeadSHA: "human-moved-sha",
+		Patch:           patch,
+		CommitTitle:     "fix: update",
+	})
+	if err != nil || sha != "commit-2" {
+		t.Fatalf("expected matching ExpectedHeadSHA push to succeed, got sha=%q err=%v", sha, err)
+	}
+	if seenAuthorName != "custom-bot" || seenAuthorEmail != "custom-bot@example.invalid" {
+		t.Fatalf("expected custom author metadata, got %q <%q>", seenAuthorName, seenAuthorEmail)
 	}
 }
 

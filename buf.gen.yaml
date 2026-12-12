@@ -4,3 +4,7 @@ plugins:
     out: gen
     opt:
       - paths=source_relative
+  - local: protoc-gen-connect-go
+    out: gen
+    opt:
+      - paths=source_relative

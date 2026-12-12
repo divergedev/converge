@@ -16,16 +16,19 @@ import (
 
 // GitLabConfig configures a REST v4 GitLab VCS adapter.
 type GitLabConfig struct {
-	BaseURL        string
-	Token          string
-	DefaultBranch  string
-	DigestProject  string
-	BotLabel       string
-	VerifyingLabel string
-	Groups         []string
-	IsRunActive    func(ctx context.Context, runID string) (bool, error)
-	Now            func() time.Time
-	HTTPClient     *http.Client
+	BaseURL          string
+	Token            string
+	DefaultBranch    string
+	DigestProject    string
+	BotLabel         string
+	VerifyingLabel   string
+	AuthorName       string
+	AuthorEmail      string
+	BranchNormalizer func(string) string
+	Groups           []string
+	IsRunActive      func(ctx context.Context, runID string) (bool, error)
+	Now              func() time.Time
+	HTTPClient       *http.Client
 }
 
 // GitLabProvider implements converge.VCSProvider, activities.ChangeStatusPoller,

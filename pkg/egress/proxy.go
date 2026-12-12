@@ -159,6 +159,7 @@ type ProxyConfig struct {
 	UpstreamAuthHeader  string
 	UpstreamAuthPrefix  string
 	AllowedPathPrefixes []string
+	StripHeaderPrefixes []string
 	CostPerRequestCents int
 	Store               *NonceBudgetStore
 	Transport           http.RoundTripper
@@ -209,8 +210,16 @@ func NewProxy(cfg ProxyConfig) (*Proxy, error) {
 			pr.Out.Header.Del("X-Api-Key")
 			pr.Out.Header.Del("X-Goog-Api-Key")
 			for name := range pr.Out.Header {
-				if strings.HasPrefix(strings.ToLower(name), "x-candela-") {
+				lowerName := strings.ToLower(name)
+				if strings.HasPrefix(lowerName, "x-converge-") {
 					pr.Out.Header.Del(name)
+					continue
+				}
+				for _, pref := range cfg.StripHeaderPrefixes {
+					if pref != "" && strings.HasPrefix(lowerName, strings.ToLower(strings.TrimSpace(pref))) {
+						pr.Out.Header.Del(name)
+						break
+					}
 				}
 			}
 			if cfg.UpstreamAPIKey != "" {
