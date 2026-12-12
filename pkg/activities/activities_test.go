@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 )
 
 type fakeVCS struct {
@@ -239,6 +241,62 @@ func TestActivities_ExecuteSandboxWithTemporalTestEnv(t *testing.T) {
 	failEnv.RegisterActivity(failActs)
 	if _, err := failEnv.ExecuteActivity(failActs.ExecuteSandbox, converge.SandboxRequest{RunID: "r2", RepoPath: "team/app"}); err == nil || !strings.Contains(err.Error(), "code 2") {
 		t.Fatalf("expected exit code error, got %v", err)
+	}
+}
+
+type slowSandbox struct {
+	delay time.Duration
+}
+
+func (s slowSandbox) Execute(ctx context.Context, _ converge.SandboxRequest) (converge.SandboxResult, error) {
+	timer := time.NewTimer(s.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return converge.SandboxResult{}, ctx.Err()
+	case <-timer.C:
+		return converge.SandboxResult{ExitCode: 0, PatchURI: "p://slow", MetaURI: "m://slow"}, nil
+	}
+}
+
+func TestActivities_ExecuteSandboxPeriodicHeartbeat(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+
+	var heartbeats atomic.Int32
+	env.SetOnActivityHeartbeatListener(func(_ *activity.Info, _ converter.EncodedValues) {
+		heartbeats.Add(1)
+	})
+
+	acts := &Activities{
+		Sandbox:                  slowSandbox{delay: 120 * time.Millisecond},
+		SandboxHeartbeatInterval: 10 * time.Millisecond,
+	}
+	env.RegisterActivity(acts)
+
+	wf := func(ctx workflow.Context) (converge.SandboxResult, error) {
+		actCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+			StartToCloseTimeout: 5 * time.Second,
+			HeartbeatTimeout:    35 * time.Millisecond,
+		})
+		var res converge.SandboxResult
+		err := workflow.ExecuteActivity(actCtx, acts.ExecuteSandbox, converge.SandboxRequest{RunID: "r-slow", RepoPath: "team/app"}).Get(ctx, &res)
+		return res, err
+	}
+
+	env.ExecuteWorkflow(wf)
+	if !env.IsWorkflowCompleted() {
+		t.Fatal("expected workflow to complete")
+	}
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("expected sandbox activity to stay alive across HeartbeatTimeout via periodic heartbeats, got: %v", err)
+	}
+	var res converge.SandboxResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.ExitCode != 0 || heartbeats.Load() < 3 {
+		t.Fatalf("expected ExitCode=0 and >= 3 heartbeats during long sandbox wait, got res=%+v heartbeats=%d", res, heartbeats.Load())
 	}
 }
 

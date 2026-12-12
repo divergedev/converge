@@ -109,23 +109,26 @@ type LeaseEnsurer interface {
 	EnsureRepoLease(ctx context.Context, repoPath, leaseWorkflowID string) error
 }
 
+const defaultSandboxHeartbeatInterval = 30 * time.Second
+
 // Activities hosts stateless Temporal activity implementations with injected dependencies.
 type Activities struct {
-	VCS          converge.VCSProvider
-	Sandbox      converge.SandboxExecutor
-	Policy       converge.PolicyLoader
-	Store        converge.ObjectStore
-	Budget       converge.BudgetManager
-	Control      ControlFlagsProvider
-	Inspector    DiffInspector
-	Poller       ChangeStatusPoller
-	Digest       DigestReporter
-	Auditor      AuditArchiver
-	LeaseEnsurer LeaseEnsurer
-	TraceSink    converge.TraceSink
-	Janitor       JanitorSweeper
-	OnAudit       func(rec AuditRecord)
-	OnDraftOpened func(repoPath, changeID, workflowID string)
+	VCS                      converge.VCSProvider
+	Sandbox                  converge.SandboxExecutor
+	Policy                   converge.PolicyLoader
+	Store                    converge.ObjectStore
+	Budget                   converge.BudgetManager
+	Control                  ControlFlagsProvider
+	Inspector                DiffInspector
+	Poller                   ChangeStatusPoller
+	Digest                   DigestReporter
+	Auditor                  AuditArchiver
+	LeaseEnsurer             LeaseEnsurer
+	TraceSink                converge.TraceSink
+	Janitor                  JanitorSweeper
+	OnAudit                  func(rec AuditRecord)
+	OnDraftOpened            func(repoPath, changeID, workflowID string)
+	SandboxHeartbeatInterval time.Duration
 }
 
 // EnsureRepoLeaseRequest identifies the repository and lease workflow to ensure running.
@@ -257,13 +260,36 @@ func (a *Activities) DeleteTaskBudget(ctx context.Context, req TaskBudgetRequest
 	return a.Budget.DeleteTaskBudget(ctx, req.RunID)
 }
 
-// ExecuteSandbox runs an isolated zero-credential builder or codemod sandbox and emits heartbeats.
+// ExecuteSandbox runs an isolated zero-credential builder or codemod sandbox and emits periodic heartbeats.
 func (a *Activities) ExecuteSandbox(ctx context.Context, req converge.SandboxRequest) (converge.SandboxResult, error) {
 	if a.Sandbox == nil {
 		return converge.SandboxResult{}, temporal.NewNonRetryableApplicationError("sandbox executor not configured", "ERR_CONFIG", nil)
 	}
-	activity.RecordHeartbeat(ctx, fmt.Sprintf("starting sandbox for %s", req.RepoPath))
+	safeRecordHeartbeat(ctx, fmt.Sprintf("starting sandbox for %s", req.RepoPath))
+	interval := a.SandboxHeartbeatInterval
+	if interval <= 0 {
+		interval = defaultSandboxHeartbeatInterval
+	}
+	stopHB := make(chan struct{})
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopHB:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				safeRecordHeartbeat(ctx, fmt.Sprintf("running sandbox for %s", req.RepoPath))
+			}
+		}
+	}()
 	res, err := a.Sandbox.Execute(ctx, req)
+	close(stopHB)
+	<-hbDone
 	if err != nil {
 		return res, err
 	}
@@ -271,6 +297,13 @@ func (a *Activities) ExecuteSandbox(ctx context.Context, req converge.SandboxReq
 		return res, fmt.Errorf("sandbox exited with code %d", res.ExitCode)
 	}
 	return res, nil
+}
+
+func safeRecordHeartbeat(ctx context.Context, details ...interface{}) {
+	defer func() {
+		_ = recover()
+	}()
+	activity.RecordHeartbeat(ctx, details...)
 }
 
 // InspectDiffAndPush validates the uploaded patch out-of-band and pushes the verified branch.

@@ -444,4 +444,57 @@ func TestDivergeAgentTaskExecutor_WatchStreamFallbackCacheAndPreview(t *testing.
 			t.Fatalf("expected 1 fallback poll call, got %d", pollCalls.Load())
 		}
 	})
+
+	t.Run("watch stream EOF emits Watching heartbeat and resumes", func(t *testing.T) {
+		var watchCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/agenttasks"):
+				w.WriteHeader(http.StatusCreated)
+			case r.Method == http.MethodGet && r.URL.Query().Get("watch") == "true":
+				w.Header().Set("Content-Type", "application/json")
+				call := watchCalls.Add(1)
+				enc := json.NewEncoder(w)
+				if call == 1 {
+					_ = enc.Encode(map[string]interface{}{
+						"type": "MODIFIED",
+						"object": map[string]interface{}{
+							"metadata": map[string]string{"name": "converge-watch-eof", "resourceVersion": "1"},
+							"status":   map[string]string{"phase": "Provisioning"},
+						},
+					})
+					return // simulate 60s watch timeout EOF without status change
+				}
+				_ = enc.Encode(map[string]interface{}{
+					"type": "MODIFIED",
+					"object": map[string]interface{}{
+						"metadata": map[string]string{"name": "converge-watch-eof", "resourceVersion": "2"},
+						"status":   map[string]string{"phase": "Completed"},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		var heartbeats []string
+		exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+			APIServerURL: srv.URL,
+			UseWatch:     true,
+			OnHeartbeat: func(phase string) {
+				heartbeats = append(heartbeats, phase)
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := exec.Execute(t.Context(), converge.SandboxRequest{RunID: "watch-eof", Command: "test"})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("expected watch EOF resume to succeed, got res=%+v err=%v", res, err)
+		}
+		if !slices.Equal(heartbeats, []string{"Provisioning", "Watching", "Completed"}) {
+			t.Fatalf("unexpected heartbeats across watch EOF: %v", heartbeats)
+		}
+	})
 }

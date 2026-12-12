@@ -337,6 +337,9 @@ func (e *DivergeAgentTaskExecutor) watchLoop(ctx context.Context, name string, r
 				e.bestEffortDelete(objectURL)
 				return converge.SandboxResult{DurationMS: e.now().Sub(started).Milliseconds()}, ctx.Err()
 			}
+			if e.onHeartbeat != nil {
+				e.onHeartbeat("Watching")
+			}
 			continue
 		}
 		if ctx.Err() != nil {
