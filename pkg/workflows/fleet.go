@@ -3,6 +3,7 @@ package workflows
 import (
 	"fmt"
 	"math"
+	"path"
 	"sort"
 	"time"
 
@@ -81,7 +82,7 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 		return FleetRolloutResult{}, err
 	}
 
-	waves := partitionCanaryWaves(repos)
+	waves := PartitionCanaryWavesByGroup(repos, nil)
 	out := FleetRolloutResult{}
 
 	for waveIdx, waveRepos := range waves {
@@ -208,27 +209,58 @@ func runWaveBatch(ctx workflow.Context, in FleetRolloutInput, waveRepos []string
 	return results, failures
 }
 
-// partitionCanaryWaves splits sorted repos into Wave 1 (1), Wave 2 (25%), Wave 3 (remainder).
-func partitionCanaryWaves(repos []string) [][]string {
+// PartitionCanaryWavesByGroup splits sorted repos into Wave 1 (1 repo per group),
+// Wave 2 (ceil 25% of remaining), and Wave 3 (remainder) using deterministic slice iteration
+// so Temporal workflowcheck sees zero map iterations.
+func PartitionCanaryWavesByGroup(repos []string, groupOf func(string) string) [][]string {
 	n := len(repos)
 	if n == 0 {
 		return nil
 	}
 	if n == 1 {
-		return [][]string{repos}
+		return [][]string{append([]string(nil), repos...)}
 	}
-	w1 := 1
-	w2Count := int(math.Ceil(float64(n-w1) * 0.25))
-	if w2Count < 1 && n-w1 > 0 {
+	if groupOf == nil {
+		groupOf = path.Dir
+	}
+
+	sorted := append([]string(nil), repos...)
+	sort.Strings(sorted)
+
+	seenGroups := make([]string, 0, len(sorted))
+	wave1 := make([]string, 0, len(sorted))
+	remaining := make([]string, 0, len(sorted))
+
+	for _, repo := range sorted {
+		grp := groupOf(repo)
+		seen := false
+		for _, g := range seenGroups {
+			if g == grp {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			seenGroups = append(seenGroups, grp)
+			wave1 = append(wave1, repo)
+		} else {
+			remaining = append(remaining, repo)
+		}
+	}
+
+	if len(remaining) == 0 {
+		return [][]string{wave1}
+	}
+	w2Count := int(math.Ceil(float64(len(remaining)) * 0.25))
+	if w2Count < 1 {
 		w2Count = 1
 	}
-	w2End := w1 + w2Count
-	if w2End > n {
-		w2End = n
+	if w2Count > len(remaining) {
+		w2Count = len(remaining)
 	}
-	waves := [][]string{repos[:w1], repos[w1:w2End]}
-	if w2End < n {
-		waves = append(waves, repos[w2End:])
+	waves := [][]string{wave1, remaining[:w2Count]}
+	if w2Count < len(remaining) {
+		waves = append(waves, remaining[w2Count:])
 	}
 	return waves
 }

@@ -56,6 +56,27 @@ func DefaultDiffContentRules() []converge.DiffContentRule {
 			FileGlob:         "*",
 			AddedLinePattern: regexp.MustCompile(`#\s*pragma:\s*no\s+cover\b`),
 		},
+		{
+			Name:             "go_mod_replace",
+			FileGlob:         "go.mod",
+			AddedLinePrefix:  "replace ",
+			AddedLinePattern: regexp.MustCompile(`^replace\s*\(`),
+		},
+		{
+			Name:             "go_test_skip",
+			FileGlob:         "*_test.go",
+			AddedLinePattern: regexp.MustCompile(`\b[tb]\.Skip(?:f|Now)?\s*\(`),
+		},
+		{
+			Name:             "js_test_skip",
+			FileGlob:         "*.test.*",
+			AddedLinePattern: regexp.MustCompile(`\.(?:skip|only)\s*\(|\bx(?:it|test|describe)\s*\(`),
+		},
+		{
+			Name:             "js_spec_skip",
+			FileGlob:         "*.spec.*",
+			AddedLinePattern: regexp.MustCompile(`\.(?:skip|only)\s*\(|\bx(?:it|test|describe)\s*\(`),
+		},
 	}
 }
 
@@ -119,11 +140,12 @@ type PatchFetcher interface {
 
 // ApplyAndPushRequest contains the verified patch to apply against BaseSHA and push.
 type ApplyAndPushRequest struct {
-	RepoPath      string
-	BaseSHA       string
-	WorkingBranch string
-	Patch         []byte
-	CommitTitle   string
+	RepoPath        string
+	BaseSHA         string
+	ExpectedHeadSHA string
+	WorkingBranch   string
+	Patch           []byte
+	CommitTitle     string
 }
 
 // BranchPusher applies an inspected patch outside the builder sandbox and pushes it.
@@ -196,11 +218,12 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 		title = fmt.Sprintf("converge: apply verified patch for %s", req.RunID)
 	}
 	headSHA, err := p.Pusher.ApplyAndPush(ctx, ApplyAndPushRequest{
-		RepoPath:      req.RepoPath,
-		BaseSHA:       req.BaseSHA,
-		WorkingBranch: req.WorkingBranch,
-		Patch:         patch,
-		CommitTitle:   title,
+		RepoPath:        req.RepoPath,
+		BaseSHA:         req.BaseSHA,
+		ExpectedHeadSHA: req.ExpectedHeadSHA,
+		WorkingBranch:   req.WorkingBranch,
+		Patch:           patch,
+		CommitTitle:     title,
 	})
 	if err != nil {
 		return res, err

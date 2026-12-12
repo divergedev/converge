@@ -26,13 +26,14 @@ type ControlFlagsProvider interface {
 // DiffInspectAndPushRequest asks an out-of-band inspector to validate an untrusted patch
 // and push only verified commits to a working branch.
 type DiffInspectAndPushRequest struct {
-	RunID         string `json:"runId"`
-	RepoPath      string `json:"repoPath"`
-	BaseSHA       string `json:"baseSha"`
-	WorkingBranch string `json:"workingBranch"`
-	PatchURI      string `json:"patchUri"`
-	MetaURI       string `json:"metaUri"`
-	CommitTitle   string `json:"commitTitle"`
+	RunID           string `json:"runId"`
+	RepoPath        string `json:"repoPath"`
+	BaseSHA         string `json:"baseSha"`
+	ExpectedHeadSHA string `json:"expectedHeadSha,omitempty"`
+	WorkingBranch   string `json:"workingBranch"`
+	PatchURI        string `json:"patchUri"`
+	MetaURI         string `json:"metaUri"`
+	CommitTitle     string `json:"commitTitle"`
 }
 
 // DiffInspectAndPushResult returns bounded verification facts (never raw patch bytes).

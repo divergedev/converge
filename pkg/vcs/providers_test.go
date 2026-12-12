@@ -36,6 +36,12 @@ func TestGitLabProvider_FullLifecycleAndPoller(t *testing.T) {
 				"commit": map[string]string{"id": "main-sha-1"},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/team/app/merge_requests":
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["labels"] != "factory-verifying" {
+				http.Error(w, "missing factory-verifying label", http.StatusBadRequest)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"iid": 17})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17":
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -46,8 +52,9 @@ func TestGitLabProvider_FullLifecycleAndPoller(t *testing.T) {
 					"username": "converge-bot",
 				},
 				"head_pipeline": map[string]string{
-					"status": "success",
-					"sha":    "mr-head-2",
+					"status":     "success",
+					"sha":        "synthetic-merge-commit-999",
+					"source_sha": "mr-head-2",
 				},
 			})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17":
@@ -58,6 +65,9 @@ func TestGitLabProvider_FullLifecycleAndPoller(t *testing.T) {
 			}
 			if body["state_event"] == "close" {
 				closedMR = true
+			} else if body["remove_labels"] != "factory-verifying" {
+				http.Error(w, "expected remove_labels=factory-verifying", http.StatusBadRequest)
+				return
 			}
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17/approvals":

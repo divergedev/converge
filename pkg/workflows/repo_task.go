@@ -310,15 +310,46 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		snap.State = "VERIFYING"
 		emitTrace(shortCtx, "FinishBuildAndTriggerCI", "VERIFYING", attempt, 0)
 
+		if snap.ChangeID != "" && snap.HeadSHA != "" {
+			var liveBeforePush converge.MergeState
+			if err := workflow.ExecuteActivity(shortCtx, actRef.GetLiveMergeState, activities.PollChangeStatusRequest{
+				RepoPath: in.RepoPath,
+				ChangeID: snap.ChangeID,
+			}).Get(ctx, &liveBeforePush); err != nil {
+				return RepoTaskResult{}, err
+			}
+			if liveBeforePush.ChangeHeadSHA != "" && liveBeforePush.ChangeHeadSHA != snap.HeadSHA {
+				_ = workflow.ExecuteActivity(shortCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+					RepoPath:    in.RepoPath,
+					ChangeID:    snap.ChangeID,
+					ReviewerIDs: in.ReviewerIDs,
+				}).Get(ctx, nil)
+				snap.State = "ESCALATED"
+				emitTrace(shortCtx, "EscalateDraft", "ESCALATED", attempt, 0)
+				res = RepoTaskResult{
+					RunID:    in.Order.RunID,
+					RepoPath: in.RepoPath,
+					Outcome:  "ESCALATED",
+					ChangeID: snap.ChangeID,
+					HeadSHA:  liveBeforePush.ChangeHeadSHA,
+					Attempts: attempt,
+					Reason:   "human_commit_detected_on_bot_branch",
+					Proof:    proof,
+				}
+				return res, nil
+			}
+		}
+
 		var inspect activities.DiffInspectAndPushResult
 		if err := workflow.ExecuteActivity(shortCtx, actRef.InspectDiffAndPush, activities.DiffInspectAndPushRequest{
-			RunID:         in.Order.RunID,
-			RepoPath:      in.RepoPath,
-			BaseSHA:       ws.BaseSHA,
-			WorkingBranch: workingBranch,
-			PatchURI:      sbRes.PatchURI,
-			MetaURI:       sbRes.MetaURI,
-			CommitTitle:   in.Order.IntentSummary,
+			RunID:           in.Order.RunID,
+			RepoPath:        in.RepoPath,
+			BaseSHA:         ws.BaseSHA,
+			ExpectedHeadSHA: snap.HeadSHA,
+			WorkingBranch:   workingBranch,
+			PatchURI:        sbRes.PatchURI,
+			MetaURI:         sbRes.MetaURI,
+			CommitTitle:     in.Order.IntentSummary,
 		}).Get(ctx, &inspect); err != nil {
 			return RepoTaskResult{}, err
 		}

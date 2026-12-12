@@ -149,6 +149,8 @@ func TestDivergeAgentTaskExecutor_WarmPoolAndCodemodAirgapped(t *testing.T) {
 		PoolRef:              "warm-go-pool",
 		Image:                "should-be-omitted",
 		RuntimeClassName:     "gvisor",
+		EgressBaseURL:        "http://forwarder.factory-system:8080",
+		NonceLookup:          func(string) (string, bool) { return "secret-nonce", true },
 		UseSecretEnv:         true,
 		EnableNetworkProfile: true,
 	})
@@ -168,6 +170,14 @@ func TestDivergeAgentTaskExecutor_WarmPoolAndCodemodAirgapped(t *testing.T) {
 	}
 	if cr.Spec.Sandbox.NetworkProfile != "airgapped-codemod" {
 		t.Fatalf("expected airgapped-codemod profile, got %q", cr.Spec.Sandbox.NetworkProfile)
+	}
+	if len(cr.Spec.Sandbox.SecretEnv) != 0 {
+		t.Fatalf("codemod-only sandbox must receive zero SecretEnv nonces, got %+v", cr.Spec.Sandbox.SecretEnv)
+	}
+	for _, ev := range cr.Spec.Sandbox.Env {
+		if ev.Name == "CONVERGE_EGRESS_URL" || ev.Name == "CONVERGE_EGRESS_TOKEN" {
+			t.Fatalf("codemod-only sandbox must receive zero egress env vars, got %+v", ev)
+		}
 	}
 }
 

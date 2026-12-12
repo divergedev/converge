@@ -32,6 +32,12 @@ type JanitorSweeper interface {
 	SweepResolvedDigests(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error)
 }
 
+// HealthAuditSweeper is an optional extension to JanitorSweeper that checks webhook health
+// and bot credential expiration.
+type HealthAuditSweeper interface {
+	AuditHealth(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error)
+}
+
 func (a *Activities) requireJanitor(op string) (JanitorSweeper, error) {
 	if a.Janitor == nil {
 		return nil, temporal.NewNonRetryableApplicationError(
@@ -77,4 +83,16 @@ func (a *Activities) SweepResolvedDigests(ctx context.Context, req JanitorSweepR
 		return JanitorSweepResult{}, err
 	}
 	return j.SweepResolvedDigests(ctx, req)
+}
+
+// SweepHealthAudit checks enrolled group webhooks and bot token expiration when supported by Janitor.
+func (a *Activities) SweepHealthAudit(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error) {
+	j, err := a.requireJanitor("SweepHealthAudit")
+	if err != nil {
+		return JanitorSweepResult{}, err
+	}
+	if hs, ok := j.(HealthAuditSweeper); ok {
+		return hs.AuditHealth(ctx, req)
+	}
+	return JanitorSweepResult{}, nil
 }

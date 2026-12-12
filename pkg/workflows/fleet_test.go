@@ -110,3 +110,29 @@ func TestFactoryRunWorkflow_CancelsDownstreamWhenUpstreamEscalates(t *testing.T)
 		t.Fatalf("expected 1 escalated + 1 cancelled downstream, got %+v", res.Snapshot)
 	}
 }
+
+func TestPartitionCanaryWavesByGroup(t *testing.T) {
+	repos := []string{
+		"org/platform/svc-a",
+		"org/platform/svc-b",
+		"org/pods/auto/w-1",
+		"org/pods/auto/w-2",
+		"org/pods/auto/w-3",
+		"org/pods/auto/w-4",
+		"org/pods/oct/app-1",
+		"org/pods/oct/app-2",
+	}
+	waves := PartitionCanaryWavesByGroup(repos, nil)
+	if len(waves) != 3 {
+		t.Fatalf("expected 3 waves, got %d: %v", len(waves), waves)
+	}
+	if len(waves[0]) != 3 {
+		t.Fatalf("expected wave 1 to pick 1 repo per group (3), got %v", waves[0])
+	}
+	if len(waves[1]) != 2 {
+		t.Fatalf("expected wave 2 to pick ceil(25%% of 5)=2 repos, got %v", waves[1])
+	}
+	if len(waves[2]) != 3 {
+		t.Fatalf("expected wave 3 remainder=3 repos, got %v", waves[2])
+	}
+}

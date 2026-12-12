@@ -206,6 +206,13 @@ func NewProxy(cfg ProxyConfig) (*Proxy, error) {
 			pr.SetURL(cfg.UpstreamURL)
 			pr.Out.Host = cfg.UpstreamURL.Host
 			pr.Out.Header.Del("Authorization")
+			pr.Out.Header.Del("X-Api-Key")
+			pr.Out.Header.Del("X-Goog-Api-Key")
+			for name := range pr.Out.Header {
+				if strings.HasPrefix(strings.ToLower(name), "x-candela-") {
+					pr.Out.Header.Del(name)
+				}
+			}
 			if cfg.UpstreamAPIKey != "" {
 				pr.Out.Header.Set(cfg.UpstreamAuthHeader, cfg.UpstreamAuthPrefix+cfg.UpstreamAPIKey)
 			} else {
@@ -237,7 +244,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	nonce, ok := extractBearerNonce(req.Header.Get("Authorization"))
+	nonce, ok := extractNonce(req)
 	if !ok {
 		p.recordStatus("401")
 		http.Error(w, ErrUnknownNonce.Error(), http.StatusUnauthorized)
@@ -283,6 +290,19 @@ func hasDotDotSegment(p string) bool {
 		}
 	}
 	return false
+}
+
+func extractNonce(req *http.Request) (string, bool) {
+	if nonce, ok := extractBearerNonce(req.Header.Get("Authorization")); ok {
+		return nonce, true
+	}
+	if apiKey := strings.TrimSpace(req.Header.Get("X-Api-Key")); apiKey != "" {
+		return apiKey, true
+	}
+	if googKey := strings.TrimSpace(req.Header.Get("X-Goog-Api-Key")); googKey != "" {
+		return googKey, true
+	}
+	return "", false
 }
 
 func extractBearerNonce(header string) (string, bool) {

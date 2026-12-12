@@ -84,13 +84,26 @@ func TestSanitizedWorkloadEnv_StripsSecrets(t *testing.T) {
 
 	llmEnv := sanitizedWorkloadEnv(base, builderConfig{
 		CodemodOnly: false,
+		Driver:      "agy",
 		EgressURL:   "http://proxy:8091",
 		EgressToken: "nonce-1",
 	})
 	joinedLLM := strings.Join(llmEnv, "\n")
 	require.Contains(t, joinedLLM, "CONVERGE_EGRESS_URL=http://proxy:8091")
 	require.Contains(t, joinedLLM, "CONVERGE_EGRESS_TOKEN=nonce-1")
+	require.Contains(t, joinedLLM, "GOOGLE_GEMINI_BASE_URL=http://proxy:8091/proxy/google")
+	require.Contains(t, joinedLLM, "GEMINI_API_KEY=nonce-1")
 	require.NotContains(t, joinedLLM, "DIVERGE_")
+
+	claudeEnv := sanitizedWorkloadEnv(base, builderConfig{
+		CodemodOnly: false,
+		Driver:      "claude",
+		EgressURL:   "http://proxy:8091",
+		EgressToken: "nonce-2",
+	})
+	joinedClaude := strings.Join(claudeEnv, "\n")
+	require.Contains(t, joinedClaude, "ANTHROPIC_BASE_URL=http://proxy:8091/proxy/anthropic")
+	require.Contains(t, joinedClaude, "ANTHROPIC_API_KEY=nonce-2")
 }
 
 func TestRunBuilder_EndToEndCodemodDiffAndUploads(t *testing.T) {

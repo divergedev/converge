@@ -340,11 +340,36 @@ func sanitizedWorkloadEnv(baseEnv []string, cfg builderConfig) []string {
 		out = append(out, entry)
 	}
 	if !cfg.CodemodOnly {
-		if cfg.EgressURL != "" {
-			out = append(out, "CONVERGE_EGRESS_URL="+cfg.EgressURL)
+		egressBase := strings.TrimRight(cfg.EgressURL, "/")
+		if egressBase != "" {
+			out = append(out, "CONVERGE_EGRESS_URL="+egressBase)
 		}
 		if cfg.EgressToken != "" {
 			out = append(out, "CONVERGE_EGRESS_TOKEN="+cfg.EgressToken)
+		}
+		switch strings.ToLower(strings.TrimSpace(cfg.Driver)) {
+		case "", "agy":
+			if egressBase != "" {
+				geminiURL := egressBase
+				if !strings.HasSuffix(geminiURL, "/proxy/google") {
+					geminiURL += "/proxy/google"
+				}
+				out = append(out, "GOOGLE_GEMINI_BASE_URL="+geminiURL)
+			}
+			if cfg.EgressToken != "" {
+				out = append(out, "GEMINI_API_KEY="+cfg.EgressToken)
+			}
+		case "claude":
+			if egressBase != "" {
+				anthropicURL := egressBase
+				if !strings.HasSuffix(anthropicURL, "/proxy/anthropic") {
+					anthropicURL += "/proxy/anthropic"
+				}
+				out = append(out, "ANTHROPIC_BASE_URL="+anthropicURL)
+			}
+			if cfg.EgressToken != "" {
+				out = append(out, "ANTHROPIC_API_KEY="+cfg.EgressToken)
+			}
 		}
 	}
 	return out

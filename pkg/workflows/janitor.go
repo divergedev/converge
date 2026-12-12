@@ -17,6 +17,7 @@ type JanitorInput struct {
 	EnableOrphanSandboxes  bool          `json:"enableOrphanSandboxes"`
 	EnableAbandonedChanges bool          `json:"enableAbandonedChanges"`
 	EnableResolvedDigests  bool          `json:"enableResolvedDigests"`
+	EnableHealthAudit      bool          `json:"enableHealthAudit,omitempty"`
 }
 
 // JanitorResult aggregates sweep counts and per-pass non-fatal errors across janitor passes.
@@ -25,6 +26,7 @@ type JanitorResult struct {
 	OrphanSandboxes  activities.JanitorSweepResult `json:"orphanSandboxes"`
 	AbandonedChanges activities.JanitorSweepResult `json:"abandonedChanges"`
 	ResolvedDigests  activities.JanitorSweepResult `json:"resolvedDigests"`
+	HealthAudit      activities.JanitorSweepResult `json:"healthAudit"`
 	PassErrors       map[string]string             `json:"passErrors,omitempty"`
 }
 
@@ -90,6 +92,12 @@ func JanitorWorkflow(ctx workflow.Context, in JanitorInput) (JanitorResult, erro
 			enabled: in.EnableResolvedDigests,
 			fn:      acts.SweepResolvedDigests,
 			target:  &res.ResolvedDigests,
+		},
+		{
+			name:    "health_audit",
+			enabled: in.EnableHealthAudit,
+			fn:      acts.SweepHealthAudit,
+			target:  &res.HealthAudit,
 		},
 	}
 

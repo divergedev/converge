@@ -10,11 +10,25 @@ import (
 var defaultProtectedExactPaths = map[string]bool{
 	"codeowners":     true,
 	".gitlab-ci.yml": true,
+	"buf.yaml":       true,
 }
 
 var defaultProtectedPrefixes = []string{
 	".gitlab/",
 	".github/workflows/",
+	"specs/tla/",
+}
+
+var defaultProtectedGlobs = []string{
+	"lefthook*",
+	".trivyignore*",
+	".golangci*",
+	"tsconfig*",
+	"eslint*",
+	"vitest*",
+	"playwright*",
+	"*-ack",
+	"*_invariants.tla",
 }
 
 // CheckProtectedPaths inspects changed file paths out-of-band and returns any
@@ -45,6 +59,14 @@ func isProtectedPath(p string, extraPatterns []string) bool {
 	}
 	for _, pref := range defaultProtectedPrefixes {
 		if strings.HasPrefix(lower, pref) {
+			return true
+		}
+	}
+	for _, pat := range defaultProtectedGlobs {
+		if ok, err := path.Match(pat, lower); err == nil && ok {
+			return true
+		}
+		if ok, err := path.Match(pat, base); err == nil && ok {
 			return true
 		}
 	}

@@ -263,3 +263,73 @@ func TestRepoTaskWorkflow_PausedKillSwitchCancelsImmediately(t *testing.T) {
 		t.Fatalf("got %+v, want CANCELLED factory_paused", res)
 	}
 }
+
+func TestRepoTaskWorkflow_HumanCommitBlocksFollowUpPushAndEscalates(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	var traceBuf bytes.Buffer
+	acts := &activities.Activities{TraceSink: converge.NewNDJSONTraceSink(&traceBuf)}
+	env.RegisterActivity(acts)
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:       "team-a/payments-api",
+		AllowAutoMerge: true,
+		MinConfidence:  5,
+	}, nil)
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+		MainBaseSHA:    "main1",
+		BaseSHA:        "main1",
+		TarballURL:     "https://storage.example/tarball",
+		UploadPatchURL: "https://storage.example/patch",
+		UploadMetaURL:  "https://storage.example/meta",
+	}, nil)
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+		ExitCode: 0,
+		PatchURI: "https://storage.example/patch",
+		MetaURI:  "https://storage.example/meta",
+	}, nil)
+	// InspectDiffAndPush must only be called once (attempt 1); attempt 2 detects human commit before pushing.
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(activities.DiffInspectAndPushResult{
+		HeadSHA:           "bot-sha-1",
+		ChangedFilesCount: 1,
+	}, nil).Once()
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{
+		ChangeID: "42",
+	}, nil).Once()
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "human-sha-99",
+		CISourceSHA:     "human-sha-99",
+		LiveMainHeadSHA: "main1",
+	}, nil).Once()
+	env.OnActivity(acts.MarkChangeReady, mock.Anything, mock.Anything).Return(nil).Once()
+	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+	wireLeaseGrantCallbacks(env)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{
+			HeadSHA:       "bot-sha-1",
+			Passed:        false,
+			Diagnostic:    "ci failed",
+			FailureDigest: "hash-1",
+		})
+	}, 2*time.Second)
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, baseTier0Order())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	var res RepoTaskResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "ESCALATED" || res.Reason != "human_commit_detected_on_bot_branch" || res.HeadSHA != "human-sha-99" {
+		t.Fatalf("expected ESCALATED human_commit_detected_on_bot_branch, got %+v", res)
+	}
+	events, err := converge.ParseNDJSONTrace(&traceBuf)
+	if err != nil {
+		t.Fatalf("parse tla_trace: %v", err)
+	}
+	if err := converge.ValidateControlPlaneTrace(events); err != nil {
+		t.Fatalf("invalid tla_trace: %v", err)
+	}
+}

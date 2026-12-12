@@ -16,23 +16,31 @@ import (
 
 // GitLabConfig configures a REST v4 GitLab VCS adapter.
 type GitLabConfig struct {
-	BaseURL       string
-	Token         string
-	DefaultBranch string
-	DigestProject string
-	BotLabel      string
-	HTTPClient    *http.Client
+	BaseURL        string
+	Token          string
+	DefaultBranch  string
+	DigestProject  string
+	BotLabel       string
+	VerifyingLabel string
+	Groups         []string
+	IsRunActive    func(ctx context.Context, runID string) (bool, error)
+	Now            func() time.Time
+	HTTPClient     *http.Client
 }
 
 // GitLabProvider implements converge.VCSProvider, activities.ChangeStatusPoller,
-// and activities.DigestReporter against GitLab's REST v4 API.
+// activities.DigestReporter, and janitor sweep/health-audit hooks against GitLab's REST v4 API.
 type GitLabProvider struct {
-	baseURL       string
-	token         string
-	defaultBranch string
-	digestProject string
-	botLabel      string
-	client        *http.Client
+	baseURL        string
+	token          string
+	defaultBranch  string
+	digestProject  string
+	botLabel       string
+	verifyingLabel string
+	groups         []string
+	isRunActive    func(ctx context.Context, runID string) (bool, error)
+	now            func() time.Time
+	client         *http.Client
 }
 
 // NewGitLabProvider constructs a validated GitLabProvider.
@@ -52,17 +60,35 @@ func NewGitLabProvider(cfg GitLabConfig) (*GitLabProvider, error) {
 	if label == "" {
 		label = "converge-review"
 	}
+	verifyingLabel := strings.TrimSpace(cfg.VerifyingLabel)
+	if verifyingLabel == "" {
+		verifyingLabel = "factory-verifying"
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
 	hc := cfg.HTTPClient
 	if hc == nil {
 		hc = &http.Client{Timeout: 30 * time.Second}
 	}
+	var groups []string
+	for _, grp := range cfg.Groups {
+		if trimmed := strings.Trim(strings.TrimSpace(grp), "/"); trimmed != "" {
+			groups = append(groups, trimmed)
+		}
+	}
 	return &GitLabProvider{
-		baseURL:       base,
-		token:         cfg.Token,
-		defaultBranch: branch,
-		digestProject: strings.TrimSpace(cfg.DigestProject),
-		botLabel:      label,
-		client:        hc,
+		baseURL:        base,
+		token:          cfg.Token,
+		defaultBranch:  branch,
+		digestProject:  strings.TrimSpace(cfg.DigestProject),
+		botLabel:       label,
+		verifyingLabel: verifyingLabel,
+		groups:         groups,
+		isRunActive:    cfg.IsRunActive,
+		now:            nowFn,
+		client:         hc,
 	}, nil
 }
 
@@ -93,20 +119,28 @@ func (g *GitLabProvider) GetMainHeadSHA(ctx context.Context, repoPath string) (s
 }
 
 type gitlabMRResp struct {
-	IID          int64  `json:"iid"`
-	Title        string `json:"title"`
-	SHA          string `json:"sha"`
+	IID            int64  `json:"iid"`
+	Title          string `json:"title"`
+	SHA            string `json:"sha"`
+	SourceBranch   string `json:"source_branch"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 	DetailedStatus string `json:"detailed_merge_status"`
-	Author       struct {
+	WebURL         string `json:"web_url"`
+	References     *struct {
+		Full string `json:"full"`
+	} `json:"references"`
+	Author struct {
 		Username string `json:"username"`
 	} `json:"author"`
 	HeadPipeline *struct {
-		Status string `json:"status"`
-		SHA    string `json:"sha"`
+		Status    string `json:"status"`
+		SHA       string `json:"sha"`
+		SourceSHA string `json:"source_sha"`
 	} `json:"head_pipeline"`
 }
 
-// GetLiveMergeState reads current MR head SHA, head pipeline SHA, and default branch HEAD SHA.
+// GetLiveMergeState reads current MR head SHA, Merged-Results-safe CI source SHA, and default branch HEAD SHA.
 func (g *GitLabProvider) GetLiveMergeState(ctx context.Context, repoPath, changeID string) (converge.MergeState, error) {
 	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
 	var mr gitlabMRResp
@@ -119,7 +153,10 @@ func (g *GitLabProvider) GetLiveMergeState(ctx context.Context, repoPath, change
 	}
 	var ciSHA string
 	if mr.HeadPipeline != nil {
-		ciSHA = mr.HeadPipeline.SHA
+		ciSHA = strings.TrimSpace(mr.HeadPipeline.SourceSHA)
+		if ciSHA == "" {
+			ciSHA = strings.TrimSpace(mr.HeadPipeline.SHA)
+		}
 	}
 	return converge.MergeState{
 		ChangeHeadSHA:   mr.SHA,
@@ -128,7 +165,8 @@ func (g *GitLabProvider) GetLiveMergeState(ctx context.Context, repoPath, change
 	}, nil
 }
 
-// OpenDraftChange opens a silent draft merge request with a Draft: title prefix.
+// OpenDraftChange opens a silent draft merge request with a Draft: title prefix,
+// the verifying janitor label, and empty reviewer/assignee lists.
 func (g *GitLabProvider) OpenDraftChange(ctx context.Context, repoPath, branch, title, body string) (string, error) {
 	draftTitle := strings.TrimSpace(title)
 	if !strings.HasPrefix(draftTitle, "Draft:") {
@@ -139,6 +177,9 @@ func (g *GitLabProvider) OpenDraftChange(ctx context.Context, repoPath, branch, 
 		"target_branch": g.defaultBranch,
 		"title":         draftTitle,
 		"description":   body,
+		"labels":        g.verifyingLabel,
+		"reviewer_ids":  []int64{},
+		"assignee_ids":  []int64{},
 	}
 	endpoint := g.projectAPI(repoPath, "/merge_requests")
 	var out gitlabMRResp
@@ -148,7 +189,8 @@ func (g *GitLabProvider) OpenDraftChange(ctx context.Context, repoPath, branch, 
 	return strconv.FormatInt(out.IID, 10), nil
 }
 
-// MarkChangeReady strips Draft:/WIP: prefixes and assigns numeric reviewer IDs.
+// MarkChangeReady strips Draft:/WIP: prefixes, removes the verifying janitor marker,
+// applies the review label, and assigns numeric reviewer IDs.
 func (g *GitLabProvider) MarkChangeReady(ctx context.Context, repoPath, changeID string, reviewerIDs []string) error {
 	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
 	var mr gitlabMRResp
@@ -164,7 +206,9 @@ func (g *GitLabProvider) MarkChangeReady(ctx context.Context, repoPath, changeID
 	}
 
 	payload := map[string]interface{}{
-		"title": readyTitle,
+		"title":         readyTitle,
+		"remove_labels": g.verifyingLabel,
+		"add_labels":    g.botLabel,
 	}
 	var numericReviewers []int64
 	for _, raw := range reviewerIDs {
@@ -215,7 +259,11 @@ func (g *GitLabProvider) PollChangeStatus(ctx context.Context, repoPath, changeI
 		},
 	}
 	if mr.HeadPipeline != nil {
-		res.LiveMergeState.CISourceSHA = mr.HeadPipeline.SHA
+		ciSHA := strings.TrimSpace(mr.HeadPipeline.SourceSHA)
+		if ciSHA == "" {
+			ciSHA = strings.TrimSpace(mr.HeadPipeline.SHA)
+		}
+		res.LiveMergeState.CISourceSHA = ciSHA
 		switch strings.ToLower(mr.HeadPipeline.Status) {
 		case "success":
 			res.CIFinished = true
@@ -314,6 +362,7 @@ func (g *GitLabProvider) PublishWaveDigest(ctx context.Context, req activities.D
 	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPost, endpoint, g.headers(), map[string]interface{}{
 		"title":       fmt.Sprintf("Converge wave digest: %s (%d failures)", req.WaveID, len(req.Failures)),
 		"description": desc.String(),
+		"labels":      "converge-digest",
 	}, &issueResp); err != nil {
 		return "", err
 	}

@@ -33,6 +33,9 @@ func TestJanitorWorkflow_AllPassesSuccess(t *testing.T) {
 	env.OnActivity(acts.SweepResolvedDigests, mock.Anything, mock.Anything).Return(
 		activities.JanitorSweepResult{Scanned: 2, Cleaned: 2}, nil,
 	)
+	env.OnActivity(acts.SweepHealthAudit, mock.Anything, mock.Anything).Return(
+		activities.JanitorSweepResult{Scanned: 4, Cleaned: 1, Targets: []string{"webhook:platform:9:disabled"}}, nil,
+	)
 
 	env.ExecuteWorkflow(JanitorWorkflow, JanitorInput{
 		MaxAge:                 12 * time.Hour,
@@ -41,6 +44,7 @@ func TestJanitorWorkflow_AllPassesSuccess(t *testing.T) {
 		EnableOrphanSandboxes:  true,
 		EnableAbandonedChanges: true,
 		EnableResolvedDigests:  true,
+		EnableHealthAudit:      true,
 	})
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatalf("unexpected workflow error: %v", err)
@@ -53,7 +57,7 @@ func TestJanitorWorkflow_AllPassesSuccess(t *testing.T) {
 	if len(res.PassErrors) != 0 {
 		t.Fatalf("expected no pass errors, got %+v", res.PassErrors)
 	}
-	if res.OrphanDrafts.Cleaned != 2 || res.OrphanSandboxes.Cleaned != 1 || res.AbandonedChanges.Cleaned != 1 || res.ResolvedDigests.Cleaned != 2 {
+	if res.OrphanDrafts.Cleaned != 2 || res.OrphanSandboxes.Cleaned != 1 || res.AbandonedChanges.Cleaned != 1 || res.ResolvedDigests.Cleaned != 2 || res.HealthAudit.Cleaned != 1 {
 		t.Fatalf("unexpected sweep counts: %+v", res)
 	}
 }

@@ -254,3 +254,33 @@ func TestGitEnv_HTTPAuthHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestPatchInspector_ExpandedSuppressionAndGoModReplaceRules(t *testing.T) {
+	diff := strings.Join([]string{
+		"diff --git a/go.mod b/go.mod",
+		"+++ b/go.mod",
+		"+replace example.com/foo => ../foo",
+		"diff --git a/pkg/svc_test.go b/pkg/svc_test.go",
+		"+++ b/pkg/svc_test.go",
+		"+t.Skip(\"flaky\")",
+		"diff --git a/src/app.spec.ts b/src/app.spec.ts",
+		"+++ b/src/app.spec.ts",
+		"+it.skip('works', () => {})",
+	}, "\n")
+	pusher := &stubPusher{sha: "never"}
+	insp := &PatchInspector{
+		Fetcher:             stubFetcher{data: []byte(diff)},
+		Pusher:              pusher,
+		DiffRules:           DefaultDiffContentRules(),
+		BlockOnDiffRuleHits: true,
+	}
+	res, err := insp.InspectAndPush(t.Context(), activities.DiffInspectAndPushRequest{RunID: "r1", RepoPath: "org/app"})
+	if err == nil || pusher.calls != 0 {
+		t.Fatalf("expected policy block without push, got err=%v calls=%d", err, pusher.calls)
+	}
+	for _, want := range []string{"go_mod_replace:go.mod", "go_test_skip:pkg/svc_test.go", "js_spec_skip:src/app.spec.ts"} {
+		if !slices.Contains(res.DiffRuleHits, want) {
+			t.Fatalf("missing expected rule hit %q in %v", want, res.DiffRuleHits)
+		}
+	}
+}

@@ -588,7 +588,7 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	if strings.TrimSpace(req.Command) != "" {
 		envs = append(envs, envVarJSON{Name: "CONVERGE_COMMAND", Value: req.Command})
 	}
-	if e.egressBase != "" && e.nonceLookup != nil {
+	if !req.CodemodOnly && e.egressBase != "" && e.nonceLookup != nil {
 		if nonce, ok := e.nonceLookup(req.RunID); ok && nonce != "" {
 			envs = append(envs, envVarJSON{Name: "CONVERGE_EGRESS_URL", Value: e.egressBase})
 			if e.useSecretEnv && !usesTemplate {
