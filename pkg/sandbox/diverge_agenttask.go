@@ -246,6 +246,7 @@ type agentTaskManifest struct {
 	Spec struct {
 		Objective               string `json:"objective"`
 		OrchestrationMode       string `json:"orchestrationMode"`
+		MaxIterations           int32  `json:"maxIterations,omitempty"`
 		TTLSecondsAfterFinished *int32 `json:"ttlSecondsAfterFinished,omitempty"`
 		Repository              struct {
 			PushMode       string `json:"pushMode"`
@@ -535,6 +536,9 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	ttl := e.ttlSec
 	cr.Spec.Objective = obj
 	cr.Spec.OrchestrationMode = "external"
+	if req.CodemodOnly {
+		cr.Spec.MaxIterations = 1
+	}
 	cr.Spec.TTLSecondsAfterFinished = &ttl
 
 	cr.Spec.Repository.PushMode = "none"
@@ -585,18 +589,33 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	if req.Model != "" {
 		envs = append(envs, envVarJSON{Name: "CONVERGE_MODEL", Value: req.Model})
 	}
-	if strings.TrimSpace(req.Command) != "" {
-		envs = append(envs, envVarJSON{Name: "CONVERGE_COMMAND", Value: req.Command})
+	if cmd := strings.TrimSpace(req.Command); cmd != "" {
+		envs = append(envs,
+			envVarJSON{Name: "CONVERGE_COMMAND", Value: cmd},
+			envVarJSON{Name: "DIVERGE_AGENT_CMD", Value: cmd},
+		)
 	}
 	if !req.CodemodOnly && e.egressBase != "" && e.nonceLookup != nil {
 		if nonce, ok := e.nonceLookup(req.RunID); ok && nonce != "" {
 			envs = append(envs, envVarJSON{Name: "CONVERGE_EGRESS_URL", Value: e.egressBase})
-			if e.useSecretEnv && !usesTemplate {
-				cr.Spec.Sandbox.SecretEnv = map[string]string{
-					"CONVERGE_EGRESS_TOKEN": nonce,
+			secretEnv := map[string]string{}
+			setSecretOrPlainEnv := func(name, val string) {
+				if e.useSecretEnv && !usesTemplate {
+					secretEnv[name] = val
+					return
 				}
+				envs = append(envs, envVarJSON{Name: name, Value: val})
+			}
+			setSecretOrPlainEnv("CONVERGE_EGRESS_TOKEN", nonce)
+			if strings.EqualFold(strings.TrimSpace(req.Driver), "claude") {
+				envs = append(envs, envVarJSON{Name: "ANTHROPIC_BASE_URL", Value: e.egressBase + "/proxy/anthropic"})
+				setSecretOrPlainEnv("ANTHROPIC_API_KEY", nonce)
 			} else {
-				envs = append(envs, envVarJSON{Name: "CONVERGE_EGRESS_TOKEN", Value: nonce})
+				envs = append(envs, envVarJSON{Name: "GOOGLE_GEMINI_BASE_URL", Value: e.egressBase + "/proxy/google"})
+				setSecretOrPlainEnv("GEMINI_API_KEY", nonce)
+			}
+			if len(secretEnv) > 0 {
+				cr.Spec.Sandbox.SecretEnv = secretEnv
 			}
 		}
 	}

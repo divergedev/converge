@@ -132,14 +132,24 @@ func TestDivergeAgentTaskExecutor_LifecycleAndSecurityContract(t *testing.T) {
 		t.Fatalf("unexpected sandbox fields: %+v", sb)
 	}
 	secretEnv, _ := sb["secretEnv"].(map[string]interface{})
-	if secretEnv["CONVERGE_EGRESS_TOKEN"] != "nonce-Run_ABC/123" {
-		t.Fatalf("expected egress token in secretEnv, got %+v", sb)
+	if secretEnv["CONVERGE_EGRESS_TOKEN"] != "nonce-Run_ABC/123" || secretEnv["GEMINI_API_KEY"] != "nonce-Run_ABC/123" {
+		t.Fatalf("expected egress/gemini nonces in secretEnv, got %+v", sb)
 	}
+	seenEnv := map[string]string{}
 	for _, rawEnv := range sb["env"].([]interface{}) {
 		m := rawEnv.(map[string]interface{})
-		if m["name"] == "CONVERGE_EGRESS_TOKEN" {
-			t.Fatalf("egress token leaked to plaintext env: %+v", m)
+		name, _ := m["name"].(string)
+		val, _ := m["value"].(string)
+		if name == "CONVERGE_EGRESS_TOKEN" || name == "GEMINI_API_KEY" {
+			t.Fatalf("egress/gemini token leaked to plaintext env: %+v", m)
 		}
+		seenEnv[name] = val
+	}
+	if seenEnv["DIVERGE_AGENT_CMD"] != "fix unit test" || seenEnv["CONVERGE_COMMAND"] != "fix unit test" {
+		t.Fatalf("expected DIVERGE_AGENT_CMD and CONVERGE_COMMAND, got %+v", seenEnv)
+	}
+	if seenEnv["GOOGLE_GEMINI_BASE_URL"] != "http://converge-worker:8091/proxy/google" {
+		t.Fatalf("expected GOOGLE_GEMINI_BASE_URL, got %+v", seenEnv)
 	}
 }
 
@@ -174,10 +184,39 @@ func TestDivergeAgentTaskExecutor_WarmPoolAndCodemodAirgapped(t *testing.T) {
 	if len(cr.Spec.Sandbox.SecretEnv) != 0 {
 		t.Fatalf("codemod-only sandbox must receive zero SecretEnv nonces, got %+v", cr.Spec.Sandbox.SecretEnv)
 	}
+	if cr.Spec.MaxIterations != 1 {
+		t.Fatalf("expected codemod MaxIterations=1, got %d", cr.Spec.MaxIterations)
+	}
+	var sawAgentCmd bool
 	for _, ev := range cr.Spec.Sandbox.Env {
-		if ev.Name == "CONVERGE_EGRESS_URL" || ev.Name == "CONVERGE_EGRESS_TOKEN" {
+		if ev.Name == "DIVERGE_AGENT_CMD" && ev.Value == "go fix ./..." {
+			sawAgentCmd = true
+		}
+		if ev.Name == "CONVERGE_EGRESS_URL" || ev.Name == "CONVERGE_EGRESS_TOKEN" ||
+			ev.Name == "GOOGLE_GEMINI_BASE_URL" || ev.Name == "GEMINI_API_KEY" ||
+			ev.Name == "ANTHROPIC_BASE_URL" || ev.Name == "ANTHROPIC_API_KEY" {
 			t.Fatalf("codemod-only sandbox must receive zero egress env vars, got %+v", ev)
 		}
+	}
+	if !sawAgentCmd {
+		t.Fatalf("expected DIVERGE_AGENT_CMD on codemod request, got %+v", cr.Spec.Sandbox.Env)
+	}
+
+	claudeCR := exec.buildManifest("converge-claude-1", converge.SandboxRequest{
+		RunID:   "claude-1",
+		Driver:  "claude",
+		Command: "claude -p 'fix'",
+	})
+	if len(claudeCR.Spec.Sandbox.SecretEnv) != 0 {
+		t.Fatalf("expected empty SecretEnv when PoolRef is set, got %+v", claudeCR.Spec.Sandbox.SecretEnv)
+	}
+	claudeEnv := map[string]string{}
+	for _, ev := range claudeCR.Spec.Sandbox.Env {
+		claudeEnv[ev.Name] = ev.Value
+	}
+	if claudeEnv["ANTHROPIC_BASE_URL"] != "http://forwarder.factory-system:8080/proxy/anthropic" ||
+		claudeEnv["ANTHROPIC_API_KEY"] != "secret-nonce" {
+		t.Fatalf("expected Anthropic proxy env on template claude run, got %+v", claudeEnv)
 	}
 }
 
