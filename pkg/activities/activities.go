@@ -104,22 +104,42 @@ type AuditArchiver interface {
 	Archive(ctx context.Context, rec AuditRecord) error
 }
 
+// LeaseEnsurer idempotently starts a repository write-lease workflow if not already running.
+type LeaseEnsurer interface {
+	EnsureRepoLease(ctx context.Context, repoPath, leaseWorkflowID string) error
+}
+
 // Activities hosts stateless Temporal activity implementations with injected dependencies.
 type Activities struct {
-	VCS        converge.VCSProvider
-	Sandbox    converge.SandboxExecutor
-	Policy     converge.PolicyLoader
-	Store      converge.ObjectStore
-	Budget     converge.BudgetManager
-	Control    ControlFlagsProvider
-	Inspector  DiffInspector
-	Poller     ChangeStatusPoller
-	Digest     DigestReporter
-	Auditor    AuditArchiver
-	TraceSink  converge.TraceSink
+	VCS          converge.VCSProvider
+	Sandbox      converge.SandboxExecutor
+	Policy       converge.PolicyLoader
+	Store        converge.ObjectStore
+	Budget       converge.BudgetManager
+	Control      ControlFlagsProvider
+	Inspector    DiffInspector
+	Poller       ChangeStatusPoller
+	Digest       DigestReporter
+	Auditor      AuditArchiver
+	LeaseEnsurer LeaseEnsurer
+	TraceSink    converge.TraceSink
 	Janitor       JanitorSweeper
 	OnAudit       func(rec AuditRecord)
 	OnDraftOpened func(repoPath, changeID, workflowID string)
+}
+
+// EnsureRepoLeaseRequest identifies the repository and lease workflow to ensure running.
+type EnsureRepoLeaseRequest struct {
+	RepoPath        string `json:"repoPath"`
+	LeaseWorkflowID string `json:"leaseWorkflowId,omitempty"`
+}
+
+// EnsureRepoLease idempotently starts the per-repository write-lease workflow before signaling.
+func (a *Activities) EnsureRepoLease(ctx context.Context, req EnsureRepoLeaseRequest) error {
+	if a.LeaseEnsurer == nil {
+		return nil
+	}
+	return a.LeaseEnsurer.EnsureRepoLease(ctx, req.RepoPath, req.LeaseWorkflowID)
 }
 
 // CheckControlFlags reads the global FACTORY_PAUSED / FACTORY_AUTOMERGE_PAUSED switches.

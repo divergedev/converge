@@ -6,13 +6,17 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/workflows"
 	"go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	sdkclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 )
 
 const defaultTaskQueue = "converge-control-plane"
+
+var _ activities.LeaseEnsurer = (*Client)(nil)
 
 // TemporalClient defines the subset of Temporal SDK client.Client operations used by Converge.
 type TemporalClient interface {
@@ -150,4 +154,32 @@ func (c *Client) AbortTask(ctx context.Context, workflowID, reason, actor string
 		Reason: reason,
 		Actor:  actor,
 	})
+}
+
+// EnsureRepoLease idempotently ensures RepoWriteLeaseWorkflow is running for repoPath.
+func (c *Client) EnsureRepoLease(ctx context.Context, repoPath, leaseWorkflowID string) error {
+	repo := strings.TrimSpace(repoPath)
+	if repo == "" {
+		return errors.New("repoPath is required")
+	}
+	wfID := strings.TrimSpace(leaseWorkflowID)
+	if wfID == "" {
+		wfID = workflows.LeaseWorkflowID(repo)
+	}
+	opts := sdkclient.StartWorkflowOptions{
+		ID:                    wfID,
+		TaskQueue:             c.taskQueue,
+		WorkflowIDReusePolicy: enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY,
+	}
+	_, err := c.temporal.ExecuteWorkflow(ctx, opts, workflows.RepoWriteLeaseWorkflow, workflows.RepoWriteLeaseInput{
+		RepoPath: repo,
+	})
+	if err != nil {
+		var alreadyStarted *serviceerror.WorkflowExecutionAlreadyStarted
+		if errors.As(err, &alreadyStarted) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/workflows"
 	"go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	sdkclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 )
@@ -43,13 +44,17 @@ type recordedCall struct {
 
 type fakeTemporal struct {
 	execs      []recordedCall
+	execErr    error
 	signals    []recordedCall
 	querySnap  interface{}
 	queryErr   error
 }
 
 func (f *fakeTemporal) ExecuteWorkflow(ctx context.Context, options sdkclient.StartWorkflowOptions, workflow interface{}, args ...interface{}) (sdkclient.WorkflowRun, error) {
-	f.execs = append(f.execs, recordedCall{opts: options, workflow: workflow})
+	f.execs = append(f.execs, recordedCall{opts: options, workflow: workflow, arg: args})
+	if f.execErr != nil {
+		return nil, f.execErr
+	}
 	return fakeRun{id: options.ID}, nil
 }
 
@@ -153,5 +158,48 @@ func TestClient_WorkflowStartQueryAndAbort(t *testing.T) {
 	}
 	if len(ft.signals) != 1 || ft.signals[0].signalName != workflows.SignalAbort {
 		t.Fatalf("expected SignalAbort dispatched, got %+v", ft.signals)
+	}
+}
+
+func TestClient_EnsureRepoLease(t *testing.T) {
+	ft := &fakeTemporal{}
+	c, err := New(ft, "factory-worker")
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	ctx := t.Context()
+
+	if err := c.EnsureRepoLease(ctx, "   ", ""); err == nil {
+		t.Fatal("expected error for empty repoPath")
+	}
+
+	// Fresh start with default leaseWorkflowID
+	if err := c.EnsureRepoLease(ctx, "org/app", ""); err != nil {
+		t.Fatalf("EnsureRepoLease fresh start failed: %v", err)
+	}
+	if len(ft.execs) != 1 {
+		t.Fatalf("expected 1 ExecuteWorkflow call, got %d", len(ft.execs))
+	}
+	call := ft.execs[0]
+	if call.opts.ID != workflows.LeaseWorkflowID("org/app") {
+		t.Fatalf("got ID %q, want %q", call.opts.ID, workflows.LeaseWorkflowID("org/app"))
+	}
+	if call.opts.WorkflowIDReusePolicy != enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY {
+		t.Fatalf("expected ALLOW_DUPLICATE_FAILED_ONLY policy, got %v", call.opts.WorkflowIDReusePolicy)
+	}
+
+	// Custom leaseWorkflowID + already-started idempotency
+	ft.execErr = serviceerror.NewWorkflowExecutionAlreadyStarted("already running", "", "")
+	if err := c.EnsureRepoLease(ctx, "org/app", "custom-lease-id"); err != nil {
+		t.Fatalf("EnsureRepoLease already-started should be idempotent, got: %v", err)
+	}
+	if ft.execs[1].opts.ID != "custom-lease-id" {
+		t.Fatalf("got ID %q, want custom-lease-id", ft.execs[1].opts.ID)
+	}
+
+	// Unexpected error propagates
+	ft.execErr = errors.New("temporal unavailable")
+	if err := c.EnsureRepoLease(ctx, "org/app", ""); err == nil {
+		t.Fatal("expected non-already-started error to propagate")
 	}
 }

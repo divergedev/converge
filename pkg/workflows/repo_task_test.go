@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -331,5 +332,77 @@ func TestRepoTaskWorkflow_HumanCommitBlocksFollowUpPushAndEscalates(t *testing.T
 	}
 	if err := converge.ValidateControlPlaneTrace(events); err != nil {
 		t.Fatalf("invalid tla_trace: %v", err)
+	}
+}
+
+type spyLeaseEnsurer struct {
+	calls []activities.EnsureRepoLeaseRequest
+}
+
+func (s *spyLeaseEnsurer) EnsureRepoLease(_ context.Context, repoPath, leaseWorkflowID string) error {
+	s.calls = append(s.calls, activities.EnsureRepoLeaseRequest{
+		RepoPath:        repoPath,
+		LeaseWorkflowID: leaseWorkflowID,
+	})
+	return nil
+}
+
+func TestRepoTaskWorkflow_EnsuresRepoLeaseBeforeSignaling(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	spy := &spyLeaseEnsurer{}
+	acts := &activities.Activities{LeaseEnsurer: spy}
+	registerBaseActivities(env, acts, "main1")
+
+	ensuredBeforeSignal := false
+	env.OnSignalExternalWorkflow(
+		mock.Anything, mock.Anything, mock.Anything, SignalAcquireLease, mock.Anything,
+	).Return(func(_, _, _, _ string, arg interface{}) error {
+		ensuredBeforeSignal = len(spy.calls) > 0
+		sig := arg.(LeaseAcquireSignal)
+		env.RegisterDelayedCallback(func() {
+			env.SignalWorkflow(SignalLeaseGranted, LeaseGrant{
+				RepoPath: "team-a/payments-api",
+				Epoch:    1,
+				Purpose:  sig.Purpose,
+			})
+		}, 100*time.Millisecond)
+		return nil
+	})
+	env.OnSignalExternalWorkflow(
+		mock.Anything, mock.Anything, mock.Anything, SignalReleaseLease, mock.Anything,
+	).Return(nil)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{
+			HeadSHA:   "head2",
+			SourceSHA: "head2",
+			Passed:    true,
+		})
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head2",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "reviewer-bot",
+				MergeConfidence: 5,
+			},
+		})
+	}, 2*time.Second)
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, baseTier0Order())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if !ensuredBeforeSignal {
+		t.Fatal("expected EnsureRepoLease to be called before SignalAcquireLease")
+	}
+	if len(spy.calls) != 2 {
+		t.Fatalf("expected 2 EnsureRepoLease calls (PUBLISHING + MERGING), got %d (%+v)", len(spy.calls), spy.calls)
+	}
+	for _, c := range spy.calls {
+		if c.RepoPath != "team-a/payments-api" || c.LeaseWorkflowID != LeaseWorkflowID("team-a/payments-api") {
+			t.Fatalf("unexpected EnsureRepoLease request: %+v", c)
+		}
 	}
 }

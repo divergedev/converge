@@ -175,6 +175,12 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	abortCh := workflow.GetSignalChannel(ctx, SignalAbort)
 
 	acquireLease := func(purpose string) (uint64, string, error) {
+		if err := workflow.ExecuteActivity(shortCtx, actRef.EnsureRepoLease, activities.EnsureRepoLeaseRequest{
+			RepoPath:        in.RepoPath,
+			LeaseWorkflowID: leaseWFID,
+		}).Get(ctx, nil); err != nil {
+			return 0, "", err
+		}
 		wfID := workflow.GetInfo(ctx).WorkflowExecution.ID
 		if err := workflow.SignalExternalWorkflow(ctx, leaseWFID, "", SignalAcquireLease, LeaseAcquireSignal{
 			RequesterWorkflowID: wfID,
