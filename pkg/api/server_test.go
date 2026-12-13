@@ -15,6 +15,7 @@ import (
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/workflows"
+	"github.com/protocgen/proto2mcp/pkg/mcpruntime"
 	sdkclient "go.temporal.io/sdk/client"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
@@ -39,6 +40,17 @@ type spyController struct {
 	abortedWF   string
 	abortReason string
 	abortActor  string
+}
+
+type spyAborterController struct {
+	spyController
+	lastAbortChange *workflows.AbortChangeInput
+}
+
+func (s *spyAborterController) StartAbortChange(_ context.Context, in workflows.AbortChangeInput) (sdkclient.WorkflowRun, error) {
+	cp := in
+	s.lastAbortChange = &cp
+	return fakeWorkflowRun{id: "converge-abort-" + in.ChangeID, runID: "temporal-run-abort"}, nil
 }
 
 func (s *spyController) StartRepoTask(_ context.Context, in workflows.RepoTaskInput) (sdkclient.WorkflowRun, error) {
@@ -331,5 +343,149 @@ func TestLegacyWorkOrderHandler_AuthDLPPreflightAndAccepted(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("expected 202 Accepted when AllowMissingPrepare=true, got %d", resp.StatusCode)
+	}
+}
+
+func TestConnectRPC_SubmitWorkOrderForwardsFixupFieldsAndAbortChange(t *testing.T) {
+	ctrl := &spyAborterController{}
+	srv := NewServer(Config{
+		AuthToken:  "phase2-tok",
+		Controller: ctrl,
+		ControlFlags: stubControlFlagsProvider{
+			flags: activities.ControlFlags{Paused: false, AutoMergePaused: true},
+		},
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+	ctx := t.Context()
+	authCall := func(h http.Header) { h.Set("Authorization", "Bearer phase2-tok") }
+
+	// SubmitWorkOrder forwards M3 fixup & sandbox pool fields.
+	req := connect.NewRequest(&convergev1.SubmitWorkOrderRequest{
+		Spec: &convergev1.SubmitWorkOrderRequest_Task{
+			Task: &convergev1.RepoTaskSpec{
+				Order: &convergev1.WorkOrder{
+					RunId:         "fixup-1",
+					Tier:          convergev1.AutonomyTier_AUTONOMY_TIER_1_SCOPED,
+					Priority:      convergev1.Priority_PRIORITY_P1_FLEET,
+					Team:          "platform",
+					IntentSummary: "address ci failure",
+				},
+				RepoPath:         "acme/service",
+				EffectiveTier:    convergev1.AutonomyTier_AUTONOMY_TIER_1_SCOPED,
+				ExistingChangeId: "19",
+				ExistingBranch:   "converge/fixup-1",
+				ExpectedHeadSha:  "deadbeef",
+				SandboxPoolRef:   "sandbox-go",
+				FixInstructions:  "fix failing lint check",
+				FixActor:         "reviewer",
+				NotProvenNotes:   []string{"lint failed"},
+			},
+		},
+	})
+	authCall(req.Header())
+	if _, err := client.SubmitWorkOrder(ctx, req); err != nil {
+		t.Fatalf("SubmitWorkOrder(fixup) failed: %v", err)
+	}
+	if ctrl.lastTask == nil || ctrl.lastTask.ExistingChangeID != "19" || ctrl.lastTask.SandboxPoolRef != "sandbox-go" || len(ctrl.lastTask.NotProvenNotes) != 1 {
+		t.Fatalf("expected M3 fixup fields to propagate, got %+v", ctrl.lastTask)
+	}
+
+	// AbortChange happy path.
+	acReq := connect.NewRequest(&convergev1.AbortChangeRequest{
+		Spec: &convergev1.AbortChangeSpec{
+			Order:            &convergev1.WorkOrder{RunId: "abort-1"},
+			RepoPath:         "acme/service",
+			ChangeId:         "19",
+			Branch:           "converge/fixup-1",
+			Reason:           "superseded by manual fix",
+			Actor:            "operator",
+			LeaseWaitTimeout: durationpb.New(45 * time.Second),
+		},
+	})
+	authCall(acReq.Header())
+	acResp, err := client.AbortChange(ctx, acReq)
+	if err != nil {
+		t.Fatalf("AbortChange failed: %v", err)
+	}
+	if acResp.Msg.GetWorkflowId() != "converge-abort-19" || ctrl.lastAbortChange == nil || ctrl.lastAbortChange.LeaseWaitTimeout != 45*time.Second {
+		t.Fatalf("unexpected AbortChange result: resp=%+v captured=%+v", acResp.Msg, ctrl.lastAbortChange)
+	}
+
+	// AbortChange unauthenticated, missing fields, and DLP rejection.
+	if _, err := client.AbortChange(ctx, connect.NewRequest(&convergev1.AbortChangeRequest{})); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("expected Unauthenticated, got %v", err)
+	}
+	badSpecReq := connect.NewRequest(&convergev1.AbortChangeRequest{
+		Spec: &convergev1.AbortChangeSpec{RepoPath: "acme/service"},
+	})
+	authCall(badSpecReq.Header())
+	if _, err := client.AbortChange(ctx, badSpecReq); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected InvalidArgument on missing change_id, got %v", err)
+	}
+	dlpReq := connect.NewRequest(&convergev1.AbortChangeRequest{
+		Spec: &convergev1.AbortChangeSpec{
+			RepoPath: "acme/service",
+			ChangeId: "19",
+			Reason:   "leaked token ghp_1234567890abcdef",
+		},
+	})
+	authCall(dlpReq.Header())
+	if _, err := client.AbortChange(ctx, dlpReq); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected InvalidArgument on DLP hit, got %v", err)
+	}
+
+	// Unimplemented controller without ChangeAborter returns CodeUnimplemented.
+	noAbortSrv := NewServer(Config{AuthToken: "t", Controller: &spyController{}})
+	noAbortReq := connect.NewRequest(&convergev1.AbortChangeRequest{
+		Spec: &convergev1.AbortChangeSpec{RepoPath: "acme/service", ChangeId: "19"},
+	})
+	noAbortReq.Header().Set("Authorization", "Bearer t")
+	if _, err := noAbortSrv.AbortChange(ctx, noAbortReq); connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("expected Unimplemented, got %v", err)
+	}
+}
+
+func TestProto2MCP_RegisterConvergeServiceTools(t *testing.T) {
+	ctrl := &spyAborterController{}
+	srv := NewServer(Config{
+		AuthToken:  "mcp-secret",
+		Controller: ctrl,
+		ControlFlags: stubControlFlagsProvider{
+			flags: activities.ControlFlags{Paused: false, AutoMergePaused: true},
+		},
+	})
+
+	reg := mcpruntime.NewToolRegistry()
+	srv.RegisterMCP(reg, "mcp-secret")
+
+	tools := reg.Tools()
+	if len(tools) != 6 {
+		t.Fatalf("expected 6 MCP tools from ConvergeService, got %d", len(tools))
+	}
+	for _, tool := range tools {
+		var schema map[string]any
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			t.Fatalf("tool %s has invalid InputSchema JSON: %v", tool.Name, err)
+		}
+	}
+
+	handler, ok := reg.Lookup(convergev1.ConvergeService_GetControlFlagsName)
+	if !ok {
+		t.Fatalf("expected %s to be registered", convergev1.ConvergeService_GetControlFlagsName)
+	}
+	res, err := handler(t.Context(), mcpruntime.ToolRequest{
+		ToolName:  convergev1.ConvergeService_GetControlFlagsName,
+		Arguments: json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("CallTool GetControlFlags failed: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("unexpected MCP tool error: %+v", res)
 	}
 }

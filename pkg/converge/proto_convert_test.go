@@ -3,6 +3,7 @@ package converge_test
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	convergev1 "github.com/divergedev/converge/gen/converge/v1"
 	"github.com/divergedev/converge/pkg/converge"
@@ -72,5 +73,78 @@ func TestProtoConversions_RoundTripAndNilSafety(t *testing.T) {
 	}
 	if rt := converge.ProofBundleFromProto(converge.ProofBundleToProto(bundle)); !reflect.DeepEqual(rt, bundle) {
 		t.Fatalf("ProofBundle round-trip mismatch:\ngot:  %+v\nwant: %+v", rt, bundle)
+	}
+
+	if got := converge.ReviewDecisionFromProto(nil); !reflect.DeepEqual(got, converge.ReviewDecision{}) {
+		t.Fatalf("expected zero ReviewDecision on nil proto, got %+v", got)
+	}
+	dec := converge.ReviewDecision{
+		Verdict:         converge.VerdictApproved,
+		ApprovedSHA:     "deadbeef",
+		AuthorActor:     "builder-bot",
+		ApproverActor:   "reviewer-bot",
+		MergeConfidence: 92,
+		TruncatedDiff:   false,
+	}
+	if rt := converge.ReviewDecisionFromProto(converge.ReviewDecisionToProto(dec)); !reflect.DeepEqual(rt, dec) {
+		t.Fatalf("ReviewDecision round-trip mismatch:\ngot:  %+v\nwant: %+v", rt, dec)
+	}
+
+	if got := converge.TraceEventFromProto(nil); !reflect.DeepEqual(got, converge.TraceEvent{}) {
+		t.Fatalf("expected zero TraceEvent on nil proto, got %+v", got)
+	}
+	ev := converge.TraceEvent{
+		Timestamp: time.Date(2026, 12, 13, 18, 0, 0, 0, time.UTC),
+		RunID:     "run-proto-1",
+		Action:    "AcquireLease",
+		State:     "PUBLISHING",
+		Repo:      "platform/api",
+		Attempt:   1,
+		Epoch:     7,
+		Metadata:  map[string]string{"changeId": "19"},
+	}
+	if rt := converge.TraceEventFromProto(converge.TraceEventToProto(ev)); !reflect.DeepEqual(rt, ev) {
+		t.Fatalf("TraceEvent round-trip mismatch:\ngot:  %+v\nwant: %+v", rt, ev)
+	}
+}
+
+func TestUnmarshalRunnerProtoJSON(t *testing.T) {
+	metaJSON := []byte(`{
+		"taskName": "converge-run-1",
+		"runId": "run-1",
+		"baseSha": "abc123",
+		"driver": "agy",
+		"model": "gemini-3-flash",
+		"codemodOnly": true,
+		"exitCode": 0,
+		"verifyPassed": true,
+		"iterations": 1,
+		"changedFiles": ["README.md"],
+		"patchSha256": "deadbeef",
+		"patchBytes": 42,
+		"unknownField": "ignored"
+	}`)
+	meta, err := converge.UnmarshalBuilderMetaProtoJSON(metaJSON)
+	if err != nil {
+		t.Fatalf("UnmarshalBuilderMetaProtoJSON failed: %v", err)
+	}
+	if meta.GetTaskName() != "converge-run-1" || !meta.GetCodemodOnly() || !meta.GetVerifyPassed() || len(meta.GetChangedFiles()) != 1 {
+		t.Fatalf("unexpected decoded BuilderMeta: %+v", meta)
+	}
+
+	termJSON := []byte(`{"exitCode": 0, "patchSha256": "aaa", "metaSha256": "bbb", "error": ""}`)
+	term, err := converge.UnmarshalTerminationRecordProtoJSON(termJSON)
+	if err != nil {
+		t.Fatalf("UnmarshalTerminationRecordProtoJSON failed: %v", err)
+	}
+	if term.GetPatchSha256() != "aaa" || term.GetMetaSha256() != "bbb" || term.GetExitCode() != 0 {
+		t.Fatalf("unexpected decoded TerminationRecord: %+v", term)
+	}
+
+	if _, err := converge.UnmarshalBuilderMetaProtoJSON([]byte(`{not-json`)); err == nil {
+		t.Fatal("expected error for malformed BuilderMeta JSON")
+	}
+	if _, err := converge.UnmarshalTerminationRecordProtoJSON([]byte(`{not-json`)); err == nil {
+		t.Fatal("expected error for malformed TerminationRecord JSON")
 	}
 }

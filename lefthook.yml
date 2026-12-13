@@ -3,5 +3,8 @@ pre-commit:
   commands:
     go-vet:
       run: go vet ./...
+    buf-lint:
+      glob: "proto/**/*.proto"
+      run: buf lint
     gitleaks:
       run: gitleaks protect --staged --no-banner

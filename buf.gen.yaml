@@ -8,3 +8,7 @@ plugins:
     out: gen
     opt:
       - paths=source_relative
+  - local: protoc-gen-proto2mcp
+    out: gen
+    opt:
+      - paths=source_relative

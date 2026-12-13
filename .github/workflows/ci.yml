@@ -16,6 +16,13 @@ jobs:
           go-version-file: go.mod
           cache: true
       - uses: bufbuild/buf-setup-action@v1
+      - name: Install protoc plugins
+        run: |
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install connectrpc.com/connect/cmd/protoc-gen-connect-go@v1.21.0
+          git clone --depth=1 --branch codegen/v0.13.1 https://github.com/protocgen/proto2mcp.git /tmp/proto2mcp
+          cd /tmp/proto2mcp/codegen && go build -o "$(go env GOPATH)/bin/protoc-gen-proto2mcp" ./cmd/protoc-gen-proto2mcp
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v7
         with:
@@ -25,8 +32,14 @@ jobs:
           go vet ./...
           go build ./...
           go test -race -v ./...
-      - name: Lint protobuf schemas
-        run: buf lint
+      - name: Lint and check protobuf schemas and generated code
+        run: |
+          buf lint
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            buf breaking --against 'https://github.com/divergedev/converge.git#branch=main'
+          fi
+          buf generate
+          git diff --exit-code gen/
       - name: Run TLC model checks
         run: |
           curl -fsSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar

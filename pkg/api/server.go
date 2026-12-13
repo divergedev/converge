@@ -33,7 +33,16 @@ type WorkflowController interface {
 	AbortTask(ctx context.Context, workflowID, reason, actor string) error
 }
 
-var _ WorkflowController = (*convergeclient.Client)(nil)
+// ChangeAborter is optionally implemented by WorkflowController backends that support
+// post-completion change cleanup via AbortChangeWorkflow.
+type ChangeAborter interface {
+	StartAbortChange(ctx context.Context, in workflows.AbortChangeInput) (sdkclient.WorkflowRun, error)
+}
+
+var (
+	_ WorkflowController = (*convergeclient.Client)(nil)
+	_ ChangeAborter      = (*convergeclient.Client)(nil)
+)
 
 // PreflightError describes a domain preflight rejection with explicit ConnectRPC and HTTP semantics.
 type PreflightError struct {
@@ -222,6 +231,47 @@ func (s *Server) GetControlFlags(ctx context.Context, req *connect.Request[conve
 	}
 	return connect.NewResponse(&convergev1.GetControlFlagsResponse{
 		Flags: ControlFlagsToProto(flags),
+	}), nil
+}
+
+// AbortChange validates bearer auth and DLP constraints, then launches AbortChangeWorkflow
+// to close an open change request and remove its temporary automation branch.
+func (s *Server) AbortChange(ctx context.Context, req *connect.Request[convergev1.AbortChangeRequest]) (*connect.Response[convergev1.AbortChangeResponse], error) {
+	if strings.TrimSpace(s.cfg.AuthToken) == "" || s.cfg.Controller == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("converge api not configured"))
+	}
+	if !authorizedHeader(s.cfg.AuthToken, req.Header()) {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unauthorized"))
+	}
+	if req.Msg == nil || req.Msg.GetSpec() == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("abort change spec is required"))
+	}
+	in := AbortChangeInputFromProto(req.Msg.GetSpec())
+	if strings.TrimSpace(in.RepoPath) == "" || strings.TrimSpace(in.ChangeID) == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo_path and change_id are required"))
+	}
+	scanOrder := in.Order
+	if scanOrder.IntentSummary == "" {
+		scanOrder.IntentSummary = in.Reason
+	} else if in.Reason != "" {
+		scanOrder.IntentSummary = scanOrder.IntentSummary + "\n" + in.Reason
+	}
+	if hits := dlp.CheckWorkOrder(scanOrder); len(hits) > 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dlp_violation: %s", strings.Join(hits, ",")))
+	}
+
+	aborter, ok := s.cfg.Controller.(ChangeAborter)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("controller does not support AbortChange"))
+	}
+	run, err := aborter.StartAbortChange(ctx, in)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	wfID, runID := workflowRunIDs(run)
+	return connect.NewResponse(&convergev1.AbortChangeResponse{
+		WorkflowId: wfID,
+		RunId:      runID,
 	}), nil
 }
 

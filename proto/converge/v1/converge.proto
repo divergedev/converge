@@ -139,6 +139,13 @@ message RepoTaskSpec {
   google.protobuf.Duration poll_interval = 9;
   google.protobuf.Duration lease_wait_timeout = 10;
   google.protobuf.Duration verify_timeout = 11;
+  string existing_change_id = 12;
+  string existing_branch = 13;
+  string expected_head_sha = 14;
+  string sandbox_pool_ref = 15;
+  string fix_instructions = 16;
+  string fix_actor = 17;
+  repeated string not_proven_notes = 18;
 }
 
 message FleetRolloutSpec {
@@ -177,6 +184,13 @@ message BuilderMeta {
   int64 patch_bytes = 8;
   google.protobuf.Duration duration = 9;
   UsageSummary usage = 10;
+  string task_name = 11;
+  string model = 12;
+  bool codemod_only = 13;
+  bool verify_passed = 14;
+  int32 iterations = 15;
+  repeated string changed_files = 16;
+  string error = 17;
 }
 
 message TerminationRecord {
@@ -184,6 +198,7 @@ message TerminationRecord {
   string meta_sha256 = 2;
   int64 patch_bytes = 3;
   int32 exit_code = 4;
+  string error = 5;
 }
 
 message AuditRecord {
@@ -196,4 +211,98 @@ message AuditRecord {
   google.protobuf.Timestamp timestamp = 7;
   string prev_hash = 8;
   string record_hash = 9;
+}
+
+message RepoTaskResult {
+  string run_id = 1;
+  string repo_path = 2;
+  string outcome = 3;
+  string merged_by = 4;
+  string change_id = 5;
+  string head_sha = 6;
+  int32 attempts = 7;
+  string reason = 8;
+  ProofBundle proof_bundle = 9;
+}
+
+message AbortChangeSpec {
+  WorkOrder order = 1;
+  string repo_path = 2;
+  string change_id = 3;
+  string branch = 4;
+  string reason = 5;
+  string actor = 6;
+  string lease_workflow_id = 7;
+  google.protobuf.Duration lease_wait_timeout = 8;
+}
+
+message AbortChangeResult {
+  string run_id = 1;
+  string repo_path = 2;
+  string change_id = 3;
+  string branch = 4;
+  bool branch_deleted = 5;
+  string outcome = 6;
+  string reason = 7;
+}
+
+message LeaseAcquireSignal {
+  string requester_workflow_id = 1;
+  Priority priority = 2;
+  string purpose = 3;
+}
+
+message LeaseReleaseSignal {
+  string requester_workflow_id = 1;
+  uint64 epoch = 2;
+}
+
+message LeaseGrant {
+  string repo_path = 1;
+  uint64 epoch = 2;
+  string purpose = 3;
+}
+
+message LeaseStateSnapshot {
+  string repo_path = 1;
+  string holder = 2;
+  uint64 epoch = 3;
+  int32 queue_depth = 4;
+  int32 events_processed = 5;
+}
+
+message CIResultSignal {
+  string head_sha = 1;
+  string source_sha = 2;
+  bool passed = 3;
+  string diagnostic = 4;
+  string failure_digest = 5;
+}
+
+message ReviewVerdictSignal {
+  ReviewDecision decision = 1;
+}
+
+message AbortSignal {
+  string reason = 1;
+  string actor = 2;
+}
+
+message TraceEvent {
+  google.protobuf.Timestamp timestamp = 1;
+  string run_id = 2;
+  string action = 3;
+  string state = 4;
+  string repo = 5;
+  int32 attempt = 6;
+  uint64 epoch = 7;
+  map<string, string> metadata = 8;
+}
+
+message AuditChainRecord {
+  uint64 index = 1;
+  string prev_sha256 = 2;
+  string record_sha256 = 3;
+  AuditRecord record = 4;
+  string schema_version = 5;
 }

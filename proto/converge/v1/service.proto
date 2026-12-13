@@ -51,13 +51,23 @@ message GetControlFlagsResponse {
   ControlFlags flags = 1;
 }
 
+message AbortChangeRequest {
+  AbortChangeSpec spec = 1;
+}
+
+message AbortChangeResponse {
+  string workflow_id = 1;
+  string run_id = 2;
+}
+
 // ConvergeService exposes typed ConnectRPC (HTTP/JSON + binary Protobuf) operations
-// for submitting work orders, querying workflow snapshots, aborting active tasks, and
-// inspecting control-plane circuit-breaker flags.
+// for submitting work orders, querying workflow snapshots, aborting active tasks,
+// aborting completed/escalated changes, and inspecting control-plane circuit-breaker flags.
 service ConvergeService {
   rpc SubmitWorkOrder(SubmitWorkOrderRequest) returns (SubmitWorkOrderResponse);
   rpc GetTaskStatus(GetTaskStatusRequest) returns (GetTaskStatusResponse);
   rpc GetRolloutStatus(GetRolloutStatusRequest) returns (GetRolloutStatusResponse);
   rpc AbortTask(AbortTaskRequest) returns (AbortTaskResponse);
   rpc GetControlFlags(GetControlFlagsRequest) returns (GetControlFlagsResponse);
+  rpc AbortChange(AbortChangeRequest) returns (AbortChangeResponse);
 }

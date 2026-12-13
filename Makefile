@@ -1,4 +1,4 @@
-.PHONY: vet lint build test proto-lint proto-gen tla check
+.PHONY: vet lint build test proto-lint proto-breaking proto-gen tla check
 
 TLA_DIR := specs/tla
 TLA_SPEC := $(TLA_DIR)/FactoryControlPlane.tla
@@ -17,6 +17,9 @@ test:
 
 proto-lint:
 	buf lint
+
+proto-breaking:
+	buf breaking --against '.git#branch=origin/main'
 
 proto-gen:
 	buf generate

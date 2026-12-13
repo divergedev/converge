@@ -25,6 +25,11 @@
             gitleaks
             jq
           ];
+
+          shellHook = ''
+            export GOPATH="$HOME/go"
+            export PATH="$PATH:$GOPATH/bin"
+          '';
         };
       }
     );

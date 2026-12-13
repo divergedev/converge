@@ -539,6 +539,102 @@ func (x *GetControlFlagsResponse) GetFlags() *ControlFlags {
 	return nil
 }
 
+type AbortChangeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Spec          *AbortChangeSpec       `protobuf:"bytes,1,opt,name=spec,proto3" json:"spec,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AbortChangeRequest) Reset() {
+	*x = AbortChangeRequest{}
+	mi := &file_converge_v1_service_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AbortChangeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AbortChangeRequest) ProtoMessage() {}
+
+func (x *AbortChangeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_service_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AbortChangeRequest.ProtoReflect.Descriptor instead.
+func (*AbortChangeRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_service_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *AbortChangeRequest) GetSpec() *AbortChangeSpec {
+	if x != nil {
+		return x.Spec
+	}
+	return nil
+}
+
+type AbortChangeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkflowId    string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	RunId         string                 `protobuf:"bytes,2,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AbortChangeResponse) Reset() {
+	*x = AbortChangeResponse{}
+	mi := &file_converge_v1_service_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AbortChangeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AbortChangeResponse) ProtoMessage() {}
+
+func (x *AbortChangeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_service_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AbortChangeResponse.ProtoReflect.Descriptor instead.
+func (*AbortChangeResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_service_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *AbortChangeResponse) GetWorkflowId() string {
+	if x != nil {
+		return x.WorkflowId
+	}
+	return ""
+}
+
+func (x *AbortChangeResponse) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
 var File_converge_v1_service_proto protoreflect.FileDescriptor
 
 const file_converge_v1_service_proto_rawDesc = "" +
@@ -576,13 +672,20 @@ const file_converge_v1_service_proto_rawDesc = "" +
 	"\bsignaled\x18\x01 \x01(\bR\bsignaled\"\x18\n" +
 	"\x16GetControlFlagsRequest\"J\n" +
 	"\x17GetControlFlagsResponse\x12/\n" +
-	"\x05flags\x18\x01 \x01(\v2\x19.converge.v1.ControlFlagsR\x05flags2\xd2\x03\n" +
+	"\x05flags\x18\x01 \x01(\v2\x19.converge.v1.ControlFlagsR\x05flags\"F\n" +
+	"\x12AbortChangeRequest\x120\n" +
+	"\x04spec\x18\x01 \x01(\v2\x1c.converge.v1.AbortChangeSpecR\x04spec\"M\n" +
+	"\x13AbortChangeResponse\x12\x1f\n" +
+	"\vworkflow_id\x18\x01 \x01(\tR\n" +
+	"workflowId\x12\x15\n" +
+	"\x06run_id\x18\x02 \x01(\tR\x05runId2\xa4\x04\n" +
 	"\x0fConvergeService\x12\\\n" +
 	"\x0fSubmitWorkOrder\x12#.converge.v1.SubmitWorkOrderRequest\x1a$.converge.v1.SubmitWorkOrderResponse\x12V\n" +
 	"\rGetTaskStatus\x12!.converge.v1.GetTaskStatusRequest\x1a\".converge.v1.GetTaskStatusResponse\x12_\n" +
 	"\x10GetRolloutStatus\x12$.converge.v1.GetRolloutStatusRequest\x1a%.converge.v1.GetRolloutStatusResponse\x12J\n" +
 	"\tAbortTask\x12\x1d.converge.v1.AbortTaskRequest\x1a\x1e.converge.v1.AbortTaskResponse\x12\\\n" +
-	"\x0fGetControlFlags\x12#.converge.v1.GetControlFlagsRequest\x1a$.converge.v1.GetControlFlagsResponseB;Z9github.com/divergedev/converge/gen/converge/v1;convergev1b\x06proto3"
+	"\x0fGetControlFlags\x12#.converge.v1.GetControlFlagsRequest\x1a$.converge.v1.GetControlFlagsResponse\x12P\n" +
+	"\vAbortChange\x12\x1f.converge.v1.AbortChangeRequest\x1a .converge.v1.AbortChangeResponseB;Z9github.com/divergedev/converge/gen/converge/v1;convergev1b\x06proto3"
 
 var (
 	file_converge_v1_service_proto_rawDescOnce sync.Once
@@ -596,7 +699,7 @@ func file_converge_v1_service_proto_rawDescGZIP() []byte {
 	return file_converge_v1_service_proto_rawDescData
 }
 
-var file_converge_v1_service_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_converge_v1_service_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_converge_v1_service_proto_goTypes = []any{
 	(*SubmitWorkOrderRequest)(nil),   // 0: converge.v1.SubmitWorkOrderRequest
 	(*SubmitWorkOrderResponse)(nil),  // 1: converge.v1.SubmitWorkOrderResponse
@@ -608,37 +711,43 @@ var file_converge_v1_service_proto_goTypes = []any{
 	(*AbortTaskResponse)(nil),        // 7: converge.v1.AbortTaskResponse
 	(*GetControlFlagsRequest)(nil),   // 8: converge.v1.GetControlFlagsRequest
 	(*GetControlFlagsResponse)(nil),  // 9: converge.v1.GetControlFlagsResponse
-	nil,                              // 10: converge.v1.SubmitWorkOrderRequest.OptionsEntry
-	(*RepoTaskSpec)(nil),             // 11: converge.v1.RepoTaskSpec
-	(*FleetRolloutSpec)(nil),         // 12: converge.v1.FleetRolloutSpec
-	(*FactoryRunSpec)(nil),           // 13: converge.v1.FactoryRunSpec
-	(*TaskStateSnapshot)(nil),        // 14: converge.v1.TaskStateSnapshot
-	(*RolloutStateSnapshot)(nil),     // 15: converge.v1.RolloutStateSnapshot
-	(*ControlFlags)(nil),             // 16: converge.v1.ControlFlags
+	(*AbortChangeRequest)(nil),       // 10: converge.v1.AbortChangeRequest
+	(*AbortChangeResponse)(nil),      // 11: converge.v1.AbortChangeResponse
+	nil,                              // 12: converge.v1.SubmitWorkOrderRequest.OptionsEntry
+	(*RepoTaskSpec)(nil),             // 13: converge.v1.RepoTaskSpec
+	(*FleetRolloutSpec)(nil),         // 14: converge.v1.FleetRolloutSpec
+	(*FactoryRunSpec)(nil),           // 15: converge.v1.FactoryRunSpec
+	(*TaskStateSnapshot)(nil),        // 16: converge.v1.TaskStateSnapshot
+	(*RolloutStateSnapshot)(nil),     // 17: converge.v1.RolloutStateSnapshot
+	(*ControlFlags)(nil),             // 18: converge.v1.ControlFlags
+	(*AbortChangeSpec)(nil),          // 19: converge.v1.AbortChangeSpec
 }
 var file_converge_v1_service_proto_depIdxs = []int32{
-	11, // 0: converge.v1.SubmitWorkOrderRequest.task:type_name -> converge.v1.RepoTaskSpec
-	12, // 1: converge.v1.SubmitWorkOrderRequest.fleet:type_name -> converge.v1.FleetRolloutSpec
-	13, // 2: converge.v1.SubmitWorkOrderRequest.factory:type_name -> converge.v1.FactoryRunSpec
-	10, // 3: converge.v1.SubmitWorkOrderRequest.options:type_name -> converge.v1.SubmitWorkOrderRequest.OptionsEntry
-	14, // 4: converge.v1.GetTaskStatusResponse.snapshot:type_name -> converge.v1.TaskStateSnapshot
-	15, // 5: converge.v1.GetRolloutStatusResponse.snapshot:type_name -> converge.v1.RolloutStateSnapshot
-	16, // 6: converge.v1.GetControlFlagsResponse.flags:type_name -> converge.v1.ControlFlags
-	0,  // 7: converge.v1.ConvergeService.SubmitWorkOrder:input_type -> converge.v1.SubmitWorkOrderRequest
-	2,  // 8: converge.v1.ConvergeService.GetTaskStatus:input_type -> converge.v1.GetTaskStatusRequest
-	4,  // 9: converge.v1.ConvergeService.GetRolloutStatus:input_type -> converge.v1.GetRolloutStatusRequest
-	6,  // 10: converge.v1.ConvergeService.AbortTask:input_type -> converge.v1.AbortTaskRequest
-	8,  // 11: converge.v1.ConvergeService.GetControlFlags:input_type -> converge.v1.GetControlFlagsRequest
-	1,  // 12: converge.v1.ConvergeService.SubmitWorkOrder:output_type -> converge.v1.SubmitWorkOrderResponse
-	3,  // 13: converge.v1.ConvergeService.GetTaskStatus:output_type -> converge.v1.GetTaskStatusResponse
-	5,  // 14: converge.v1.ConvergeService.GetRolloutStatus:output_type -> converge.v1.GetRolloutStatusResponse
-	7,  // 15: converge.v1.ConvergeService.AbortTask:output_type -> converge.v1.AbortTaskResponse
-	9,  // 16: converge.v1.ConvergeService.GetControlFlags:output_type -> converge.v1.GetControlFlagsResponse
-	12, // [12:17] is the sub-list for method output_type
-	7,  // [7:12] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	13, // 0: converge.v1.SubmitWorkOrderRequest.task:type_name -> converge.v1.RepoTaskSpec
+	14, // 1: converge.v1.SubmitWorkOrderRequest.fleet:type_name -> converge.v1.FleetRolloutSpec
+	15, // 2: converge.v1.SubmitWorkOrderRequest.factory:type_name -> converge.v1.FactoryRunSpec
+	12, // 3: converge.v1.SubmitWorkOrderRequest.options:type_name -> converge.v1.SubmitWorkOrderRequest.OptionsEntry
+	16, // 4: converge.v1.GetTaskStatusResponse.snapshot:type_name -> converge.v1.TaskStateSnapshot
+	17, // 5: converge.v1.GetRolloutStatusResponse.snapshot:type_name -> converge.v1.RolloutStateSnapshot
+	18, // 6: converge.v1.GetControlFlagsResponse.flags:type_name -> converge.v1.ControlFlags
+	19, // 7: converge.v1.AbortChangeRequest.spec:type_name -> converge.v1.AbortChangeSpec
+	0,  // 8: converge.v1.ConvergeService.SubmitWorkOrder:input_type -> converge.v1.SubmitWorkOrderRequest
+	2,  // 9: converge.v1.ConvergeService.GetTaskStatus:input_type -> converge.v1.GetTaskStatusRequest
+	4,  // 10: converge.v1.ConvergeService.GetRolloutStatus:input_type -> converge.v1.GetRolloutStatusRequest
+	6,  // 11: converge.v1.ConvergeService.AbortTask:input_type -> converge.v1.AbortTaskRequest
+	8,  // 12: converge.v1.ConvergeService.GetControlFlags:input_type -> converge.v1.GetControlFlagsRequest
+	10, // 13: converge.v1.ConvergeService.AbortChange:input_type -> converge.v1.AbortChangeRequest
+	1,  // 14: converge.v1.ConvergeService.SubmitWorkOrder:output_type -> converge.v1.SubmitWorkOrderResponse
+	3,  // 15: converge.v1.ConvergeService.GetTaskStatus:output_type -> converge.v1.GetTaskStatusResponse
+	5,  // 16: converge.v1.ConvergeService.GetRolloutStatus:output_type -> converge.v1.GetRolloutStatusResponse
+	7,  // 17: converge.v1.ConvergeService.AbortTask:output_type -> converge.v1.AbortTaskResponse
+	9,  // 18: converge.v1.ConvergeService.GetControlFlags:output_type -> converge.v1.GetControlFlagsResponse
+	11, // 19: converge.v1.ConvergeService.AbortChange:output_type -> converge.v1.AbortChangeResponse
+	14, // [14:20] is the sub-list for method output_type
+	8,  // [8:14] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_converge_v1_service_proto_init() }
@@ -658,7 +767,7 @@ func file_converge_v1_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_converge_v1_service_proto_rawDesc), len(file_converge_v1_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

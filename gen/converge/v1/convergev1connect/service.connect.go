@@ -48,6 +48,9 @@ const (
 	// ConvergeServiceGetControlFlagsProcedure is the fully-qualified name of the ConvergeService's
 	// GetControlFlags RPC.
 	ConvergeServiceGetControlFlagsProcedure = "/converge.v1.ConvergeService/GetControlFlags"
+	// ConvergeServiceAbortChangeProcedure is the fully-qualified name of the ConvergeService's
+	// AbortChange RPC.
+	ConvergeServiceAbortChangeProcedure = "/converge.v1.ConvergeService/AbortChange"
 )
 
 // ConvergeServiceClient is a client for the converge.v1.ConvergeService service.
@@ -57,6 +60,7 @@ type ConvergeServiceClient interface {
 	GetRolloutStatus(context.Context, *connect.Request[v1.GetRolloutStatusRequest]) (*connect.Response[v1.GetRolloutStatusResponse], error)
 	AbortTask(context.Context, *connect.Request[v1.AbortTaskRequest]) (*connect.Response[v1.AbortTaskResponse], error)
 	GetControlFlags(context.Context, *connect.Request[v1.GetControlFlagsRequest]) (*connect.Response[v1.GetControlFlagsResponse], error)
+	AbortChange(context.Context, *connect.Request[v1.AbortChangeRequest]) (*connect.Response[v1.AbortChangeResponse], error)
 }
 
 // NewConvergeServiceClient constructs a client for the converge.v1.ConvergeService service. By
@@ -100,6 +104,12 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("GetControlFlags")),
 			connect.WithClientOptions(opts...),
 		),
+		abortChange: connect.NewClient[v1.AbortChangeRequest, v1.AbortChangeResponse](
+			httpClient,
+			baseURL+ConvergeServiceAbortChangeProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("AbortChange")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -110,6 +120,7 @@ type convergeServiceClient struct {
 	getRolloutStatus *connect.Client[v1.GetRolloutStatusRequest, v1.GetRolloutStatusResponse]
 	abortTask        *connect.Client[v1.AbortTaskRequest, v1.AbortTaskResponse]
 	getControlFlags  *connect.Client[v1.GetControlFlagsRequest, v1.GetControlFlagsResponse]
+	abortChange      *connect.Client[v1.AbortChangeRequest, v1.AbortChangeResponse]
 }
 
 // SubmitWorkOrder calls converge.v1.ConvergeService.SubmitWorkOrder.
@@ -137,6 +148,11 @@ func (c *convergeServiceClient) GetControlFlags(ctx context.Context, req *connec
 	return c.getControlFlags.CallUnary(ctx, req)
 }
 
+// AbortChange calls converge.v1.ConvergeService.AbortChange.
+func (c *convergeServiceClient) AbortChange(ctx context.Context, req *connect.Request[v1.AbortChangeRequest]) (*connect.Response[v1.AbortChangeResponse], error) {
+	return c.abortChange.CallUnary(ctx, req)
+}
+
 // ConvergeServiceHandler is an implementation of the converge.v1.ConvergeService service.
 type ConvergeServiceHandler interface {
 	SubmitWorkOrder(context.Context, *connect.Request[v1.SubmitWorkOrderRequest]) (*connect.Response[v1.SubmitWorkOrderResponse], error)
@@ -144,6 +160,7 @@ type ConvergeServiceHandler interface {
 	GetRolloutStatus(context.Context, *connect.Request[v1.GetRolloutStatusRequest]) (*connect.Response[v1.GetRolloutStatusResponse], error)
 	AbortTask(context.Context, *connect.Request[v1.AbortTaskRequest]) (*connect.Response[v1.AbortTaskResponse], error)
 	GetControlFlags(context.Context, *connect.Request[v1.GetControlFlagsRequest]) (*connect.Response[v1.GetControlFlagsResponse], error)
+	AbortChange(context.Context, *connect.Request[v1.AbortChangeRequest]) (*connect.Response[v1.AbortChangeResponse], error)
 }
 
 // NewConvergeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -183,6 +200,12 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("GetControlFlags")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceAbortChangeHandler := connect.NewUnaryHandler(
+		ConvergeServiceAbortChangeProcedure,
+		svc.AbortChange,
+		connect.WithSchema(convergeServiceMethods.ByName("AbortChange")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/converge.v1.ConvergeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConvergeServiceSubmitWorkOrderProcedure:
@@ -195,6 +218,8 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceAbortTaskHandler.ServeHTTP(w, r)
 		case ConvergeServiceGetControlFlagsProcedure:
 			convergeServiceGetControlFlagsHandler.ServeHTTP(w, r)
+		case ConvergeServiceAbortChangeProcedure:
+			convergeServiceAbortChangeHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -222,4 +247,8 @@ func (UnimplementedConvergeServiceHandler) AbortTask(context.Context, *connect.R
 
 func (UnimplementedConvergeServiceHandler) GetControlFlags(context.Context, *connect.Request[v1.GetControlFlagsRequest]) (*connect.Response[v1.GetControlFlagsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetControlFlags is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) AbortChange(context.Context, *connect.Request[v1.AbortChangeRequest]) (*connect.Response[v1.AbortChangeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.AbortChange is not implemented"))
 }
