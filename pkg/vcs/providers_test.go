@@ -444,3 +444,73 @@ func TestGitLabProvider_CloseChangeNormalizesBranch(t *testing.T) {
 		t.Fatalf("deleted branch path = %q, want %q", deletedRawPath, wantPath)
 	}
 }
+
+func TestGitLabProvider_PollChangeStatusFailedDiagnosticsAndDigest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"iid":    17,
+				"sha":    "mr-head-9",
+				"author": map[string]string{"username": "converge-bot"},
+				"head_pipeline": map[string]interface{}{
+					"id":         777,
+					"status":     "failed",
+					"source_sha": "mr-head-9",
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/repository/branches/main":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"commit": map[string]string{"id": "main-sha-1"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/pipelines/777/jobs":
+			_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+				{"name": "unit-test", "status": "success", "allow_failure": false},
+				{"name": "optional-lint", "status": "failed", "allow_failure": true},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/repository/commits/mr-head-9/statuses":
+			_ = json.NewEncoder(w).Encode([]map[string]string{
+				{"name": "temporal/ai-code-review", "status": "failed"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17/notes":
+			_ = json.NewEncoder(w).Encode([]map[string]string{
+				{"body": "Blocking issue found\n<!-- ai-review-verdict {\"state\":\"changes_requested\",\"blocking_rule_ids\":[\"no-unbounded-loop\"]} -->"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17/approvals":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"approved":    false,
+				"approved_by": []interface{}{},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	gl, err := NewGitLabProvider(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res1, err := gl.PollChangeStatus(t.Context(), "team/app", "17")
+	if err != nil {
+		t.Fatalf("PollChangeStatus #1 failed: %v", err)
+	}
+	res2, err := gl.PollChangeStatus(t.Context(), "team/app", "17")
+	if err != nil {
+		t.Fatalf("PollChangeStatus #2 failed: %v", err)
+	}
+
+	if !res1.CIFinished || res1.CIGreen {
+		t.Fatalf("expected CIFinished=true and CIGreen=false, got %+v", res1)
+	}
+	if !strings.Contains(res1.CIDiagnostic, "temporal/ai-code-review") || !strings.Contains(res1.CIDiagnostic, "no-unbounded-loop") {
+		t.Fatalf("expected actionable diagnostic mentioning temporal/ai-code-review and rule id, got %q", res1.CIDiagnostic)
+	}
+	if strings.Contains(res1.CIDiagnostic, "optional-lint") {
+		t.Fatalf("must ignore allow_failure=true jobs in diagnostic, got %q", res1.CIDiagnostic)
+	}
+	if res1.CIFailureDigest == "" || res1.CIFailureDigest != res2.CIFailureDigest {
+		t.Fatalf("expected non-empty deterministic CIFailureDigest, got %q vs %q", res1.CIFailureDigest, res2.CIFailureDigest)
+	}
+}

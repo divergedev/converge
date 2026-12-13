@@ -306,7 +306,7 @@ func (e *DivergeAgentTaskExecutor) Execute(ctx context.Context, req converge.San
 		return converge.SandboxResult{}, errors.New("sandbox request requires RunID")
 	}
 
-	name := agentTaskName(req.RunID)
+	name := agentTaskName(req.RunID, req.Attempt)
 	cr := e.buildManifest(name, req)
 	started := e.now()
 
@@ -717,7 +717,7 @@ func (e *DivergeAgentTaskExecutor) doK8sJSON(ctx context.Context, method, endpoi
 	return resp.StatusCode, respBytes, nil
 }
 
-func agentTaskName(runID string) string {
+func agentTaskName(runID string, attempt int) string {
 	var b strings.Builder
 	b.WriteString("converge-")
 	lastDash := false
@@ -729,13 +729,24 @@ func agentTaskName(runID string) string {
 			b.WriteByte('-')
 			lastDash = true
 		}
-		if b.Len() >= 63 {
-			break
-		}
 	}
 	s := strings.TrimRight(b.String(), "-")
 	if s == "converge" {
-		return "converge-task"
+		s = "converge-task"
 	}
-	return s
+	suffix := ""
+	if attempt > 1 {
+		suffix = fmt.Sprintf("-a%d", attempt)
+	}
+	maxStem := 63 - len(suffix)
+	if len(s) > maxStem {
+		s = strings.TrimRight(s[:maxStem], "-")
+	}
+	if s == "" || s == "converge" {
+		s = "converge-task"
+		if len(s) > maxStem && maxStem > 0 {
+			s = strings.TrimRight(s[:maxStem], "-")
+		}
+	}
+	return s + suffix
 }

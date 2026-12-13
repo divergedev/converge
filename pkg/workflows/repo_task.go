@@ -336,6 +336,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 
 		prepReq := activities.PrepareWorkspaceRequest{
 			RunID:    in.Order.RunID,
+			Attempt:  attempt,
 			RepoPath: in.RepoPath,
 		}
 		if snap.ChangeID != "" && snap.HeadSHA != "" {
@@ -356,6 +357,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		sbCtx, cancelSB := workflow.WithCancel(sandboxCtx)
 		sbFuture := workflow.ExecuteActivity(sbCtx, actRef.ExecuteSandbox, converge.SandboxRequest{
 			RunID:          in.Order.RunID,
+			Attempt:        attempt,
 			RepoPath:       in.RepoPath,
 			BaseSHA:        ws.BaseSHA,
 			TarballURL:     ws.TarballURL,

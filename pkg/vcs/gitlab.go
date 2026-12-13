@@ -2,12 +2,15 @@ package vcs
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -143,6 +146,7 @@ type gitlabMRResp struct {
 		Username string `json:"username"`
 	} `json:"author"`
 	HeadPipeline *struct {
+		ID        int64  `json:"id"`
 		Status    string `json:"status"`
 		SHA       string `json:"sha"`
 		SourceSHA string `json:"source_sha"`
@@ -293,7 +297,9 @@ func (g *GitLabProvider) PollChangeStatus(ctx context.Context, repoPath, changeI
 		case "failed", "canceled":
 			res.CIFinished = true
 			res.CIGreen = false
-			res.CIDiagnostic = mr.HeadPipeline.Status
+			res.CIDiagnostic, res.CIFailureDigest = g.collectFailureDiagnostics(
+				ctx, repoPath, changeID, mr.SHA, mr.HeadPipeline.ID, mr.HeadPipeline.Status,
+			)
 		}
 	}
 
@@ -356,12 +362,139 @@ func (g *GitLabProvider) hasSuccessfulCodeReviewStatus(ctx context.Context, repo
 	}
 	for _, st := range statuses {
 		name := strings.TrimSpace(st.Name)
-		if (strings.EqualFold(name, "temporal/ai-code-review") || strings.Contains(strings.ToLower(name), "code-review")) &&
-			strings.EqualFold(strings.TrimSpace(st.Status), "success") {
+		if isCodeReviewCheckName(name) && strings.EqualFold(strings.TrimSpace(st.Status), "success") {
 			return true
 		}
 	}
 	return false
+}
+
+func isCodeReviewCheckName(name string) bool {
+	return strings.EqualFold(name, "temporal/ai-code-review") || strings.Contains(strings.ToLower(name), "code-review")
+}
+
+func (g *GitLabProvider) collectFailureDiagnostics(ctx context.Context, repoPath, changeID, sha string, pipelineID int64, pipelineStatus string) (string, string) {
+	seen := make(map[string]struct{})
+	aiReviewFailed := false
+
+	if pipelineID > 0 {
+		jobsEndpoint := g.projectAPI(repoPath, fmt.Sprintf("/pipelines/%d/jobs?per_page=100", pipelineID))
+		var jobs []struct {
+			Name         string `json:"name"`
+			Status       string `json:"status"`
+			AllowFailure bool   `json:"allow_failure"`
+		}
+		if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, jobsEndpoint, g.headers(), nil, &jobs); err == nil {
+			for _, job := range jobs {
+				if job.AllowFailure {
+					continue
+				}
+				st := strings.ToLower(strings.TrimSpace(job.Status))
+				name := strings.TrimSpace(job.Name)
+				if name != "" && (st == "failed" || st == "canceled") {
+					seen[fmt.Sprintf("%s (%s)", name, st)] = struct{}{}
+					if isCodeReviewCheckName(name) {
+						aiReviewFailed = true
+					}
+				}
+			}
+		}
+	}
+
+	if trimmedSHA := strings.TrimSpace(sha); trimmedSHA != "" {
+		statusEndpoint := g.projectAPI(repoPath, "/repository/commits/"+url.PathEscape(trimmedSHA)+"/statuses?per_page=100")
+		var statuses []struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		}
+		if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, statusEndpoint, g.headers(), nil, &statuses); err == nil {
+			for _, st := range statuses {
+				status := strings.ToLower(strings.TrimSpace(st.Status))
+				name := strings.TrimSpace(st.Name)
+				if name != "" && (status == "failed" || status == "canceled") {
+					seen[fmt.Sprintf("%s (%s)", name, status)] = struct{}{}
+					if isCodeReviewCheckName(name) {
+						aiReviewFailed = true
+					}
+				}
+			}
+		}
+	}
+
+	if len(seen) == 0 {
+		return pipelineStatus, ""
+	}
+
+	checks := make([]string, 0, len(seen))
+	for check := range seen {
+		checks = append(checks, check)
+	}
+	sort.Strings(checks)
+
+	sum := sha256.Sum256([]byte(strings.Join(checks, "\n")))
+	digest := hex.EncodeToString(sum[:])
+
+	diag := "failed checks: " + strings.Join(checks, ", ")
+	if aiReviewFailed {
+		if ruleIDs := g.latestAIReviewBlockingRules(ctx, repoPath, changeID); len(ruleIDs) > 0 {
+			diag += "; blocking rules: " + strings.Join(ruleIDs, ", ")
+		}
+	}
+	const maxDiagLen = 500
+	if len(diag) > maxDiagLen {
+		diag = diag[:maxDiagLen-3] + "..."
+	}
+	return diag, digest
+}
+
+func (g *GitLabProvider) latestAIReviewBlockingRules(ctx context.Context, repoPath, changeID string) []string {
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/notes?per_page=20&sort=desc")
+	var notes []struct {
+		Body string `json:"body"`
+	}
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &notes); err != nil {
+		return nil
+	}
+	for _, note := range notes {
+		matches := aiReviewVerdictRe.FindAllStringSubmatch(note.Body, -1)
+		for i := len(matches) - 1; i >= 0; i-- {
+			var parsed struct {
+				BlockingRuleIDs []string `json:"blocking_rule_ids"`
+				Findings        []struct {
+					RuleID   string `json:"rule_id"`
+					Blocking bool   `json:"blocking"`
+					Severity string `json:"severity"`
+				} `json:"findings"`
+			}
+			if err := json.Unmarshal([]byte(matches[i][1]), &parsed); err != nil {
+				continue
+			}
+			ruleSet := make(map[string]struct{})
+			for _, id := range parsed.BlockingRuleIDs {
+				if trimmed := strings.TrimSpace(id); trimmed != "" {
+					ruleSet[trimmed] = struct{}{}
+				}
+			}
+			for _, f := range parsed.Findings {
+				id := strings.TrimSpace(f.RuleID)
+				if id == "" {
+					continue
+				}
+				if f.Blocking || strings.EqualFold(strings.TrimSpace(f.Severity), "blocking") || strings.EqualFold(strings.TrimSpace(f.Severity), "error") {
+					ruleSet[id] = struct{}{}
+				}
+			}
+			if len(ruleSet) > 0 {
+				out := make([]string, 0, len(ruleSet))
+				for id := range ruleSet {
+					out = append(out, id)
+				}
+				sort.Strings(out)
+				return out
+			}
+		}
+	}
+	return nil
 }
 
 func (g *GitLabProvider) latestAIReviewConfidence(ctx context.Context, repoPath, changeID string) int {

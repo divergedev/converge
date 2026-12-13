@@ -207,6 +207,7 @@ func (a *Activities) CountOpenHumanReviews(ctx context.Context, req CountOpenHum
 // PrepareWorkspaceRequest prepares signed URLs and baseline default-branch SHA before sandbox execution.
 type PrepareWorkspaceRequest struct {
 	RunID    string `json:"runId"`
+	Attempt  int    `json:"attempt,omitempty"`
 	RepoPath string `json:"repoPath"`
 	BaseSHA  string `json:"baseSha,omitempty"`
 }
@@ -237,7 +238,11 @@ func (a *Activities) PrepareWorkspace(ctx context.Context, req PrepareWorkspaceR
 	if err != nil {
 		return PrepareWorkspaceResult{}, err
 	}
-	patchURL, metaURL, err := a.Store.MintArtifactUploadURLs(ctx, req.RunID)
+	artifactRunID := req.RunID
+	if req.Attempt > 1 {
+		artifactRunID = fmt.Sprintf("%s-a%d", req.RunID, req.Attempt)
+	}
+	patchURL, metaURL, err := a.Store.MintArtifactUploadURLs(ctx, artifactRunID)
 	if err != nil {
 		return PrepareWorkspaceResult{}, err
 	}

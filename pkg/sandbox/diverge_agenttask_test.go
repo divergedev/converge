@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -611,5 +612,117 @@ func TestDivergeAgentTaskExecutor_PostCancelTriggersBestEffortDelete(t *testing.
 	}
 	if !slices.Contains(deleted, "converge-post-cancel-1") {
 		t.Fatalf("expected bestEffortDelete for converge-post-cancel-1 after cancelled POST, deleted=%v", deleted)
+	}
+}
+
+func TestAgentTaskName_AttemptIsolationAndMaxLength(t *testing.T) {
+	if got := agentTaskName("Run_ABC/123", 0); got != "converge-run-abc-123" {
+		t.Fatalf("attempt 0 name = %q, want converge-run-abc-123", got)
+	}
+	if got := agentTaskName("Run_ABC/123", 1); got != "converge-run-abc-123" {
+		t.Fatalf("attempt 1 name = %q, want converge-run-abc-123", got)
+	}
+	if got := agentTaskName("Run_ABC/123", 2); got != "converge-run-abc-123-a2" {
+		t.Fatalf("attempt 2 name = %q, want converge-run-abc-123-a2", got)
+	}
+	if got := agentTaskName("Run_ABC/123", 3); got != "converge-run-abc-123-a3" {
+		t.Fatalf("attempt 3 name = %q, want converge-run-abc-123-a3", got)
+	}
+
+	longID := strings.Repeat("x", 80)
+	longA1 := agentTaskName(longID, 1)
+	if len(longA1) != 63 {
+		t.Fatalf("expected long attempt 1 length 63, got %d (%q)", len(longA1), longA1)
+	}
+	longA2 := agentTaskName(longID, 2)
+	if len(longA2) != 63 || !strings.HasSuffix(longA2, "-a2") {
+		t.Fatalf("expected long attempt 2 length 63 with -a2 suffix, got len=%d (%q)", len(longA2), longA2)
+	}
+
+	// Stem that trims right on a hyphen boundary (len("converge-")+50 = 59, hyphen at index 59) must not leave "--a2".
+	hyphenBoundary := strings.Repeat("a", 50) + "_" + strings.Repeat("b", 20)
+	gotBoundary := agentTaskName(hyphenBoundary, 2)
+	if len(gotBoundary) > 63 || !strings.HasSuffix(gotBoundary, "-a2") || strings.Contains(gotBoundary, "--") {
+		t.Fatalf("unexpected hyphen-boundary attempt 2 name: len=%d %q", len(gotBoundary), gotBoundary)
+	}
+}
+
+func TestDivergeAgentTaskExecutor_SequentialAttemptsIsolateCRAndKeepRunID(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		createdCRs []map[string]interface{}
+		nonceCalls []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/agenttasks"):
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			createdCRs = append(createdCRs, body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/agenttasks/"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status": map[string]string{"phase": "Completed"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL:  srv.URL,
+		PollInterval:  time.Millisecond,
+		EgressBaseURL: "http://converge-worker:8091",
+		NonceLookup: func(runID string) (string, bool) {
+			mu.Lock()
+			nonceCalls = append(nonceCalls, runID)
+			mu.Unlock()
+			return "nonce-" + runID, true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, attempt := range []int{1, 2} {
+		if _, err := exec.Execute(t.Context(), converge.SandboxRequest{
+			RunID:          "retry-1",
+			Attempt:        attempt,
+			Command:        "go test ./...",
+			UploadPatchURL: fmt.Sprintf("https://store/up/retry-1-a%d/patch", attempt),
+			UploadMetaURL:  fmt.Sprintf("https://store/up/retry-1-a%d/meta", attempt),
+		}); err != nil {
+			t.Fatalf("attempt %d Execute failed: %v", attempt, err)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(createdCRs) != 2 {
+		t.Fatalf("expected 2 created CRs, got %d", len(createdCRs))
+	}
+	name1 := createdCRs[0]["metadata"].(map[string]interface{})["name"]
+	name2 := createdCRs[1]["metadata"].(map[string]interface{})["name"]
+	if name1 != "converge-retry-1" || name2 != "converge-retry-1-a2" {
+		t.Fatalf("expected distinct CR names converge-retry-1 and converge-retry-1-a2, got %v and %v", name1, name2)
+	}
+	for i, cr := range createdCRs {
+		sb := cr["spec"].(map[string]interface{})["sandbox"].(map[string]interface{})
+		var gotRunID string
+		for _, rawEnv := range sb["env"].([]interface{}) {
+			m := rawEnv.(map[string]interface{})
+			if m["name"] == "CONVERGE_RUN_ID" {
+				gotRunID, _ = m["value"].(string)
+			}
+		}
+		if gotRunID != "retry-1" {
+			t.Fatalf("attempt %d CONVERGE_RUN_ID = %q, want retry-1", i+1, gotRunID)
+		}
+	}
+	if !slices.Equal(nonceCalls, []string{"retry-1", "retry-1"}) {
+		t.Fatalf("expected NonceLookup keyed on retry-1 for both attempts, got %v", nonceCalls)
 	}
 }

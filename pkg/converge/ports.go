@@ -15,6 +15,7 @@ type VCSProvider interface {
 // SandboxRequest describes an isolated zero-credential builder or codemod run.
 type SandboxRequest struct {
 	RunID          string
+	Attempt        int `json:"attempt,omitempty"`
 	RepoPath       string
 	BaseSHA        string
 	TarballURL     string

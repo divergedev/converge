@@ -369,8 +369,17 @@ func TestActivities_EndToEndDelegation(t *testing.T) {
 		t.Fatalf("unexpected repos: %v %v", repos, err)
 	}
 	prep, err := acts.PrepareWorkspace(ctx, PrepareWorkspaceRequest{RunID: "r1", RepoPath: "team/app"})
-	if err != nil || prep.BaseSHA != "main-sha-1" || prep.MainBaseSHA != "main-sha-1" {
+	if err != nil || prep.BaseSHA != "main-sha-1" || prep.MainBaseSHA != "main-sha-1" ||
+		!strings.HasSuffix(prep.UploadPatchURL, "/up/r1/patch") ||
+		!strings.HasSuffix(prep.UploadMetaURL, "/up/r1/meta") {
 		t.Fatalf("unexpected prepare result: %+v %v", prep, err)
+	}
+	prep2, err := acts.PrepareWorkspace(ctx, PrepareWorkspaceRequest{RunID: "r1", Attempt: 2, RepoPath: "team/app", BaseSHA: "mr-sha-1"})
+	if err != nil || prep2.BaseSHA != "mr-sha-1" || prep2.MainBaseSHA != "main-sha-1" ||
+		!strings.HasSuffix(prep2.TarballURL, "/src/r1/mr-sha-1") ||
+		!strings.HasSuffix(prep2.UploadPatchURL, "/up/r1-a2/patch") ||
+		!strings.HasSuffix(prep2.UploadMetaURL, "/up/r1-a2/meta") {
+		t.Fatalf("unexpected attempt-2 prepare result: %+v %v", prep2, err)
 	}
 	if err := acts.CreateTaskBudget(ctx, TaskBudgetRequest{RunID: "r1", BudgetCentsUSD: 0}); err != nil {
 		t.Fatal(err)

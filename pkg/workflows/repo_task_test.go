@@ -929,6 +929,9 @@ func TestRepoTaskWorkflow_RepairPreservesMainBaseSHAAndProtectedPathsFlag(t *tes
 	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(
 		func(_ context.Context, req activities.PrepareWorkspaceRequest) (activities.PrepareWorkspaceResult, error) {
 			prepCall++
+			if req.Attempt != prepCall {
+				t.Fatalf("PrepareWorkspace Attempt = %d, want %d", req.Attempt, prepCall)
+			}
 			mainSHA := "main-attempt-1"
 			baseSHA := mainSHA
 			if prepCall > 1 {
@@ -947,6 +950,9 @@ func TestRepoTaskWorkflow_RepairPreservesMainBaseSHAAndProtectedPathsFlag(t *tes
 	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(
 		func(_ context.Context, req converge.SandboxRequest) (converge.SandboxResult, error) {
 			sbCall++
+			if req.Attempt != sbCall {
+				t.Fatalf("SandboxRequest Attempt = %d, want %d", req.Attempt, sbCall)
+			}
 			if sbCall == 1 {
 				gotAttempt1Cmd = req.Command
 			} else {
