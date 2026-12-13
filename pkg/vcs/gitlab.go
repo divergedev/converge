@@ -2,10 +2,12 @@ package vcs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +15,8 @@ import (
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
 )
+
+var aiReviewVerdictRe = regexp.MustCompile(`(?s)<!--\s*ai-review-verdict\s+(\{.*?\})\s*-->`)
 
 // GitLabConfig configures a REST v4 GitLab VCS adapter.
 type GitLabConfig struct {
@@ -34,16 +38,17 @@ type GitLabConfig struct {
 // GitLabProvider implements converge.VCSProvider, activities.ChangeStatusPoller,
 // activities.DigestReporter, and janitor sweep/health-audit hooks against GitLab's REST v4 API.
 type GitLabProvider struct {
-	baseURL        string
-	token          string
-	defaultBranch  string
-	digestProject  string
-	botLabel       string
-	verifyingLabel string
-	groups         []string
-	isRunActive    func(ctx context.Context, runID string) (bool, error)
-	now            func() time.Time
-	client         *http.Client
+	baseURL          string
+	token            string
+	defaultBranch    string
+	digestProject    string
+	botLabel         string
+	verifyingLabel   string
+	branchNormalizer func(string) string
+	groups           []string
+	isRunActive      func(ctx context.Context, runID string) (bool, error)
+	now              func() time.Time
+	client           *http.Client
 }
 
 // NewGitLabProvider constructs a validated GitLabProvider.
@@ -82,16 +87,17 @@ func NewGitLabProvider(cfg GitLabConfig) (*GitLabProvider, error) {
 		}
 	}
 	return &GitLabProvider{
-		baseURL:        base,
-		token:          cfg.Token,
-		defaultBranch:  branch,
-		digestProject:  strings.TrimSpace(cfg.DigestProject),
-		botLabel:       label,
-		verifyingLabel: verifyingLabel,
-		groups:         groups,
-		isRunActive:    cfg.IsRunActive,
-		now:            nowFn,
-		client:         hc,
+		baseURL:          base,
+		token:            cfg.Token,
+		defaultBranch:    branch,
+		digestProject:    strings.TrimSpace(cfg.DigestProject),
+		botLabel:         label,
+		verifyingLabel:   verifyingLabel,
+		branchNormalizer: cfg.BranchNormalizer,
+		groups:           groups,
+		isRunActive:      cfg.IsRunActive,
+		now:              nowFn,
+		client:           hc,
 	}, nil
 }
 
@@ -300,21 +306,89 @@ func (g *GitLabProvider) PollChangeStatus(ctx context.Context, repoPath, changeI
 			} `json:"user"`
 		} `json:"approved_by"`
 	}
-	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, appEndpoint, g.headers(), nil, &approvals); err == nil && approvals.Approved {
-		approver := ""
-		if len(approvals.ApprovedBy) > 0 {
-			approver = approvals.ApprovedBy[0].User.Username
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, appEndpoint, g.headers(), nil, &approvals); err == nil {
+		independentApprover := ""
+		author := strings.TrimSpace(mr.Author.Username)
+		for _, entry := range approvals.ApprovedBy {
+			username := strings.TrimSpace(entry.User.Username)
+			if username != "" && !strings.EqualFold(username, author) {
+				independentApprover = username
+				break
+			}
 		}
-		res.HasReviewDecision = true
-		res.Review = converge.ReviewDecision{
-			Verdict:         converge.VerdictApproved,
-			ApprovedSHA:     mr.SHA,
-			AuthorActor:     mr.Author.Username,
-			ApproverActor:   approver,
-			MergeConfidence: 4,
+		if approvals.Approved {
+			approver := independentApprover
+			if approver == "" && len(approvals.ApprovedBy) > 0 {
+				approver = approvals.ApprovedBy[0].User.Username
+			}
+			res.HasReviewDecision = true
+			res.Review = converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     mr.SHA,
+				AuthorActor:     mr.Author.Username,
+				ApproverActor:   approver,
+				MergeConfidence: 4,
+			}
+		} else if independentApprover != "" && strings.TrimSpace(mr.SHA) != "" {
+			if g.hasSuccessfulCodeReviewStatus(ctx, repoPath, mr.SHA) {
+				res.HasReviewDecision = true
+				res.Review = converge.ReviewDecision{
+					Verdict:         converge.VerdictApproved,
+					ApprovedSHA:     mr.SHA,
+					AuthorActor:     mr.Author.Username,
+					ApproverActor:   independentApprover,
+					MergeConfidence: g.latestAIReviewConfidence(ctx, repoPath, changeID),
+				}
+			}
 		}
 	}
 	return res, nil
+}
+
+func (g *GitLabProvider) hasSuccessfulCodeReviewStatus(ctx context.Context, repoPath, sha string) bool {
+	endpoint := g.projectAPI(repoPath, "/repository/commits/"+url.PathEscape(sha)+"/statuses?per_page=100")
+	var statuses []struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	}
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &statuses); err != nil {
+		return false
+	}
+	for _, st := range statuses {
+		name := strings.TrimSpace(st.Name)
+		if (strings.EqualFold(name, "temporal/ai-code-review") || strings.Contains(strings.ToLower(name), "code-review")) &&
+			strings.EqualFold(strings.TrimSpace(st.Status), "success") {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *GitLabProvider) latestAIReviewConfidence(ctx context.Context, repoPath, changeID string) int {
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/notes?per_page=20&sort=desc")
+	var notes []struct {
+		Body string `json:"body"`
+	}
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &notes); err != nil {
+		return 0
+	}
+	for _, note := range notes {
+		matches := aiReviewVerdictRe.FindAllStringSubmatch(note.Body, -1)
+		for i := len(matches) - 1; i >= 0; i-- {
+			var parsed struct {
+				MergeConfidence struct {
+					Score int `json:"score"`
+				} `json:"merge_confidence"`
+			}
+			if err := json.Unmarshal([]byte(matches[i][1]), &parsed); err == nil {
+				if parsed.MergeConfidence.Score > 0 {
+					return parsed.MergeConfidence.Score
+				}
+				return 0
+			}
+		}
+	}
+	return 0
 }
 
 // CloseChange closes an abandoned MR and attempts to clean up its temporary branch.
@@ -328,11 +402,16 @@ func (g *GitLabProvider) CloseChange(ctx context.Context, repoPath, changeID, br
 		}
 	}
 	if strings.TrimSpace(branch) != "" {
-		branchEndpoint := g.projectAPI(repoPath, "/repository/branches/"+url.PathEscape(branch))
-		if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodDelete, branchEndpoint, g.headers(), nil, nil); err != nil {
-			var apiErr *APIError
-			if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
-				return err
+		if g.branchNormalizer != nil {
+			branch = strings.TrimSpace(g.branchNormalizer(branch))
+		}
+		if strings.TrimSpace(branch) != "" {
+			branchEndpoint := g.projectAPI(repoPath, "/repository/branches/"+url.PathEscape(branch))
+			if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodDelete, branchEndpoint, g.headers(), nil, nil); err != nil {
+				var apiErr *APIError
+				if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+					return err
+				}
 			}
 		}
 	}

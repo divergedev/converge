@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/converge"
 )
 
 func TestGitLabProvider_FullLifecycleAndPoller(t *testing.T) {
@@ -292,5 +293,154 @@ func TestGitHubProvider_FullLifecycleAndRetry(t *testing.T) {
 	})
 	if err != nil || digestURL != "https://github.com/org/ops/issues/7" {
 		t.Fatalf("PublishWaveDigest got %q err=%v", digestURL, err)
+	}
+}
+
+func TestGitLabProvider_PollChangeStatusMultiApproverAIReview(t *testing.T) {
+	t.Run("approved false with independent bot approver, successful status, and verdict note", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"iid":    17,
+					"sha":    "mr-head-5",
+					"author": map[string]string{"username": "converge-bot"},
+					"head_pipeline": map[string]string{
+						"status":     "success",
+						"source_sha": "mr-head-5",
+					},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/repository/branches/main":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"commit": map[string]string{"id": "main-sha-1"},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17/approvals":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"approved":           false,
+					"approvals_required": 3,
+					"approved_by": []map[string]interface{}{
+						{"user": map[string]string{"username": "converge-bot"}},
+						{"user": map[string]string{"username": "ai-code-reviewer"}},
+					},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/repository/commits/mr-head-5/statuses":
+				_ = json.NewEncoder(w).Encode([]map[string]string{
+					{"name": "temporal/ai-code-review", "status": "success"},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17/notes":
+				_ = json.NewEncoder(w).Encode([]map[string]string{
+					{"body": "Review looks good!\n<!-- ai-review-verdict {\"state\":\"approved\",\"merge_confidence\":{\"score\":3}} -->"},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		gl, err := NewGitLabProvider(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := gl.PollChangeStatus(t.Context(), "team/app", "17")
+		if err != nil {
+			t.Fatalf("PollChangeStatus failed: %v", err)
+		}
+		if !res.HasReviewDecision {
+			t.Fatalf("expected HasReviewDecision=true, got %+v", res)
+		}
+		if res.Review.Verdict != converge.VerdictApproved ||
+			res.Review.ApprovedSHA != "mr-head-5" ||
+			res.Review.AuthorActor != "converge-bot" ||
+			res.Review.ApproverActor != "ai-code-reviewer" ||
+			res.Review.MergeConfidence != 3 {
+			t.Fatalf("unexpected ReviewDecision: %+v", res.Review)
+		}
+	})
+
+	t.Run("approved false with independent approver but no successful code-review status", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"iid":    17,
+					"sha":    "mr-head-5",
+					"author": map[string]string{"username": "converge-bot"},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/repository/branches/main":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"commit": map[string]string{"id": "main-sha-1"},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17/approvals":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"approved":           false,
+					"approvals_required": 3,
+					"approved_by": []map[string]interface{}{
+						{"user": map[string]string{"username": "ai-code-reviewer"}},
+					},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/repository/commits/mr-head-5/statuses":
+				_ = json.NewEncoder(w).Encode([]map[string]string{
+					{"name": "temporal/ai-code-review", "status": "running"},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		gl, err := NewGitLabProvider(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := gl.PollChangeStatus(t.Context(), "team/app", "17")
+		if err != nil {
+			t.Fatalf("PollChangeStatus failed: %v", err)
+		}
+		if res.HasReviewDecision {
+			t.Fatalf("expected HasReviewDecision=false when code-review status is not success, got %+v", res.Review)
+		}
+	})
+}
+
+func TestGitLabProvider_CloseChangeNormalizesBranch(t *testing.T) {
+	var deletedRawPath string
+	var closedMR bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17":
+			closedMR = true
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v4/projects/team/app/repository/branches/"):
+			deletedRawPath = r.URL.RawPath
+			if deletedRawPath == "" {
+				deletedRawPath = r.URL.Path
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	gl, err := NewGitLabProvider(GitLabConfig{
+		BaseURL: srv.URL,
+		Token:   "gl-tok",
+		BranchNormalizer: func(b string) string {
+			return "factory/factory-" + strings.TrimPrefix(b, "converge/")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gl.CloseChange(t.Context(), "team/app", "17", "converge/run-1", "abort"); err != nil {
+		t.Fatalf("CloseChange failed: %v", err)
+	}
+	if !closedMR {
+		t.Fatal("expected MR to be closed")
+	}
+	wantPath := "/api/v4/projects/team%2Fapp/repository/branches/factory%2Ffactory-run-1"
+	if deletedRawPath != wantPath {
+		t.Fatalf("deleted branch path = %q, want %q", deletedRawPath, wantPath)
 	}
 }
