@@ -585,12 +585,19 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	envs := []envVarJSON{
 		{Name: "CONVERGE_RUN_ID", Value: req.RunID},
 		{Name: "CONVERGE_CODEMOD_ONLY", Value: fmt.Sprintf("%t", req.CodemodOnly)},
+		{Name: "DIVERGE_CODEMOD_ONLY", Value: fmt.Sprintf("%t", req.CodemodOnly)},
 	}
 	if req.Driver != "" {
-		envs = append(envs, envVarJSON{Name: "CONVERGE_DRIVER", Value: req.Driver})
+		envs = append(envs,
+			envVarJSON{Name: "CONVERGE_DRIVER", Value: req.Driver},
+			envVarJSON{Name: "DIVERGE_AGENT_DRIVER", Value: req.Driver},
+		)
 	}
 	if req.Model != "" {
-		envs = append(envs, envVarJSON{Name: "CONVERGE_MODEL", Value: req.Model})
+		envs = append(envs,
+			envVarJSON{Name: "CONVERGE_MODEL", Value: req.Model},
+			envVarJSON{Name: "DIVERGE_MODEL", Value: req.Model},
+		)
 	}
 	if cmd := strings.TrimSpace(req.Command); cmd != "" {
 		envs = append(envs,
@@ -600,7 +607,10 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	}
 	if !req.CodemodOnly && e.egressBase != "" && e.nonceLookup != nil {
 		if nonce, ok := e.nonceLookup(req.RunID); ok && nonce != "" {
-			envs = append(envs, envVarJSON{Name: "CONVERGE_EGRESS_URL", Value: e.egressBase})
+			envs = append(envs,
+				envVarJSON{Name: "CONVERGE_EGRESS_URL", Value: e.egressBase},
+				envVarJSON{Name: "DIVERGE_EGRESS_URL", Value: e.egressBase},
+			)
 			secretEnv := map[string]string{}
 			setSecretOrPlainEnv := func(name, val string) {
 				if e.useSecretEnv && !usesTemplate {
@@ -610,6 +620,7 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 				envs = append(envs, envVarJSON{Name: name, Value: val})
 			}
 			setSecretOrPlainEnv("CONVERGE_EGRESS_TOKEN", nonce)
+			setSecretOrPlainEnv("DIVERGE_EGRESS_TOKEN", nonce)
 			if strings.EqualFold(strings.TrimSpace(req.Driver), "claude") {
 				envs = append(envs, envVarJSON{Name: "ANTHROPIC_BASE_URL", Value: e.egressBase + "/proxy/anthropic"})
 				setSecretOrPlainEnv("ANTHROPIC_API_KEY", nonce)

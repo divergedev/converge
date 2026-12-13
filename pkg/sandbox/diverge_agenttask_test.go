@@ -73,7 +73,7 @@ func TestDivergeAgentTaskExecutor_LifecycleAndSecurityContract(t *testing.T) {
 	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
 		APIServerURL:           srv.URL,
 		BearerToken:            "k8s-sa-tok",
-		Image:                  "ghcr.io/divergedev/converge-builder:v0.4.0",
+		Image:                  "ghcr.io/divergedev/agent-runner:v0.35.0",
 		RuntimeClassName:       "gvisor",
 		PollInterval:           time.Millisecond,
 		EgressBaseURL:          "http://converge-worker:8091",
@@ -132,7 +132,9 @@ func TestDivergeAgentTaskExecutor_LifecycleAndSecurityContract(t *testing.T) {
 		t.Fatalf("unexpected sandbox fields: %+v", sb)
 	}
 	secretEnv, _ := sb["secretEnv"].(map[string]interface{})
-	if secretEnv["CONVERGE_EGRESS_TOKEN"] != "nonce-Run_ABC/123" || secretEnv["GEMINI_API_KEY"] != "nonce-Run_ABC/123" {
+	if secretEnv["CONVERGE_EGRESS_TOKEN"] != "nonce-Run_ABC/123" ||
+		secretEnv["DIVERGE_EGRESS_TOKEN"] != "nonce-Run_ABC/123" ||
+		secretEnv["GEMINI_API_KEY"] != "nonce-Run_ABC/123" {
 		t.Fatalf("expected egress/gemini nonces in secretEnv, got %+v", sb)
 	}
 	seenEnv := map[string]string{}
@@ -140,13 +142,19 @@ func TestDivergeAgentTaskExecutor_LifecycleAndSecurityContract(t *testing.T) {
 		m := rawEnv.(map[string]interface{})
 		name, _ := m["name"].(string)
 		val, _ := m["value"].(string)
-		if name == "CONVERGE_EGRESS_TOKEN" || name == "GEMINI_API_KEY" {
+		if name == "CONVERGE_EGRESS_TOKEN" || name == "DIVERGE_EGRESS_TOKEN" || name == "GEMINI_API_KEY" {
 			t.Fatalf("egress/gemini token leaked to plaintext env: %+v", m)
 		}
 		seenEnv[name] = val
 	}
 	if seenEnv["DIVERGE_AGENT_CMD"] != "fix unit test" || seenEnv["CONVERGE_COMMAND"] != "fix unit test" {
 		t.Fatalf("expected DIVERGE_AGENT_CMD and CONVERGE_COMMAND, got %+v", seenEnv)
+	}
+	if seenEnv["DIVERGE_AGENT_DRIVER"] != "agy" || seenEnv["DIVERGE_MODEL"] != "gemini-2.5-flash" || seenEnv["DIVERGE_CODEMOD_ONLY"] != "false" {
+		t.Fatalf("expected canonical DIVERGE_* driver/model/codemod vars, got %+v", seenEnv)
+	}
+	if seenEnv["DIVERGE_EGRESS_URL"] != "http://converge-worker:8091" || seenEnv["CONVERGE_EGRESS_URL"] != "http://converge-worker:8091" {
+		t.Fatalf("expected both DIVERGE_EGRESS_URL and CONVERGE_EGRESS_URL, got %+v", seenEnv)
 	}
 	if seenEnv["GOOGLE_GEMINI_BASE_URL"] != "http://converge-worker:8091/proxy/google" {
 		t.Fatalf("expected GOOGLE_GEMINI_BASE_URL, got %+v", seenEnv)
@@ -187,19 +195,23 @@ func TestDivergeAgentTaskExecutor_WarmPoolAndCodemodAirgapped(t *testing.T) {
 	if cr.Spec.MaxIterations != 1 {
 		t.Fatalf("expected codemod MaxIterations=1, got %d", cr.Spec.MaxIterations)
 	}
-	var sawAgentCmd bool
+	var sawAgentCmd, sawCodemodFlag bool
 	for _, ev := range cr.Spec.Sandbox.Env {
 		if ev.Name == "DIVERGE_AGENT_CMD" && ev.Value == "go fix ./..." {
 			sawAgentCmd = true
 		}
-		if ev.Name == "CONVERGE_EGRESS_URL" || ev.Name == "CONVERGE_EGRESS_TOKEN" ||
+		if ev.Name == "DIVERGE_CODEMOD_ONLY" && ev.Value == "true" {
+			sawCodemodFlag = true
+		}
+		if ev.Name == "CONVERGE_EGRESS_URL" || ev.Name == "DIVERGE_EGRESS_URL" ||
+			ev.Name == "CONVERGE_EGRESS_TOKEN" || ev.Name == "DIVERGE_EGRESS_TOKEN" ||
 			ev.Name == "GOOGLE_GEMINI_BASE_URL" || ev.Name == "GEMINI_API_KEY" ||
 			ev.Name == "ANTHROPIC_BASE_URL" || ev.Name == "ANTHROPIC_API_KEY" {
 			t.Fatalf("codemod-only sandbox must receive zero egress env vars, got %+v", ev)
 		}
 	}
-	if !sawAgentCmd {
-		t.Fatalf("expected DIVERGE_AGENT_CMD on codemod request, got %+v", cr.Spec.Sandbox.Env)
+	if !sawAgentCmd || !sawCodemodFlag {
+		t.Fatalf("expected DIVERGE_AGENT_CMD and DIVERGE_CODEMOD_ONLY on codemod request, got %+v", cr.Spec.Sandbox.Env)
 	}
 
 	claudeCR := exec.buildManifest("converge-claude-1", converge.SandboxRequest{
