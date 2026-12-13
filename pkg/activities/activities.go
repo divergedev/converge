@@ -426,7 +426,7 @@ type CloseChangeRequest struct {
 // CloseChangeAndCleanup closes an abandoned/failed draft change and removes its branch.
 func (a *Activities) CloseChangeAndCleanup(ctx context.Context, req CloseChangeRequest) error {
 	if a.Poller == nil {
-		return nil
+		return temporal.NewNonRetryableApplicationError("change poller not configured", "ERR_CONFIG", nil)
 	}
 	return a.Poller.CloseChange(ctx, req.RepoPath, req.ChangeID, req.Branch, req.Reason)
 }

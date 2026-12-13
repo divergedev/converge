@@ -185,6 +185,7 @@ func TestActivities_MissingRequiredConfigAndNilOptionalDefaults(t *testing.T) {
 	_, err = empty.GetLiveMergeState(ctx, PollChangeStatusRequest{RepoPath: "org/repo"})
 	assertErrConfig(t, err)
 	assertErrConfig(t, empty.AtomicMerge(ctx, AtomicMergeRequest{RepoPath: "org/repo"}))
+	assertErrConfig(t, empty.CloseChangeAndCleanup(ctx, CloseChangeRequest{RepoPath: "org/repo", ChangeID: "1"}))
 	_, err = empty.SweepOrphanDrafts(ctx, JanitorSweepRequest{})
 	assertErrConfig(t, err)
 	_, err = empty.SweepOrphanSandboxes(ctx, JanitorSweepRequest{})
@@ -208,9 +209,6 @@ func TestActivities_MissingRequiredConfigAndNilOptionalDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := empty.PollChangeStatus(ctx, PollChangeStatusRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := empty.CloseChangeAndCleanup(ctx, CloseChangeRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := empty.UpdateChangeBody(ctx, UpdateChangeBodyRequest{RepoPath: "org/repo", ChangeID: "1", Body: "x"}); err != nil {

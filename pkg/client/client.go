@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -118,7 +120,7 @@ func (c *Client) StartJanitor(ctx context.Context, runID string, in workflows.Ja
 	return c.temporal.ExecuteWorkflow(ctx, c.startOptions(JanitorWorkflowID(trimmed)), workflows.JanitorWorkflow, in)
 }
 
-// StartAbortChange starts workflows.AbortChangeWorkflow with duplicate-ID rejection.
+// StartAbortChange starts workflows.AbortChangeWorkflow with failed-only duplicate reuse.
 func (c *Client) StartAbortChange(ctx context.Context, in workflows.AbortChangeInput) (sdkclient.WorkflowRun, error) {
 	repoPath := strings.TrimSpace(in.RepoPath)
 	if repoPath == "" {
@@ -130,9 +132,12 @@ func (c *Client) StartAbortChange(ctx context.Context, in workflows.AbortChangeI
 	}
 	idKey := strings.TrimSpace(in.Order.RunID)
 	if idKey == "" {
-		idKey = fmt.Sprintf("%s-%s", strings.ReplaceAll(strings.Trim(repoPath, "/"), "/", "-"), changeID)
+		sum := sha256.Sum256([]byte(strings.Trim(repoPath, "/") + "\x00" + changeID))
+		idKey = hex.EncodeToString(sum[:8])
 	}
-	return c.temporal.ExecuteWorkflow(ctx, c.startOptions(AbortChangeWorkflowID(idKey)), workflows.AbortChangeWorkflow, in)
+	opts := c.startOptions(AbortChangeWorkflowID(idKey))
+	opts.WorkflowIDReusePolicy = enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY
+	return c.temporal.ExecuteWorkflow(ctx, opts, workflows.AbortChangeWorkflow, in)
 }
 
 // QueryTaskState reads live state from a running RepoTaskWorkflow.

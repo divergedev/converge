@@ -563,3 +563,41 @@ func TestDivergeAgentTaskExecutor_PoolRefOverride(t *testing.T) {
 		t.Fatalf("expected SecretEnv omitted when req.PoolRef promotes to template, got %+v", promotedCR.Spec.Sandbox.SecretEnv)
 	}
 }
+
+func TestDivergeAgentTaskExecutor_PostCancelTriggersBestEffortDelete(t *testing.T) {
+	var deleted []string
+	var cancel context.CancelFunc
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/agenttasks"):
+			cancel()
+			http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/agenttasks/"):
+			parts := strings.Split(r.URL.Path, "/")
+			deleted = append(deleted, parts[len(parts)-1])
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var ctx context.Context
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+
+	_, err = exec.Execute(ctx, converge.SandboxRequest{RunID: "post-cancel-1", Command: "test"})
+	if err == nil {
+		t.Fatal("expected POST error when context cancelled during create")
+	}
+	if !slices.Contains(deleted, "converge-post-cancel-1") {
+		t.Fatalf("expected bestEffortDelete for converge-post-cancel-1 after cancelled POST, deleted=%v", deleted)
+	}
+}

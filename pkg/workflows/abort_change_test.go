@@ -169,3 +169,48 @@ func TestAbortChangeWorkflow_RejectsMissingInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestAbortChangeWorkflow_ReleasesQueuedLeaseOnTimeoutAndCancel(t *testing.T) {
+	for _, mode := range []string{"timeout", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			var ts testsuite.WorkflowTestSuite
+			env := ts.NewTestWorkflowEnvironment()
+			acts := &activities.Activities{}
+			env.RegisterActivity(acts)
+
+			var releaseCount int
+			var releasedEpoch uint64
+			env.OnSignalExternalWorkflow(
+				mock.Anything, mock.Anything, mock.Anything, SignalAcquireLease, mock.Anything,
+			).Return(nil)
+			env.OnSignalExternalWorkflow(
+				mock.Anything, mock.Anything, mock.Anything, SignalReleaseLease, mock.Anything,
+			).Return(func(_, _, _, _ string, arg interface{}) error {
+				sig := arg.(LeaseReleaseSignal)
+				releaseCount++
+				releasedEpoch = sig.Epoch
+				return nil
+			})
+
+			if mode == "cancel" {
+				env.RegisterDelayedCallback(func() {
+					env.CancelWorkflow()
+				}, 50*time.Millisecond)
+			}
+
+			env.ExecuteWorkflow(AbortChangeWorkflow, AbortChangeInput{
+				Order:            converge.WorkOrder{RunID: "abort-" + mode},
+				RepoPath:         "team-a/payments-api",
+				ChangeID:         "101",
+				Branch:           "converge/101",
+				LeaseWaitTimeout: 200 * time.Millisecond,
+			})
+			if env.GetWorkflowError() == nil {
+				t.Fatalf("expected workflow error on %s", mode)
+			}
+			if releaseCount != 1 || releasedEpoch != 0 {
+				t.Fatalf("expected 1 SignalReleaseLease with Epoch=0 on %s, got count=%d epoch=%d", mode, releaseCount, releasedEpoch)
+			}
+		})
+	}
+}

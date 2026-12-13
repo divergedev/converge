@@ -811,3 +811,232 @@ func TestFormatProofDescription(t *testing.T) {
 		}
 	}
 }
+
+func TestRepoTaskWorkflow_RejectsExistingChangeIDWithoutExistingBranch(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, RepoTaskInput{
+		Order:            converge.WorkOrder{RunID: "fix-missing-branch"},
+		RepoPath:         "team-a/payments-api",
+		ExistingChangeID: "77",
+	})
+	var appErr *temporal.ApplicationError
+	if !errors.As(env.GetWorkflowError(), &appErr) || appErr.Type() != "ERR_INPUT" || !appErr.NonRetryable() {
+		t.Fatalf("expected non-retryable ERR_INPUT, got %v", env.GetWorkflowError())
+	}
+}
+
+func TestRepoTaskWorkflow_FixupFailsClosedOnAutoMerge(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	acts := &activities.Activities{}
+	env.RegisterActivity(acts)
+	wireLeaseGrantCallbacks(env)
+
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:       "team-a/payments-api",
+		AllowAutoMerge: true,
+		MinConfidence:  5,
+	}, nil)
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "mr-head-1",
+		CISourceSHA:     "mr-head-1",
+		LiveMainHeadSHA: "main1",
+	}, nil)
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+		MainBaseSHA:    "main1",
+		BaseSHA:        "mr-head-1",
+		TarballURL:     "https://storage.example/tarball",
+		UploadPatchURL: "https://storage.example/patch",
+		UploadMetaURL:  "https://storage.example/meta",
+	}, nil)
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+		ExitCode: 0,
+		PatchURI: "https://storage.example/patch",
+		MetaURI:  "https://storage.example/meta",
+	}, nil)
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(activities.DiffInspectAndPushResult{
+		HeadSHA:               "mr-head-2",
+		TouchedProtectedPaths: false,
+		ChangedFilesCount:     1,
+	}, nil)
+	env.OnActivity(acts.MarkChangeReady, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{
+			HeadSHA:   "mr-head-2",
+			SourceSHA: "mr-head-2",
+			Passed:    true,
+		})
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "mr-head-2",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "reviewer-1",
+				MergeConfidence: 5,
+			},
+		})
+	}, 2*time.Second)
+
+	// Even with Tier0 + AllowAutoMerge + CodemodOnly + clean incremental diff, fixup must fail closed.
+	in := baseTier0Order()
+	in.ExistingChangeID = "77"
+	in.ExistingBranch = "converge/orig-77"
+	in.ExpectedHeadSHA = "mr-head-1"
+	in.FixInstructions = "should not be appended in codemodOnly"
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, in)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	var res RepoTaskResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "ESCALATED" || res.Reason != "touched_protected_paths" {
+		t.Fatalf("expected fixup to fail closed with touched_protected_paths, got %+v", res)
+	}
+	if res.Proof.MainBaseSHA != "" || !res.Proof.TouchedProtectedPaths {
+		t.Fatalf("expected empty MainBaseSHA and TouchedProtectedPaths=true on fixup, got %+v", res.Proof)
+	}
+}
+
+func TestRepoTaskWorkflow_RepairPreservesMainBaseSHAAndProtectedPathsFlag(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	acts := &activities.Activities{}
+	env.RegisterActivity(acts)
+	wireLeaseGrantCallbacks(env)
+
+	var prepCall int
+	var inspectCall int
+	var gotAttempt1Cmd, gotAttempt2Cmd string
+	var sbCall int
+
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:          "team-a/payments-api",
+		AllowAutoMerge:    true,
+		AllowLLMAutoMerge: true,
+		MinConfidence:     5,
+	}, nil)
+	env.OnActivity(acts.CreateTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.DeleteTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, req activities.PrepareWorkspaceRequest) (activities.PrepareWorkspaceResult, error) {
+			prepCall++
+			mainSHA := "main-attempt-1"
+			baseSHA := mainSHA
+			if prepCall > 1 {
+				mainSHA = "main-attempt-2-drifted"
+				baseSHA = req.BaseSHA
+			}
+			return activities.PrepareWorkspaceResult{
+				MainBaseSHA:    mainSHA,
+				BaseSHA:        baseSHA,
+				TarballURL:     "https://storage.example/tarball",
+				UploadPatchURL: "https://storage.example/patch",
+				UploadMetaURL:  "https://storage.example/meta",
+			}, nil
+		},
+	)
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, req converge.SandboxRequest) (converge.SandboxResult, error) {
+			sbCall++
+			if sbCall == 1 {
+				gotAttempt1Cmd = req.Command
+			} else {
+				gotAttempt2Cmd = req.Command
+			}
+			return converge.SandboxResult{
+				ExitCode: 0,
+				PatchURI: "https://storage.example/patch",
+				MetaURI:  "https://storage.example/meta",
+			}, nil
+		},
+	)
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, _ activities.DiffInspectAndPushRequest) (activities.DiffInspectAndPushResult, error) {
+			inspectCall++
+			if inspectCall == 1 {
+				return activities.DiffInspectAndPushResult{
+					HeadSHA:               "sha-1",
+					TouchedProtectedPaths: true,
+					ChangedFilesCount:     1,
+				}, nil
+			}
+			return activities.DiffInspectAndPushResult{
+				HeadSHA:               "sha-2",
+				TouchedProtectedPaths: false,
+				ChangedFilesCount:     1,
+			}, nil
+		},
+	)
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{
+		ChangeID: "42",
+	}, nil).Once()
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "sha-1",
+		CISourceSHA:     "sha-1",
+		LiveMainHeadSHA: "main-attempt-1",
+	}, nil)
+	env.OnActivity(acts.MarkChangeReady, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{
+			HeadSHA:       "sha-1",
+			Passed:        false,
+			Diagnostic:    "lint failed",
+			FailureDigest: "digest-1",
+		})
+	}, time.Second)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{
+			HeadSHA:   "sha-2",
+			SourceSHA: "sha-2",
+			Passed:    true,
+		})
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "sha-2",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "reviewer-1",
+				MergeConfidence: 5,
+			},
+		})
+	}, 3*time.Second)
+
+	in := baseTier0Order()
+	in.CodemodOnly = false
+	in.FixInstructions = "Fix lint"
+	env.ExecuteWorkflow(RepoTaskWorkflow, in)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	var res RepoTaskResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Proof.MainBaseSHA != "main-attempt-1" {
+		t.Fatalf("expected attempt 1 MainBaseSHA 'main-attempt-1' preserved across repair, got %q", res.Proof.MainBaseSHA)
+	}
+	if !res.Proof.TouchedProtectedPaths || res.Outcome != "ESCALATED" || res.Reason != "touched_protected_paths" {
+		t.Fatalf("expected sticky TouchedProtectedPaths=true forcing ESCALATED, got %+v", res)
+	}
+	if !strings.Contains(gotAttempt1Cmd, "Fix lint") || !strings.Contains(gotAttempt2Cmd, "lint failed") {
+		t.Fatalf("expected prose annotations for non-codemod run: cmd1=%q cmd2=%q", gotAttempt1Cmd, gotAttempt2Cmd)
+	}
+}
+
+func TestBuildSandboxCommand_CodemodOnlySkipsProse(t *testing.T) {
+	got := buildSandboxCommand("gofmt -w .", "fix lint", "prior error", 1, true)
+	if got != "gofmt -w ." {
+		t.Fatalf("codemodOnly buildSandboxCommand modified command: %q", got)
+	}
+}

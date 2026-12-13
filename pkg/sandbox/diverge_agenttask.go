@@ -312,6 +312,9 @@ func (e *DivergeAgentTaskExecutor) Execute(ctx context.Context, req converge.San
 
 	statusCode, _, err := e.doK8sJSON(ctx, http.MethodPost, e.collectionURL(), cr, nil)
 	if err != nil && statusCode != http.StatusConflict {
+		if ctx.Err() != nil {
+			e.bestEffortDelete(e.itemURL(name))
+		}
 		return converge.SandboxResult{}, fmt.Errorf("create AgentTask %s: %w", name, err)
 	}
 

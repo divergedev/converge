@@ -2,8 +2,11 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/divergedev/converge/pkg/converge"
@@ -142,19 +145,38 @@ func TestClient_WorkflowStartQueryAndAbort(t *testing.T) {
 		RepoPath: "org/app",
 		ChangeID: "99",
 	})
-	if err != nil || abortFallbackRun.GetID() != "converge-abort-org-app-99" {
-		t.Fatalf("StartAbortChange fallback ID got run=%v err=%v", abortFallbackRun, err)
+	sum := sha256.Sum256([]byte("org/app\x0099"))
+	wantFallbackID := AbortChangeWorkflowID(hex.EncodeToString(sum[:8]))
+	if err != nil || abortFallbackRun.GetID() != wantFallbackID {
+		t.Fatalf("StartAbortChange fallback ID got run=%v want=%q err=%v", abortFallbackRun, wantFallbackID, err)
 	}
 
-	if len(ft.execs) != 6 {
-		t.Fatalf("expected 6 workflow executions, got %d", len(ft.execs))
+	// Collision resistance: "org/a-b" + "1" vs "org-a/b" + "1" must produce distinct IDs.
+	rA, err := c.StartAbortChange(ctx, workflows.AbortChangeInput{RepoPath: "/org/a-b/", ChangeID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rB, err := c.StartAbortChange(ctx, workflows.AbortChangeInput{RepoPath: "org-a/b", ChangeID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rA.GetID() == rB.GetID() {
+		t.Fatalf("expected distinct hashed abort IDs, both got %q", rA.GetID())
+	}
+
+	if len(ft.execs) != 8 {
+		t.Fatalf("expected 8 workflow executions, got %d", len(ft.execs))
 	}
 	for _, ex := range ft.execs {
 		if ex.opts.TaskQueue != defaultTaskQueue {
 			t.Fatalf("expected task queue %q, got %q", defaultTaskQueue, ex.opts.TaskQueue)
 		}
-		if ex.opts.WorkflowIDReusePolicy != enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE {
-			t.Fatalf("expected REJECT_DUPLICATE policy, got %v", ex.opts.WorkflowIDReusePolicy)
+		wantPolicy := enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE
+		if strings.HasPrefix(ex.opts.ID, "converge-abort-") {
+			wantPolicy = enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY
+		}
+		if ex.opts.WorkflowIDReusePolicy != wantPolicy {
+			t.Fatalf("workflow %q reuse policy = %v, want %v", ex.opts.ID, ex.opts.WorkflowIDReusePolicy, wantPolicy)
 		}
 	}
 

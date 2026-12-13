@@ -67,6 +67,15 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			MaximumAttempts:    3,
 		},
 	}
+	closeOpts := workflow.ActivityOptions{
+		StartToCloseTimeout:    30 * time.Second,
+		ScheduleToCloseTimeout: 2 * time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval:    time.Second,
+			BackoffCoefficient: 2.0,
+			MaximumAttempts:    3,
+		},
+	}
 	sandboxOpts := workflow.ActivityOptions{
 		StartToCloseTimeout: 30 * time.Minute,
 		HeartbeatTimeout:    2 * time.Minute,
@@ -78,7 +87,12 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	}
 
 	shortCtx := workflow.WithActivityOptions(ctx, shortOpts)
+	closeCtx := workflow.WithActivityOptions(ctx, closeOpts)
 	sandboxCtx := workflow.WithActivityOptions(ctx, sandboxOpts)
+
+	if strings.TrimSpace(in.ExistingChangeID) != "" && strings.TrimSpace(in.ExistingBranch) == "" {
+		return RepoTaskResult{}, temporal.NewNonRetryableApplicationError("ExistingBranch is required when ExistingChangeID is set", "ERR_INPUT", nil)
+	}
 
 	pollInterval := in.PollInterval
 	if pollInterval <= 0 {
@@ -123,8 +137,9 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		heldLeaseEpoch uint64
 		heldLease     bool
 		proof         = converge.ProofBundle{
-			RepoPath:    in.RepoPath,
-			CodemodOnly: in.CodemodOnly,
+			RepoPath:              in.RepoPath,
+			CodemodOnly:           in.CodemodOnly,
+			TouchedProtectedPaths: strings.TrimSpace(in.ExistingChangeID) != "",
 		}
 	)
 
@@ -331,7 +346,9 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			return RepoTaskResult{}, err
 		}
 		proof.BaseSHA = ws.BaseSHA
-		proof.MainBaseSHA = ws.MainBaseSHA
+		if prepReq.BaseSHA == "" {
+			proof.MainBaseSHA = ws.MainBaseSHA
+		}
 
 		snap.State = "BUILDING"
 		emitTrace(shortCtx, startBuildAction(attempt), "BUILDING", attempt, 0)
@@ -348,7 +365,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			Driver:         in.Order.Driver,
 			Model:          in.Model,
 			PoolRef:        in.SandboxPoolRef,
-			Command:        buildSandboxCommand(in.Command, in.FixInstructions, lastDiagnostic, attempt),
+			Command:        buildSandboxCommand(in.Command, in.FixInstructions, lastDiagnostic, attempt, in.CodemodOnly),
 		})
 
 		var (
@@ -388,20 +405,22 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			if reason == "" {
 				reason = "cancelled"
 			}
-			closeCtx := shortCtx
+			traceCtx := shortCtx
+			closeActCtx := closeCtx
 			if ctx.Err() != nil {
 				disconnCtx, _ := workflow.NewDisconnectedContext(ctx)
-				closeCtx = workflow.WithActivityOptions(disconnCtx, shortOpts)
+				traceCtx = workflow.WithActivityOptions(disconnCtx, shortOpts)
+				closeActCtx = workflow.WithActivityOptions(disconnCtx, closeOpts)
 			}
 			snap.State = "CANCELLED"
-			emitTrace(closeCtx, "CancelRun", "CANCELLED", attempt, 0)
+			emitTrace(traceCtx, "CancelRun", "CANCELLED", attempt, 0)
 			if snap.ChangeID != "" {
-				_ = workflow.ExecuteActivity(closeCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
+				_ = workflow.ExecuteActivity(closeActCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
 					RepoPath: in.RepoPath,
 					ChangeID: snap.ChangeID,
 					Branch:   branchForCleanup(workingBranch),
 					Reason:   reason,
-				}).Get(closeCtx, nil)
+				}).Get(closeActCtx, nil)
 			}
 			res = RepoTaskResult{
 				RunID:    in.Order.RunID,
@@ -474,7 +493,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 
 		proof.HeadSHA = inspect.HeadSHA
 		proof.CISourceSHA = inspect.HeadSHA
-		proof.TouchedProtectedPaths = inspect.TouchedProtectedPaths
+		proof.TouchedProtectedPaths = proof.TouchedProtectedPaths || inspect.TouchedProtectedPaths
 		proof.Results = []converge.CriterionProof{{
 			CriterionID: "out-of-band-guard",
 			ProofKind:   "ci",
@@ -616,20 +635,22 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		cancelVerifyDeadline()
 
 		if aborted {
-			closeCtx := shortCtx
+			traceCtx := shortCtx
+			closeActCtx := closeCtx
 			if ctx.Err() != nil {
 				disconnCtx, _ := workflow.NewDisconnectedContext(ctx)
-				closeCtx = workflow.WithActivityOptions(disconnCtx, shortOpts)
+				traceCtx = workflow.WithActivityOptions(disconnCtx, shortOpts)
+				closeActCtx = workflow.WithActivityOptions(disconnCtx, closeOpts)
 			}
 			snap.State = "CANCELLED"
-			emitTrace(closeCtx, "CancelRun", "CANCELLED", attempt, 0)
+			emitTrace(traceCtx, "CancelRun", "CANCELLED", attempt, 0)
 			if snap.ChangeID != "" {
-				_ = workflow.ExecuteActivity(closeCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
+				_ = workflow.ExecuteActivity(closeActCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
 					RepoPath: in.RepoPath,
 					ChangeID: snap.ChangeID,
 					Branch:   branchForCleanup(workingBranch),
 					Reason:   abortMsg,
-				}).Get(closeCtx, nil)
+				}).Get(closeActCtx, nil)
 			}
 			res = RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "CANCELLED", ChangeID: snap.ChangeID, HeadSHA: snap.HeadSHA, Attempts: attempt, Reason: abortMsg, Proof: proof}
 			return res, nil
@@ -652,7 +673,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 
 	if !ciPassed {
 		if in.EffectiveTier == converge.AutonomyTier0Automated && snap.ChangeID != "" {
-			_ = workflow.ExecuteActivity(shortCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
+			_ = workflow.ExecuteActivity(closeCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
 				RepoPath: in.RepoPath,
 				ChangeID: snap.ChangeID,
 				Branch:   branchForCleanup(workingBranch),
@@ -846,7 +867,10 @@ func startBuildAction(attempt int) string {
 	return "RetryBuild"
 }
 
-func buildSandboxCommand(baseCmd, fixInstructions, priorDiag string, attempt int) string {
+func buildSandboxCommand(baseCmd, fixInstructions, priorDiag string, attempt int, codemodOnly bool) string {
+	if codemodOnly {
+		return baseCmd
+	}
 	hasFix := attempt == 1 && strings.TrimSpace(fixInstructions) != ""
 	hasDiag := strings.TrimSpace(priorDiag) != ""
 	if !hasFix && !hasDiag {
