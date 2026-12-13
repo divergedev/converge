@@ -49,12 +49,12 @@ func (d AgyDriver) BuildArgs(model string, prompt string) ([]string, error) {
 	settingsJSON := fmt.Sprintf(`{"modelProvider":%q}`, provider)
 	return []string{
 		bin,
-		"-p",
 		"--settings", settingsJSON,
 		"--model", m,
 		"--output-format", "stream-json",
 		"--dangerously-skip-permissions",
-		prompt,
+		"--disable-slash-commands",
+		"-p=" + prompt,
 	}, nil
 }
 

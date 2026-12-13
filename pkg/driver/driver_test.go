@@ -25,15 +25,32 @@ func TestAgyDriver_BuildArgsAndFailClosed(t *testing.T) {
 	}
 	want := []string{
 		"agy",
-		"-p",
 		"--settings", `{"modelProvider":"gemini"}`,
 		"--model", "gemini-2.5-flash",
 		"--output-format", "stream-json",
 		"--dangerously-skip-permissions",
-		"update module",
+		"--disable-slash-commands",
+		"-p=update module",
 	}
 	if !slices.Equal(args, want) {
 		t.Fatalf("got args %v, want %v", args, want)
+	}
+
+	dashArgs, err := d.BuildArgs("gemini-2.5-flash", "-fix --leading-dash prompt")
+	if err != nil {
+		t.Fatalf("unexpected error for leading-dash prompt: %v", err)
+	}
+	wantDash := []string{
+		"agy",
+		"--settings", `{"modelProvider":"gemini"}`,
+		"--model", "gemini-2.5-flash",
+		"--output-format", "stream-json",
+		"--dangerously-skip-permissions",
+		"--disable-slash-commands",
+		"-p=-fix --leading-dash prompt",
+	}
+	if !slices.Equal(dashArgs, wantDash) {
+		t.Fatalf("got dashArgs %v, want %v", dashArgs, wantDash)
 	}
 }
 
