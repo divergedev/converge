@@ -363,3 +363,90 @@ func TestCLI_Judge(t *testing.T) {
 		t.Fatalf("expected CHANGES_REQUESTED for suppression diff, got %s", out.String())
 	}
 }
+
+func TestCLI_VerifyAuditProtoAndEvalAndAbortChange(t *testing.T) {
+	// Verify proto-encoded audit NDJSON using both --format=auto and --format=proto.
+	protoAuditPath := filepath.Join(t.TempDir(), "proto-audit.ndjson")
+	pArch, pCloser, err := audit.NewProtoFileArchiver(protoAuditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pArch.Archive(t.Context(), activities.AuditRecord{
+		Order:   converge.WorkOrder{RunID: "proto-run-1"},
+		Outcome: "MERGED",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = pCloser.Close()
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"verify-audit", protoAuditPath}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "valid audit chain (1 records)") {
+		t.Fatalf("expected exit 0 on proto audit auto-detect, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"verify-audit", "--format=proto", protoAuditPath}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "valid audit chain (1 records)") {
+		t.Fatalf("expected exit 0 on explicit --format=proto, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"verify-audit", "--format=invalid", protoAuditPath}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on invalid --format, got %d", code)
+	}
+
+	// Eval suite.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval"}, &out, &errBuf); code != 0 {
+		t.Fatalf("expected eval exit 0, got %d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"failed": 0`) || strings.Contains(out.String(), `"total": 0`) {
+		t.Fatalf("unexpected eval output: %s", out.String())
+	}
+
+	// Abort-change subcommand (flags + --input + missing args validation).
+	ft := &fakeCLITemporal{}
+	origDial := dialClient
+	dialClient = func(address, namespace, taskQueue string) (*convergeclient.Client, func(), error) {
+		cc, err := convergeclient.New(ft, taskQueue)
+		return cc, func() {}, err
+	}
+	defer func() { dialClient = origDial }()
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"abort-change", "--repo", "team/svc"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 when --change-id missing, got %d", code)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{
+		"abort-change",
+		"--repo", "team/svc",
+		"--change-id", "77",
+		"--branch", "converge/run-77",
+		"--run-id", "run-77",
+		"--reason", "cleanup",
+	}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"workflowId"`) {
+		t.Fatalf("expected abort-change flag success, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	inputPath := filepath.Join(t.TempDir(), "abort-change.json")
+	rawInput, _ := json.Marshal(workflows.AbortChangeInput{
+		Order:    converge.WorkOrder{RunID: "run-88"},
+		RepoPath: "team/svc",
+		ChangeID: "88",
+		Branch:   "converge/run-88",
+		Reason:   "stale",
+		Actor:    "operator",
+	})
+	if err := os.WriteFile(inputPath, rawInput, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"abort-change", "--input", inputPath}, &out, &errBuf); code != 0 || len(ft.started) != 2 {
+		t.Fatalf("expected abort-change --input success, code=%d started=%v out=%q err=%q", code, ft.started, out.String(), errBuf.String())
+	}
+}

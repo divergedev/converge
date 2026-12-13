@@ -5,6 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/audit"
+	"github.com/divergedev/converge/pkg/converge"
 )
 
 func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
@@ -282,5 +286,51 @@ func TestWorkerRun_ValidateOnly(t *testing.T) {
 	missingPath := filepath.Join(tmp, "missing.json")
 	if err := run(context.Background(), []string{"--policy-file", missingPath, "--validate-only"}); err == nil {
 		t.Fatal("expected error when policy file does not exist")
+	}
+}
+
+func TestWorkerConfig_AuditFormatProtoAndInitAuditor(t *testing.T) {
+	cfg, err := ParseFlags([]string{"--audit-format", "proto"})
+	if err != nil {
+		t.Fatalf("ParseFlags failed: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected audit-format=proto to validate, got %v", err)
+	}
+
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		AuditFormat:       "xml",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for unsupported audit-format")
+	}
+
+	auditPath := filepath.Join(t.TempDir(), "proto-audit.ndjson")
+	acts := &activities.Activities{}
+	closer, err := initAuditor(WorkerConfig{
+		AuditFile:   auditPath,
+		AuditFormat: "proto",
+	}, acts, nil)
+	if err != nil {
+		t.Fatalf("initAuditor proto failed: %v", err)
+	}
+	if err := acts.Auditor.Archive(t.Context(), activities.AuditRecord{
+		Order:   converge.WorkOrder{RunID: "worker-proto-1"},
+		Outcome: "MERGED",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = closer.Close()
+
+	f, err := os.Open(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	n, err := audit.VerifyProtoChain(f)
+	if err != nil || n != 1 {
+		t.Fatalf("expected 1 verified proto audit record, got n=%d err=%v", n, err)
 	}
 }

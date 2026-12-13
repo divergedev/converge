@@ -47,6 +47,7 @@ type WorkerConfig struct {
 	WebhookAddr                 string
 	APIAddr                     string
 	AuditFile                   string
+	AuditFormat                 string
 	AuditGCSBucket              string
 	AuditGCSBaseURL             string
 	AuditPrefix                 string
@@ -104,9 +105,10 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.TaskQueue, "task-queue", cfg.TaskQueue, "Temporal task queue name")
 	fs.StringVar(&cfg.PolicyFile, "policy-file", "", "Path to JSON repository policy file")
 	fs.StringVar(&cfg.ControlFlagsFile, "control-flags-file", "", "Path to JSON control flags file")
-	fs.StringVar(&cfg.WebhookAddr, "webhook-addr", "", "Optional HTTP listen address for webhook router, ConnectRPC API, and /healthz")
-	fs.StringVar(&cfg.APIAddr, "api-addr", "", "Optional dedicated HTTP listen address for ConnectRPC ConvergeService and /api/v1/workorders")
+	fs.StringVar(&cfg.WebhookAddr, "webhook-addr", "", "Optional HTTP listen address for webhook router, ConnectRPC API, /mcp, and /healthz")
+	fs.StringVar(&cfg.APIAddr, "api-addr", "", "Optional dedicated HTTP listen address for ConnectRPC ConvergeService, /mcp, and /api/v1/workorders")
 	fs.StringVar(&cfg.AuditFile, "audit-file", "", "Optional NDJSON path for hash-chained audit archive")
+	fs.StringVar(&cfg.AuditFormat, "audit-format", "legacy", "Audit file NDJSON format (legacy|proto)")
 	fs.StringVar(&cfg.AuditGCSBucket, "audit-gcs-bucket", "", "Optional GCS WORM bucket name for create-only NDJSON audit records")
 	fs.StringVar(&cfg.AuditGCSBaseURL, "audit-gcs-base-url", "", "Optional override base URL for GCS WORM audit uploads")
 	fs.StringVar(&cfg.AuditPrefix, "audit-prefix", "audit", "Object key prefix for GCS/S3 WORM audit records")
@@ -209,6 +211,11 @@ func (c WorkerConfig) Validate() error {
 	}
 	if strings.TrimSpace(c.AuditS3Prefix) != "" && (strings.TrimSpace(c.S3Endpoint) == "" || strings.TrimSpace(c.S3Bucket) == "") {
 		return errors.New("s3-endpoint and s3-bucket are required when audit-s3-prefix is set")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.AuditFormat)) {
+	case "", "legacy", "proto":
+	default:
+		return fmt.Errorf("unsupported audit-format %q (expected legacy or proto)", c.AuditFormat)
 	}
 	if c.JanitorInterval < 0 {
 		return errors.New("janitor-interval must not be negative")
@@ -786,7 +793,16 @@ func initSandbox(
 func initAuditor(cfg WorkerConfig, acts *activities.Activities, s3Store *storage.S3Store) (interface{ Close() error }, error) {
 	switch {
 	case strings.TrimSpace(cfg.AuditFile) != "":
-		archiver, closer, err := audit.NewFileArchiver(cfg.AuditFile)
+		var (
+			archiver activities.AuditArchiver
+			closer   interface{ Close() error }
+			err      error
+		)
+		if strings.EqualFold(strings.TrimSpace(cfg.AuditFormat), "proto") {
+			archiver, closer, err = audit.NewProtoFileArchiver(cfg.AuditFile)
+		} else {
+			archiver, closer, err = audit.NewFileArchiver(cfg.AuditFile)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("open audit archive: %w", err)
 		}

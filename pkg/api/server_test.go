@@ -489,3 +489,190 @@ func TestProto2MCP_RegisterConvergeServiceTools(t *testing.T) {
 		t.Fatalf("unexpected MCP tool error: %+v", res)
 	}
 }
+
+func TestMCPHTTPHandler_AuthInitializeListAndCall(t *testing.T) {
+	unconfiguredSrv := NewServer(Config{})
+	unconfiguredMux := http.NewServeMux()
+	unconfiguredSrv.Register(unconfiguredMux)
+	unconfiguredRec := httptest.NewRecorder()
+	unconfiguredMux.ServeHTTP(unconfiguredRec, httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{}`)))
+	if unconfiguredRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when auth token is empty, got %d", unconfiguredRec.Code)
+	}
+
+	ctrl := &spyAborterController{}
+	srv := NewServer(Config{
+		AuthToken:  "mcp-http-secret",
+		Controller: ctrl,
+		ControlFlags: stubControlFlagsProvider{
+			flags: activities.ControlFlags{Paused: false, AutoMergePaused: true},
+		},
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	httpSrv := httptest.NewServer(mux)
+	defer httpSrv.Close()
+
+	postMCP := func(token, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, httpSrv.URL+"/mcp", bytes.NewBufferString(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// Missing / wrong auth -> 401.
+	resp := postMCP("", `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", resp.StatusCode)
+	}
+	resp = postMCP("wrong-secret", `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with wrong token, got %d", resp.StatusCode)
+	}
+
+	// Non-POST -> 405 with Allow: POST.
+	getReq, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/mcp", nil)
+	getReq.Header.Set("Authorization", "Bearer mcp-http-secret")
+	getResp, err := http.DefaultClient.Do(getReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = getResp.Body.Close()
+	if getResp.StatusCode != http.StatusMethodNotAllowed || getResp.Header.Get("Allow") != http.MethodPost {
+		t.Fatalf("expected 405 with Allow: POST, got status=%d allow=%q", getResp.StatusCode, getResp.Header.Get("Allow"))
+	}
+
+	// initialize -> 200.
+	resp = postMCP("mcp-http-secret", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	var initOut struct {
+		Result struct {
+			ProtocolVersion string         `json:"protocolVersion"`
+			Capabilities    map[string]any `json:"capabilities"`
+		} `json:"result"`
+		Error *mcpRPCError `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&initOut); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || initOut.Error != nil || initOut.Result.ProtocolVersion != "2025-06-18" || initOut.Result.Capabilities["tools"] == nil {
+		t.Fatalf("unexpected initialize response status=%d body=%+v", resp.StatusCode, initOut)
+	}
+
+	// notifications/initialized -> 202.
+	resp = postMCP("mcp-http-secret", `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 for notification, got %d", resp.StatusCode)
+	}
+
+	// ping -> 200.
+	resp = postMCP("mcp-http-secret", `{"jsonrpc":"2.0","id":2,"method":"ping"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for ping, got %d", resp.StatusCode)
+	}
+
+	// tools/list -> 6 sorted tools.
+	resp = postMCP("mcp-http-secret", `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)
+	var listOut struct {
+		Result struct {
+			Tools []mcpToolListEntry `json:"tools"`
+		} `json:"result"`
+		Error *mcpRPCError `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&listOut); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if listOut.Error != nil || len(listOut.Result.Tools) != 6 {
+		t.Fatalf("expected 6 tools, got err=%+v len=%d", listOut.Error, len(listOut.Result.Tools))
+	}
+	seenTools := make(map[string]bool, len(listOut.Result.Tools))
+	for i, tool := range listOut.Result.Tools {
+		seenTools[tool.Name] = true
+		if i > 0 && listOut.Result.Tools[i-1].Name >= tool.Name {
+			t.Fatalf("expected strictly sorted tools, got %q before %q", listOut.Result.Tools[i-1].Name, tool.Name)
+		}
+	}
+	if !seenTools[convergev1.ConvergeService_AbortChangeName] || !seenTools[convergev1.ConvergeService_GetControlFlagsName] {
+		t.Fatalf("missing expected tools in %+v", seenTools)
+	}
+
+	// tools/call GetControlFlags -> structuredContent.flags.auto_merge_paused == true.
+	resp = postMCP("mcp-http-secret", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"`+convergev1.ConvergeService_GetControlFlagsName+`","arguments":{}}}`)
+	var flagsOut struct {
+		Result struct {
+			IsError           bool `json:"isError"`
+			StructuredContent struct {
+				Flags struct {
+					AutoMergePaused bool `json:"auto_merge_paused"`
+				} `json:"flags"`
+			} `json:"structuredContent"`
+		} `json:"result"`
+		Error *mcpRPCError `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&flagsOut); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if flagsOut.Error != nil || flagsOut.Result.IsError || !flagsOut.Result.StructuredContent.Flags.AutoMergePaused {
+		t.Fatalf("unexpected GetControlFlags tool response: %+v", flagsOut)
+	}
+
+	// tools/call AbortChange -> invokes ChangeAborter.
+	resp = postMCP("mcp-http-secret", `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"`+convergev1.ConvergeService_AbortChangeName+`","arguments":{"spec":{"repo_path":"acme/service","change_id":"42","branch":"converge/run-1"}}}}`)
+	var abortOut struct {
+		Result struct {
+			IsError bool `json:"isError"`
+		} `json:"result"`
+		Error *mcpRPCError `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&abortOut); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if abortOut.Error != nil || abortOut.Result.IsError || ctrl.lastAbortChange == nil || ctrl.lastAbortChange.ChangeID != "42" {
+		t.Fatalf("unexpected AbortChange tool call: out=%+v ctrl=%+v", abortOut, ctrl.lastAbortChange)
+	}
+
+	// Unknown tool -> -32602.
+	resp = postMCP("mcp-http-secret", `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"ConvergeService_DoesNotExist","arguments":{}}}`)
+	var unknownOut mcpRPCResponse
+	if err := json.NewDecoder(resp.Body).Decode(&unknownOut); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if unknownOut.Error == nil || unknownOut.Error.Code != -32602 {
+		t.Fatalf("expected -32602 for unknown tool, got %+v", unknownOut)
+	}
+
+	// Malformed JSON -> -32700.
+	resp = postMCP("mcp-http-secret", `{not-json`)
+	var parseOut mcpRPCResponse
+	if err := json.NewDecoder(resp.Body).Decode(&parseOut); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if parseOut.Error == nil || parseOut.Error.Code != -32700 {
+		t.Fatalf("expected -32700 for malformed JSON, got %+v", parseOut)
+	}
+}

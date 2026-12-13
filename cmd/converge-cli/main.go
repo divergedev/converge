@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -13,6 +14,7 @@ import (
 	"github.com/divergedev/converge/pkg/audit"
 	convergeclient "github.com/divergedev/converge/pkg/client"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/eval"
 	"github.com/divergedev/converge/pkg/inspector"
 	"github.com/divergedev/converge/pkg/judge"
 	"github.com/divergedev/converge/pkg/workflows"
@@ -66,7 +68,7 @@ func println(w io.Writer, args ...interface{}) {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|verify-audit|judge|submit|status|abort|schedule-janitor|version> [args]")
+		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|verify-audit|judge|eval|submit|status|abort|abort-change|schedule-janitor|version> [args]")
 		return 2
 	}
 
@@ -84,12 +86,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runVerifyAudit(args[1:], stdout, stderr)
 	case "judge":
 		return runJudge(args[1:], stdout, stderr)
+	case "eval":
+		return runEval(args[1:], stdout, stderr)
 	case "submit":
 		return runSubmit(args[1:], stdout, stderr)
 	case "status":
 		return runStatus(args[1:], stdout, stderr)
 	case "abort":
 		return runAbort(args[1:], stdout, stderr)
+	case "abort-change":
+		return runAbortChange(args[1:], stdout, stderr)
 	case "schedule-janitor":
 		return runScheduleJanitor(args[1:], stdout, stderr)
 	default:
@@ -221,24 +227,80 @@ func runCheckDAG(args []string, stdout, stderr io.Writer) int {
 }
 
 func runVerifyAudit(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
-		println(stderr, "usage: converge-cli verify-audit <ndjson-path>")
+	fs := flag.NewFlagSet("verify-audit", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	format := fs.String("format", "auto", "Audit log format (auto|legacy|proto)")
+
+	var auditPath string
+	var flagArgs []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") || (len(flagArgs) > 0 && (flagArgs[len(flagArgs)-1] == "--format" || flagArgs[len(flagArgs)-1] == "-format")) {
+			flagArgs = append(flagArgs, a)
+			continue
+		}
+		if auditPath == "" {
+			auditPath = a
+		} else {
+			flagArgs = append(flagArgs, a)
+		}
+	}
+	if err := fs.Parse(flagArgs); err != nil {
 		return 2
 	}
-	f, err := os.Open(args[0])
+	if auditPath == "" {
+		rest := fs.Args()
+		if len(rest) == 1 {
+			auditPath = rest[0]
+		}
+	}
+	if strings.TrimSpace(auditPath) == "" {
+		println(stderr, "usage: converge-cli verify-audit <ndjson-path> [--format auto|legacy|proto]")
+		return 2
+	}
+
+	data, err := os.ReadFile(auditPath)
 	if err != nil {
-		printf(stderr, "open audit log %q: %v\n", args[0], err)
+		printf(stderr, "read audit log %q: %v\n", auditPath, err)
 		return 1
 	}
-	defer func() { _ = f.Close() }()
 
-	n, err := audit.VerifyChain(f)
+	mode := strings.ToLower(strings.TrimSpace(*format))
+	switch mode {
+	case "", "auto":
+		if firstNonEmptyAuditLineIsProto(data) {
+			mode = "proto"
+		} else {
+			mode = "legacy"
+		}
+	case "legacy", "proto":
+	default:
+		printf(stderr, "unsupported audit format %q (expected auto, legacy, or proto)\n", *format)
+		return 2
+	}
+
+	var n int
+	if mode == "proto" {
+		n, err = audit.VerifyProtoChain(bytes.NewReader(data))
+	} else {
+		n, err = audit.VerifyChain(bytes.NewReader(data))
+	}
 	if err != nil {
 		printf(stderr, "invalid audit chain: %v\n", err)
 		return 1
 	}
 	printf(stdout, "valid audit chain (%d records)\n", n)
 	return 0
+}
+
+func firstNonEmptyAuditLineIsProto(data []byte) bool {
+	for _, rawLine := range bytes.Split(data, []byte("\n")) {
+		line := strings.TrimSpace(string(rawLine))
+		if line == "" {
+			continue
+		}
+		return strings.Contains(line, `"schemaVersion"`) || strings.Contains(line, audit.ProtoAuditSchemaVersion)
+	}
+	return false
 }
 
 func runSubmit(args []string, stdout, stderr io.Writer) int {
@@ -542,5 +604,121 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
+	return 0
+}
+
+func runEval(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("eval", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	score := eval.RunDefaultSuite(ctx)
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(score); err != nil {
+		printf(stderr, "encode eval scorecard: %v\n", err)
+		return 1
+	}
+	if score.Failed > 0 {
+		return 1
+	}
+	return 0
+}
+
+func runAbortChange(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("abort-change", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	inputPath := fs.String("input", "", "Optional path to JSON AbortChangeInput file")
+	repoPath := fs.String("repo", "", "Repository path (required unless provided in --input)")
+	changeID := fs.String("change-id", "", "VCS change / PR / MR ID (required unless provided in --input)")
+	branch := fs.String("branch", "", "Change branch name")
+	runIDFlag := fs.String("run-id", "", "WorkOrder run ID override")
+	reason := fs.String("reason", "operator_abort", "Abort reason")
+	actor := fs.String("actor", "cli", "Actor requesting abort")
+	leaseWorkflowID := fs.String("lease-workflow-id", "", "Optional lease workflow ID")
+	leaseWaitTimeout := fs.Duration("lease-wait-timeout", 0, "Optional lease wait timeout")
+	addr := fs.String("temporal-address", sdkclient.DefaultHostPort, "Temporal frontend host:port")
+	ns := fs.String("temporal-namespace", sdkclient.DefaultNamespace, "Temporal namespace")
+	tq := fs.String("task-queue", "converge-control-plane", "Temporal task queue")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	visited := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+
+	var in workflows.AbortChangeInput
+	if strings.TrimSpace(*inputPath) != "" {
+		data, err := os.ReadFile(*inputPath)
+		if err != nil {
+			printf(stderr, "read input %q: %v\n", *inputPath, err)
+			return 1
+		}
+		if err := json.Unmarshal(data, &in); err != nil {
+			printf(stderr, "decode AbortChangeInput: %v\n", err)
+			return 1
+		}
+	}
+
+	if v := strings.TrimSpace(*repoPath); v != "" {
+		in.RepoPath = v
+	}
+	if v := strings.TrimSpace(*changeID); v != "" {
+		in.ChangeID = v
+	}
+	if v := strings.TrimSpace(*branch); v != "" {
+		in.Branch = v
+	}
+	if v := strings.TrimSpace(*runIDFlag); v != "" {
+		in.Order.RunID = v
+	}
+	if v := strings.TrimSpace(*leaseWorkflowID); v != "" {
+		in.LeaseWorkflowID = v
+	}
+	if visited["lease-wait-timeout"] {
+		in.LeaseWaitTimeout = *leaseWaitTimeout
+	}
+	if visited["reason"] || strings.TrimSpace(in.Reason) == "" {
+		in.Reason = strings.TrimSpace(*reason)
+	}
+	if visited["actor"] || strings.TrimSpace(in.Actor) == "" {
+		in.Actor = strings.TrimSpace(*actor)
+	}
+
+	if strings.TrimSpace(in.RepoPath) == "" || strings.TrimSpace(in.ChangeID) == "" {
+		println(stderr, "usage: converge-cli abort-change (--input <json-path> | --repo <path> --change-id <id>) [--branch ...] [--reason ...] [--actor ...]")
+		return 2
+	}
+
+	cc, cleanup, err := dialClient(*addr, *ns, *tq)
+	if err != nil {
+		printf(stderr, "connect temporal: %v\n", err)
+		return 1
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	wfRun, err := cc.StartAbortChange(ctx, in)
+	if err != nil {
+		printf(stderr, "start abort-change: %v\n", err)
+		return 1
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(map[string]string{
+		"workflowId": wfRun.GetID(),
+		"runId":      wfRun.GetRunID(),
+	})
 	return 0
 }

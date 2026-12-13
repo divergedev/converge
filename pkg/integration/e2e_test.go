@@ -322,7 +322,7 @@ func (h *e2eHarness) sendCIAndApprovedSignals(t *testing.T) {
 				MergeConfidence: 5,
 			},
 		})
-	}, 2*time.Second)
+	}, 25*time.Second)
 }
 
 func (h *e2eHarness) taskInput(command string) workflows.RepoTaskInput {
@@ -543,7 +543,7 @@ func TestIntegration_AutoStagedTarballAndWebhookRouterE2E(t *testing.T) {
 		if revRec.Code != http.StatusAccepted {
 			t.Fatalf("expected 202 from converge webhook, got %d (%s)", revRec.Code, revRec.Body.String())
 		}
-	}, 2*time.Second)
+	}, 25*time.Second)
 
 	h.env.ExecuteWorkflow(workflows.RepoTaskWorkflow, h.taskInput(`printf 'via-webhook\n' > hello.txt`))
 	if !h.env.IsWorkflowCompleted() || h.env.GetWorkflowError() != nil {
@@ -886,7 +886,7 @@ func TestIntegration_DivergeAgentTaskAndS3StoreE2E(t *testing.T) {
 				MergeConfidence: 5,
 			},
 		})
-	}, 2*time.Second)
+	}, 25*time.Second)
 
 	env.ExecuteWorkflow(workflows.RepoTaskWorkflow, workflows.RepoTaskInput{
 		Order: converge.WorkOrder{
