@@ -56,8 +56,10 @@ func TestDefaultRegistry_Drivers(t *testing.T) {
 	if !ok {
 		t.Fatal("expected claude driver")
 	}
-	if args := cl.BuildInvocation("claude-sonnet", "do work"); len(args) == 0 || args[0] != "claude" {
-		t.Fatalf("unexpected claude args: %v", args)
+	args := cl.BuildInvocation("claude-sonnet", "do work")
+	wantClaude := []string{"claude", "-p", "--verbose", "--model", "claude-sonnet", "--output-format", "stream-json", "--dangerously-skip-permissions", "do work"}
+	if !slices.Equal(args, wantClaude) {
+		t.Fatalf("unexpected claude args: %v, want %v", args, wantClaude)
 	}
 }
 
@@ -86,5 +88,20 @@ func TestParseStreamJSONUsage_CacheTelemetry(t *testing.T) {
 	var empty UsageSummary
 	if empty.CacheReadRatio() != 0 {
 		t.Fatalf("expected 0 ratio for empty summary, got %v", empty.CacheReadRatio())
+	}
+}
+
+func TestParseStreamJSONUsage_StringResult(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"type":"assistant","usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}`,
+		`{"type":"result","result":"done","usage":{"input_tokens":500,"output_tokens":50,"total_tokens":550}}`,
+	}, "\n")
+
+	sum, err := ParseStreamJSONUsage(strings.NewReader(stream))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if sum.Turns != 2 || sum.InputTokens != 600 || sum.OutputTokens != 70 || sum.TotalTokens != 670 {
+		t.Fatalf("unexpected usage summary for string result: %+v", sum)
 	}
 }
