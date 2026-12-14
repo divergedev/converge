@@ -163,6 +163,7 @@ func TestWorkflowProtoConversions_RoundTripAndNilSafety(t *testing.T) {
 		CodemodOnly: false,
 		Command:     "make check",
 		Model:       "smart",
+		Concurrency: 4,
 	}
 	var pbFactoryIn convergev1.FactoryRunSpec
 	roundTripProtoJSON(t, FactoryRunInputToProto(factoryIn), &pbFactoryIn)

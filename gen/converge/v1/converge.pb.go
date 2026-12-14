@@ -1359,6 +1359,7 @@ type FactoryRunSpec struct {
 	CodemodOnly   bool                   `protobuf:"varint,3,opt,name=codemod_only,json=codemodOnly,proto3" json:"codemod_only,omitempty"`
 	Command       string                 `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
 	Model         string                 `protobuf:"bytes,5,opt,name=model,proto3" json:"model,omitempty"`
+	Concurrency   int32                  `protobuf:"varint,6,opt,name=concurrency,proto3" json:"concurrency,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1426,6 +1427,13 @@ func (x *FactoryRunSpec) GetModel() string {
 		return x.Model
 	}
 	return ""
+}
+
+func (x *FactoryRunSpec) GetConcurrency() int32 {
+	if x != nil {
+		return x.Concurrency
+	}
+	return 0
 }
 
 type UsageSummary struct {
@@ -2855,13 +2863,14 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\x05model\x18\x04 \x01(\tR\x05model\x12 \n" +
 	"\vconcurrency\x18\x05 \x01(\x05R\vconcurrency\x121\n" +
 	"\x15max_wave_fail_percent\x18\x06 \x01(\x05R\x12maxWaveFailPercent\x123\n" +
-	"\x16max_open_human_reviews\x18\a \x01(\x05R\x13maxOpenHumanReviews\"\xc1\x01\n" +
+	"\x16max_open_human_reviews\x18\a \x01(\x05R\x13maxOpenHumanReviews\"\xe3\x01\n" +
 	"\x0eFactoryRunSpec\x12,\n" +
 	"\x05order\x18\x01 \x01(\v2\x16.converge.v1.WorkOrderR\x05order\x12.\n" +
 	"\x04plan\x18\x02 \x01(\v2\x1a.converge.v1.ExecutionPlanR\x04plan\x12!\n" +
 	"\fcodemod_only\x18\x03 \x01(\bR\vcodemodOnly\x12\x18\n" +
 	"\acommand\x18\x04 \x01(\tR\acommand\x12\x14\n" +
-	"\x05model\x18\x05 \x01(\tR\x05model\"\x94\x01\n" +
+	"\x05model\x18\x05 \x01(\tR\x05model\x12 \n" +
+	"\vconcurrency\x18\x06 \x01(\x05R\vconcurrency\"\x94\x01\n" +
 	"\fUsageSummary\x12!\n" +
 	"\finput_tokens\x18\x01 \x01(\x03R\vinputTokens\x12#\n" +
 	"\routput_tokens\x18\x02 \x01(\x03R\foutputTokens\x12&\n" +

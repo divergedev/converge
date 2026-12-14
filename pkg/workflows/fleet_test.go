@@ -3,8 +3,10 @@ package workflows
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/temporal"
@@ -141,35 +143,30 @@ func TestPartitionCanaryWavesByGroup(t *testing.T) {
 }
 
 func TestFactoryRunWorkflow_CapsConcurrency(t *testing.T) {
-	runCase := func(t *testing.T, totalRepos, requestedConcurrency, expectedMaxInFlight int) {
+	runCase := func(t *testing.T, totalRepos, requestedConcurrency int, wantWaves []int, legacyReplay bool) {
 		t.Helper()
 		var ts testsuite.WorkflowTestSuite
 		env := ts.NewTestWorkflowEnvironment()
 		acts := &activities.Activities{}
 		env.RegisterActivity(acts)
 		env.RegisterWorkflow(RepoTaskWorkflow)
+		if legacyReplay {
+			env.OnGetVersion("factory-run-concurrency-batching", workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
+		}
 
 		var mu sync.Mutex
-		inFlight := 0
-		maxInFlight := 0
-		started := make([]string, 0, totalRepos)
+		waveCounts := make(map[time.Time]int)
 
 		env.OnWorkflow(RepoTaskWorkflow, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in RepoTaskInput) (RepoTaskResult, error) {
+			startedAt := workflow.Now(ctx).UTC()
 			mu.Lock()
-			inFlight++
-			if inFlight > maxInFlight {
-				maxInFlight = inFlight
-			}
-			started = append(started, in.RepoPath)
+			waveCounts[startedAt]++
 			mu.Unlock()
 
-			// Yield deterministically within the batch before completing so concurrent
-			// children in the same chunk overlap inside workflow.Sleep.
-			_ = workflow.Sleep(ctx, 1)
+			// Advance virtual clock deterministically per child wave so consecutive
+			// batches start at strictly increasing timestamps.
+			_ = workflow.Sleep(ctx, time.Minute)
 
-			mu.Lock()
-			inFlight--
-			mu.Unlock()
 			return RepoTaskResult{
 				RunID:    in.Order.RunID,
 				RepoPath: in.RepoPath,
@@ -198,15 +195,29 @@ func TestFactoryRunWorkflow_CapsConcurrency(t *testing.T) {
 		if res.Snapshot.Completed != totalRepos || res.Snapshot.Merged != totalRepos {
 			t.Fatalf("expected all %d merged, got %+v", totalRepos, res.Snapshot)
 		}
-		if maxInFlight > expectedMaxInFlight || maxInFlight == 0 {
-			t.Fatalf("maxInFlight = %d, want 1..%d", maxInFlight, expectedMaxInFlight)
+
+		times := make([]time.Time, 0, len(waveCounts))
+		for ts := range waveCounts {
+			times = append(times, ts)
+		}
+		sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
+
+		gotWaves := make([]int, len(times))
+		for i, ts := range times {
+			gotWaves[i] = waveCounts[ts]
+		}
+		if fmt.Sprint(gotWaves) != fmt.Sprint(wantWaves) {
+			t.Fatalf("virtual-time child waves = %v, want %v", gotWaves, wantWaves)
 		}
 	}
 
 	t.Run("explicit concurrency limit 3 across 7 repos", func(t *testing.T) {
-		runCase(t, 7, 3, 3)
+		runCase(t, 7, 3, []int{3, 3, 1}, false)
 	})
 	t.Run("default concurrency limit 6 across 9 repos", func(t *testing.T) {
-		runCase(t, 9, 0, DefaultFactoryRunConcurrency)
+		runCase(t, 9, 0, []int{6, 3}, false)
+	})
+	t.Run("legacy GetVersion DefaultVersion preserves launch-all replay across 8 repos", func(t *testing.T) {
+		runCase(t, 8, 3, []int{8}, true)
 	})
 }

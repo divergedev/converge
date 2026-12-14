@@ -151,6 +151,7 @@ func FactoryRunInputToProto(in FactoryRunInput) *convergev1.FactoryRunSpec {
 		CodemodOnly: in.CodemodOnly,
 		Command:     in.Command,
 		Model:       in.Model,
+		Concurrency: int32(in.Concurrency),
 	}
 }
 
@@ -171,6 +172,7 @@ func FactoryRunInputFromProto(p *convergev1.FactoryRunSpec) FactoryRunInput {
 		CodemodOnly:   p.GetCodemodOnly(),
 		Command:       p.GetCommand(),
 		Model:         p.GetModel(),
+		Concurrency:   int(p.GetConcurrency()),
 	}
 }
 

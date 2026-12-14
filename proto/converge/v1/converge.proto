@@ -164,6 +164,7 @@ message FactoryRunSpec {
   bool codemod_only = 3;
   string command = 4;
   string model = 5;
+  int32 concurrency = 6;
 }
 
 message UsageSummary {

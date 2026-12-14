@@ -311,6 +311,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 
 	repoOutcome := make(map[string]string, len(in.Steps))
 	var results []RepoTaskResult
+	batchVersion := workflow.GetVersion(ctx, "factory-run-concurrency-batching", workflow.DefaultVersion, 1)
 
 	for _, level := range levels {
 		var runnable []converge.RepoStep
@@ -349,9 +350,15 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 			continue
 		}
 
-		maxConcurrent := in.Concurrency
-		if maxConcurrent <= 0 {
-			maxConcurrent = DefaultFactoryRunConcurrency
+		var maxConcurrent int
+		if batchVersion == workflow.DefaultVersion {
+			// Preserve launch-all command sequence when replaying pre-version histories.
+			maxConcurrent = len(runnable)
+		} else {
+			maxConcurrent = in.Concurrency
+			if maxConcurrent <= 0 {
+				maxConcurrent = DefaultFactoryRunConcurrency
+			}
 		}
 
 		for start := 0; start < len(runnable); start += maxConcurrent {
