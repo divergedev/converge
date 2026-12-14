@@ -15,7 +15,7 @@ type transientErr struct {
 	retryable bool
 }
 
-func (e transientErr) Error() string   { return e.msg }
+func (e transientErr) Error() string     { return e.msg }
 func (e transientErr) IsRetryable() bool { return e.retryable }
 
 type stubVCS struct {

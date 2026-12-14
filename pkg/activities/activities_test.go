@@ -347,7 +347,7 @@ func TestActivities_EndToEndDelegation(t *testing.T) {
 		BodyUpdater:    bodyUpdater,
 		ProofCollector: proofCollector,
 		TraceSink:      converge.NewNDJSONTraceSink(&traceBuf),
-		Janitor:   janitor,
+		Janitor:        janitor,
 		OnAudit: func(rec AuditRecord) {
 			auditOutcomes = append(auditOutcomes, rec.Outcome)
 		},

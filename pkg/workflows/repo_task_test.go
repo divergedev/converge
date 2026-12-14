@@ -418,11 +418,11 @@ func TestRepoTaskWorkflow_FixupModeChecksOutExpectedSHAAndUpdatesProofBody(t *te
 	wireLeaseGrantCallbacks(env)
 
 	var (
-		gotPrepReq     activities.PrepareWorkspaceRequest
-		gotSandboxReq  converge.SandboxRequest
-		gotInspectReq  activities.DiffInspectAndPushRequest
-		gotBodyUpdate  activities.UpdateChangeBodyRequest
-		openedDraft    bool
+		gotPrepReq    activities.PrepareWorkspaceRequest
+		gotSandboxReq converge.SandboxRequest
+		gotInspectReq activities.DiffInspectAndPushRequest
+		gotBodyUpdate activities.UpdateChangeBodyRequest
+		openedDraft   bool
 	)
 
 	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
@@ -701,7 +701,7 @@ func TestRepoTaskWorkflow_ImmediateAbortDuringBuildingCancelsSandboxAndArchives(
 		UploadPatchURL: "https://storage.example/patch",
 		UploadMetaURL:  "https://storage.example/meta",
 	}, nil)
-	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).After(10*time.Minute).Return(
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).After(10 * time.Minute).Return(
 		func(ctx context.Context, _ converge.SandboxRequest) (converge.SandboxResult, error) {
 			sandboxCtxOK = errors.Is(ctx.Err(), context.Canceled)
 			return converge.SandboxResult{}, temporal.NewCanceledError("sandbox cancelled")

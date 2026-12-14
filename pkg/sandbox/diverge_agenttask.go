@@ -20,11 +20,11 @@ import (
 )
 
 const (
-	defaultAgentTaskNamespace              = "factory-sandboxes"
-	defaultAgentTaskProvider               = "agent-sandbox"
-	defaultAgentTaskTimeoutSeconds   int32 = 1800
-	defaultAgentTaskTTLSeconds       int32 = 300
-	defaultAgentTaskPollInterval           = 3 * time.Second
+	defaultAgentTaskNamespace            = "factory-sandboxes"
+	defaultAgentTaskProvider             = "agent-sandbox"
+	defaultAgentTaskTimeoutSeconds int32 = 1800
+	defaultAgentTaskTTLSeconds     int32 = 300
+	defaultAgentTaskPollInterval         = 3 * time.Second
 )
 
 // DivergeAgentTaskConfig configures Kubernetes API dispatch for Diverge AgentTask CRs
@@ -226,7 +226,7 @@ type cacheVolumeJSON struct {
 }
 
 type previewSpecJSON struct {
-	Enabled bool   `json:"enabled,omitempty"`
+	Enabled bool   `json:"enabled"`
 	Service string `json:"service,omitempty"`
 	Image   string `json:"image,omitempty"`
 	Port    int32  `json:"port,omitempty"`
@@ -576,6 +576,8 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	if e.preview != nil {
 		p := previewSpecJSON(*e.preview)
 		cr.Spec.Preview = &p
+	} else {
+		cr.Spec.Preview = &previewSpecJSON{Enabled: false}
 	}
 	cr.Spec.Sandbox.TimeoutSeconds = e.timeoutSec
 	if e.enableNetworkProfile {

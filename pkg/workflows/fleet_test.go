@@ -2,11 +2,14 @@ package workflows
 
 import (
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
@@ -135,4 +138,75 @@ func TestPartitionCanaryWavesByGroup(t *testing.T) {
 	if len(waves[2]) != 3 {
 		t.Fatalf("expected wave 3 remainder=3 repos, got %v", waves[2])
 	}
+}
+
+func TestFactoryRunWorkflow_CapsConcurrency(t *testing.T) {
+	runCase := func(t *testing.T, totalRepos, requestedConcurrency, expectedMaxInFlight int) {
+		t.Helper()
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.RegisterActivity(acts)
+		env.RegisterWorkflow(RepoTaskWorkflow)
+
+		var mu sync.Mutex
+		inFlight := 0
+		maxInFlight := 0
+		started := make([]string, 0, totalRepos)
+
+		env.OnWorkflow(RepoTaskWorkflow, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in RepoTaskInput) (RepoTaskResult, error) {
+			mu.Lock()
+			inFlight++
+			if inFlight > maxInFlight {
+				maxInFlight = inFlight
+			}
+			started = append(started, in.RepoPath)
+			mu.Unlock()
+
+			// Yield deterministically within the batch before completing so concurrent
+			// children in the same chunk overlap inside workflow.Sleep.
+			_ = workflow.Sleep(ctx, 1)
+
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+			return RepoTaskResult{
+				RunID:    in.Order.RunID,
+				RepoPath: in.RepoPath,
+				Outcome:  "MERGED",
+			}, nil
+		})
+
+		steps := make([]converge.RepoStep, totalRepos)
+		for i := range totalRepos {
+			steps[i] = converge.RepoStep{RepoPath: fmt.Sprintf("org/svc-%02d", i)}
+		}
+
+		env.ExecuteWorkflow(FactoryRunWorkflow, FactoryRunInput{
+			Order:         converge.WorkOrder{RunID: "cap-test"},
+			EffectiveTier: converge.AutonomyTier2MultiRepo,
+			Steps:         steps,
+			Concurrency:   requestedConcurrency,
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		var res FactoryRunResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Snapshot.Completed != totalRepos || res.Snapshot.Merged != totalRepos {
+			t.Fatalf("expected all %d merged, got %+v", totalRepos, res.Snapshot)
+		}
+		if maxInFlight > expectedMaxInFlight || maxInFlight == 0 {
+			t.Fatalf("maxInFlight = %d, want 1..%d", maxInFlight, expectedMaxInFlight)
+		}
+	}
+
+	t.Run("explicit concurrency limit 3 across 7 repos", func(t *testing.T) {
+		runCase(t, 7, 3, 3)
+	})
+	t.Run("default concurrency limit 6 across 9 repos", func(t *testing.T) {
+		runCase(t, 9, 0, DefaultFactoryRunConcurrency)
+	})
 }

@@ -13,8 +13,8 @@ import (
 
 func TestGitLabOps_RebaseRevertStickyAndSweep(t *testing.T) {
 	var (
-		updatedNoteID int64
-		closedMR      bool
+		updatedNoteID  int64
+		closedMR       bool
 		revertedCommit string
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -24,9 +24,9 @@ func TestDivergeAgentTaskExecutor_LifecycleAndSecurityContract(t *testing.T) {
 	}
 
 	var (
-		mu          sync.Mutex
-		createdBody map[string]interface{}
-		pollCount   atomic.Int32
+		mu           sync.Mutex
+		createdBody  map[string]interface{}
+		pollCount    atomic.Int32
 		conflictOnce = true
 	)
 
@@ -725,4 +725,74 @@ func TestDivergeAgentTaskExecutor_SequentialAttemptsIsolateCRAndKeepRunID(t *tes
 	if !slices.Equal(nonceCalls, []string{"retry-1", "retry-1"}) {
 		t.Fatalf("expected NonceLookup keyed on retry-1 for both attempts, got %v", nonceCalls)
 	}
+}
+
+func TestDivergeAgentTaskExecutor_ExplicitPreviewGuard(t *testing.T) {
+	runWithPreview := func(t *testing.T, previewCfg *PreviewConfig) map[string]interface{} {
+		t.Helper()
+		var createdBody map[string]interface{}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/agenttasks"):
+				_ = json.NewDecoder(r.Body).Decode(&createdBody)
+				w.WriteHeader(http.StatusCreated)
+			case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/agenttasks/"):
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"status": map[string]string{"phase": "Completed"},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+			APIServerURL:  srv.URL,
+			PollInterval:  time.Millisecond,
+			EgressBaseURL: "http://converge-worker:8091",
+			NonceLookup: func(runID string) (string, bool) {
+				return "nonce-" + runID, true
+			},
+			Preview: previewCfg,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := exec.Execute(t.Context(), converge.SandboxRequest{
+			RunID:          "preview-guard-1",
+			Command:        "go test ./...",
+			UploadPatchURL: "https://store/patch",
+			UploadMetaURL:  "https://store/meta",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return createdBody
+	}
+
+	t.Run("nil Preview explicitly serializes spec.preview.enabled=false", func(t *testing.T) {
+		body := runWithPreview(t, nil)
+		spec := body["spec"].(map[string]interface{})
+		preview, ok := spec["preview"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("expected spec.preview object when Preview is nil, got %v", spec["preview"])
+		}
+		enabled, hasEnabled := preview["enabled"]
+		if !hasEnabled || enabled != false {
+			t.Fatalf("expected spec.preview.enabled=false, got %v (present=%v)", enabled, hasEnabled)
+		}
+	})
+
+	t.Run("configured Preview serializes spec.preview fields", func(t *testing.T) {
+		body := runWithPreview(t, &PreviewConfig{
+			Enabled: true,
+			Service: "api",
+			Image:   "ghcr.io/org/api:1",
+			Port:    8080,
+		})
+		spec := body["spec"].(map[string]interface{})
+		preview := spec["preview"].(map[string]interface{})
+		if preview["enabled"] != true || preview["service"] != "api" {
+			t.Fatalf("unexpected spec.preview: %v", preview)
+		}
+	})
 }

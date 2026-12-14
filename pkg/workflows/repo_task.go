@@ -43,15 +43,15 @@ type RepoTaskInput struct {
 
 // RepoTaskResult captures the terminal outcome of RepoTaskWorkflow.
 type RepoTaskResult struct {
-	RunID         string               `json:"runId"`
-	RepoPath      string               `json:"repoPath"`
-	Outcome       string               `json:"outcome"` // MERGED | ESCALATED | FAILED | CANCELLED | NOOP
-	MergedBy      string               `json:"mergedBy,omitempty"`
-	ChangeID      string               `json:"changeId,omitempty"`
-	HeadSHA       string               `json:"headSha,omitempty"`
-	Attempts      int                  `json:"attempts"`
-	Reason        string               `json:"reason,omitempty"`
-	Proof         converge.ProofBundle `json:"proofBundle"`
+	RunID    string               `json:"runId"`
+	RepoPath string               `json:"repoPath"`
+	Outcome  string               `json:"outcome"` // MERGED | ESCALATED | FAILED | CANCELLED | NOOP
+	MergedBy string               `json:"mergedBy,omitempty"`
+	ChangeID string               `json:"changeId,omitempty"`
+	HeadSHA  string               `json:"headSha,omitempty"`
+	Attempts int                  `json:"attempts"`
+	Reason   string               `json:"reason,omitempty"`
+	Proof    converge.ProofBundle `json:"proofBundle"`
 }
 
 // RepoTaskWorkflow executes the proof-carrying loop for one repository, matching the
@@ -133,10 +133,10 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	}
 
 	var (
-		budgetCreated bool
+		budgetCreated  bool
 		heldLeaseEpoch uint64
-		heldLease     bool
-		proof         = converge.ProofBundle{
+		heldLease      bool
+		proof          = converge.ProofBundle{
 			RepoPath:              in.RepoPath,
 			CodemodOnly:           in.CodemodOnly,
 			TouchedProtectedPaths: strings.TrimSpace(in.ExistingChangeID) != "",
@@ -222,11 +222,11 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		timer := workflow.NewTimer(timerCtx, leaseWaitTimeout)
 
 		var (
-			grant      LeaseGrant
-			gotGrant   bool
+			grant       LeaseGrant
+			gotGrant    bool
 			abortReason string
-			aborted    bool
-			timedOut   bool
+			aborted     bool
+			timedOut    bool
 		)
 		for !gotGrant && !aborted && !timedOut {
 			sel := workflow.NewSelector(ctx)

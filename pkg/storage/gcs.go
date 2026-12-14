@@ -68,7 +68,7 @@ type GCSStore struct {
 }
 
 var (
-	_ converge.ObjectStore     = (*GCSStore)(nil)
+	_ converge.ObjectStore   = (*GCSStore)(nil)
 	_ inspector.PatchFetcher = (*GCSStore)(nil)
 )
 

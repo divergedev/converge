@@ -36,11 +36,11 @@ type BudgetEntry struct {
 // NonceBudgetStore manages short-lived opaque nonces and per-run spend ceilings
 // so zero-credential sandboxes never hold real LLM provider API keys.
 type NonceBudgetStore struct {
-	mu          sync.Mutex
-	byRun       map[string]*BudgetEntry
-	runNonce    map[string]string
-	nonceToRun  map[string]string
-	nowFn       func() time.Time
+	mu         sync.Mutex
+	byRun      map[string]*BudgetEntry
+	runNonce   map[string]string
+	nonceToRun map[string]string
+	nowFn      func() time.Time
 }
 
 // NewNonceBudgetStore initializes an empty thread-safe NonceBudgetStore.

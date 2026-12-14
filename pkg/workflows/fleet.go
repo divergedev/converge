@@ -16,27 +16,27 @@ import (
 )
 
 const (
-	defaultWaveConcurrency      = 6
-	defaultMaxWaveFailPercent   = 15
-	defaultMaxOpenHumanReviews  = 5
+	defaultWaveConcurrency     = 6
+	defaultMaxWaveFailPercent  = 15
+	defaultMaxOpenHumanReviews = 5
 )
 
 // FleetRolloutInput configures a staged canary fleet rollout across a team's repositories.
 type FleetRolloutInput struct {
-	Order                converge.WorkOrder `json:"order"`
-	CodemodOnly          bool               `json:"codemodOnly"`
-	Command              string             `json:"command,omitempty"`
-	Model                string             `json:"model,omitempty"`
-	Concurrency          int                `json:"concurrency,omitempty"`
-	MaxWaveFailPercent   int                `json:"maxWaveFailPercent,omitempty"`
-	MaxOpenHumanReviews  int                `json:"maxOpenHumanReviews,omitempty"`
+	Order               converge.WorkOrder `json:"order"`
+	CodemodOnly         bool               `json:"codemodOnly"`
+	Command             string             `json:"command,omitempty"`
+	Model               string             `json:"model,omitempty"`
+	Concurrency         int                `json:"concurrency,omitempty"`
+	MaxWaveFailPercent  int                `json:"maxWaveFailPercent,omitempty"`
+	MaxOpenHumanReviews int                `json:"maxOpenHumanReviews,omitempty"`
 }
 
 // FleetRolloutResult summarizes wave outcomes and any consolidated failure digest issue.
 type FleetRolloutResult struct {
-	Snapshot       RolloutStateSnapshot       `json:"snapshot"`
-	DigestIssueURL string                     `json:"digestIssueUrl,omitempty"`
-	Results        []RepoTaskResult           `json:"results"`
+	Snapshot       RolloutStateSnapshot         `json:"snapshot"`
+	DigestIssueURL string                       `json:"digestIssueUrl,omitempty"`
+	Results        []RepoTaskResult             `json:"results"`
 	Failures       []activities.WaveFailureItem `json:"failures,omitempty"`
 }
 
@@ -265,14 +265,18 @@ func PartitionCanaryWavesByGroup(repos []string, groupOf func(string) string) []
 	return waves
 }
 
+// DefaultFactoryRunConcurrency bounds the number of concurrent child RepoTaskWorkflows launched per batch.
+const DefaultFactoryRunConcurrency = 6
+
 // FactoryRunInput describes a dependency-ordered multi-repo ExecutionPlan run.
 type FactoryRunInput struct {
-	Order         converge.WorkOrder     `json:"order"`
-	EffectiveTier converge.AutonomyTier  `json:"effectiveTier"`
-	Steps         []converge.RepoStep    `json:"steps"`
-	CodemodOnly   bool                   `json:"codemodOnly"`
-	Command       string                 `json:"command,omitempty"`
-	Model         string                 `json:"model,omitempty"`
+	Order         converge.WorkOrder    `json:"order"`
+	EffectiveTier converge.AutonomyTier `json:"effectiveTier"`
+	Steps         []converge.RepoStep   `json:"steps"`
+	CodemodOnly   bool                  `json:"codemodOnly"`
+	Command       string                `json:"command,omitempty"`
+	Model         string                `json:"model,omitempty"`
+	Concurrency   int                   `json:"concurrency,omitempty"`
 }
 
 // FactoryRunResult summarizes a DAG execution, including cancelled downstream steps if an upstream failed.
@@ -345,57 +349,70 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 			continue
 		}
 
-		futures := make([]workflow.ChildWorkflowFuture, len(runnable))
-		subOrders := make([]converge.WorkOrder, len(runnable))
-		for i, step := range runnable {
-			subOrder := in.Order
-			subOrder.RunID = fmt.Sprintf("%s/%s", in.Order.RunID, step.RepoPath)
-			subOrder.TargetRepos = []string{step.RepoPath}
-			subOrders[i] = subOrder
-
-			cwo := workflow.ChildWorkflowOptions{
-				WorkflowID:        subOrder.RunID,
-				ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
-			}
-			cCtx := workflow.WithChildOptions(ctx, cwo)
-			futures[i] = workflow.ExecuteChildWorkflow(cCtx, RepoTaskWorkflow, RepoTaskInput{
-				Order:         subOrder,
-				RepoPath:      step.RepoPath,
-				EffectiveTier: in.EffectiveTier,
-				CodemodOnly:   in.CodemodOnly,
-				Command:       in.Command,
-				Model:         in.Model,
-			})
+		maxConcurrent := in.Concurrency
+		if maxConcurrent <= 0 {
+			maxConcurrent = DefaultFactoryRunConcurrency
 		}
 
-		for i, fut := range futures {
-			repo := runnable[i].RepoPath
-			var r RepoTaskResult
-			if err := fut.Get(ctx, &r); err != nil {
-				repoOutcome[repo] = "FAILED"
-				snap.Completed++
-				snap.Failed++
-				results = append(results, RepoTaskResult{
-					RunID:    subOrders[i].RunID,
-					RepoPath: repo,
-					Outcome:  "FAILED",
-					Reason:   err.Error(),
+		for start := 0; start < len(runnable); start += maxConcurrent {
+			end := start + maxConcurrent
+			if end > len(runnable) {
+				end = len(runnable)
+			}
+			batch := runnable[start:end]
+
+			futures := make([]workflow.ChildWorkflowFuture, len(batch))
+			subOrders := make([]converge.WorkOrder, len(batch))
+			for i, step := range batch {
+				subOrder := in.Order
+				subOrder.RunID = fmt.Sprintf("%s/%s", in.Order.RunID, step.RepoPath)
+				subOrder.TargetRepos = []string{step.RepoPath}
+				subOrders[i] = subOrder
+
+				cwo := workflow.ChildWorkflowOptions{
+					WorkflowID:        subOrder.RunID,
+					ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+				}
+				cCtx := workflow.WithChildOptions(ctx, cwo)
+				futures[i] = workflow.ExecuteChildWorkflow(cCtx, RepoTaskWorkflow, RepoTaskInput{
+					Order:         subOrder,
+					RepoPath:      step.RepoPath,
+					EffectiveTier: in.EffectiveTier,
+					CodemodOnly:   in.CodemodOnly,
+					Command:       in.Command,
+					Model:         in.Model,
 				})
-				continue
 			}
-			repoOutcome[repo] = r.Outcome
-			snap.Completed++
-			switch r.Outcome {
-			case "MERGED":
-				snap.Merged++
-			case "ESCALATED":
-				snap.Escalated++
-			case "CANCELLED":
-				snap.Cancelled++
-			case "FAILED":
-				snap.Failed++
+
+			for i, fut := range futures {
+				repo := batch[i].RepoPath
+				var r RepoTaskResult
+				if err := fut.Get(ctx, &r); err != nil {
+					repoOutcome[repo] = "FAILED"
+					snap.Completed++
+					snap.Failed++
+					results = append(results, RepoTaskResult{
+						RunID:    subOrders[i].RunID,
+						RepoPath: repo,
+						Outcome:  "FAILED",
+						Reason:   err.Error(),
+					})
+					continue
+				}
+				repoOutcome[repo] = r.Outcome
+				snap.Completed++
+				switch r.Outcome {
+				case "MERGED":
+					snap.Merged++
+				case "ESCALATED":
+					snap.Escalated++
+				case "CANCELLED":
+					snap.Cancelled++
+				case "FAILED":
+					snap.Failed++
+				}
+				results = append(results, r)
 			}
-			results = append(results, r)
 		}
 	}
 

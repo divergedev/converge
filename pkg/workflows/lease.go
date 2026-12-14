@@ -32,13 +32,13 @@ type LeaseHolder struct {
 
 // RepoWriteLeaseInput initializes or continues-as-new a RepoWriteLeaseWorkflow.
 type RepoWriteLeaseInput struct {
-	RepoPath          string        `json:"repoPath"`
-	LeaseTTL          time.Duration `json:"leaseTtl,omitempty"`
-	MaxEventsBeforeCAN int          `json:"maxEventsBeforeCan,omitempty"`
-	Epoch             uint64        `json:"epoch,omitempty"`
-	NextSeq           uint64        `json:"nextSeq,omitempty"`
-	Holder            *LeaseHolder  `json:"holder,omitempty"`
-	Waiters           []LeaseWaiter `json:"waiters,omitempty"`
+	RepoPath           string        `json:"repoPath"`
+	LeaseTTL           time.Duration `json:"leaseTtl,omitempty"`
+	MaxEventsBeforeCAN int           `json:"maxEventsBeforeCan,omitempty"`
+	Epoch              uint64        `json:"epoch,omitempty"`
+	NextSeq            uint64        `json:"nextSeq,omitempty"`
+	Holder             *LeaseHolder  `json:"holder,omitempty"`
+	Waiters            []LeaseWaiter `json:"waiters,omitempty"`
 }
 
 // LeaseWorkflowID returns the canonical deterministic workflow ID for a repo's write lease.

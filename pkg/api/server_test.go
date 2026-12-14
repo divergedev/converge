@@ -110,7 +110,7 @@ func (p stubControlFlagsProvider) GetControlFlags(context.Context) (activities.C
 func TestConnectRPC_ConvergeServiceLifecycleAndAuth(t *testing.T) {
 	ctrl := &spyController{}
 	srv := NewServer(Config{
-		AuthToken: "secret-api-tok",
+		AuthToken:  "secret-api-tok",
 		Controller: ctrl,
 		ControlFlags: stubControlFlagsProvider{
 			flags: activities.ControlFlags{Paused: false, AutoMergePaused: true},

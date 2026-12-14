@@ -251,7 +251,7 @@ func (g *GitLabProvider) UpdateChangeBody(ctx context.Context, repoPath, changeI
 func (g *GitLabProvider) AtomicMerge(ctx context.Context, repoPath, changeID, expectedHeadSHA string) error {
 	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/merge")
 	payload := map[string]interface{}{
-		"sha":                        expectedHeadSHA,
+		"sha":                         expectedHeadSHA,
 		"should_remove_source_branch": true,
 	}
 	err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, endpoint, g.headers(), payload, nil)

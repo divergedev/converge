@@ -53,13 +53,13 @@ type DiffInspector interface {
 
 // ChangeStatusResult captures the current CI + review state for a draft pull/merge request.
 type ChangeStatusResult struct {
-	CIFinished       bool                    `json:"ciFinished"`
-	CIGreen          bool                    `json:"ciGreen"`
-	CIDiagnostic     string                  `json:"ciDiagnostic,omitempty"`
-	CIFailureDigest  string                  `json:"ciFailureDigest,omitempty"`
-	LiveMergeState   converge.MergeState     `json:"liveMergeState"`
-	HasReviewDecision bool                   `json:"hasReviewDecision"`
-	Review           converge.ReviewDecision `json:"review"`
+	CIFinished        bool                    `json:"ciFinished"`
+	CIGreen           bool                    `json:"ciGreen"`
+	CIDiagnostic      string                  `json:"ciDiagnostic,omitempty"`
+	CIFailureDigest   string                  `json:"ciFailureDigest,omitempty"`
+	LiveMergeState    converge.MergeState     `json:"liveMergeState"`
+	HasReviewDecision bool                    `json:"hasReviewDecision"`
+	Review            converge.ReviewDecision `json:"review"`
 }
 
 // ChangeStatusPoller queries VCS + judge status for fallback polling when webhooks lag.

@@ -46,11 +46,11 @@ type recordedCall struct {
 }
 
 type fakeTemporal struct {
-	execs      []recordedCall
-	execErr    error
-	signals    []recordedCall
-	querySnap  interface{}
-	queryErr   error
+	execs     []recordedCall
+	execErr   error
+	signals   []recordedCall
+	querySnap interface{}
+	queryErr  error
 }
 
 func (f *fakeTemporal) ExecuteWorkflow(ctx context.Context, options sdkclient.StartWorkflowOptions, workflow interface{}, args ...interface{}) (sdkclient.WorkflowRun, error) {
