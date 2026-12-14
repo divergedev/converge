@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Converge Control Plane</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">CV</span>
+        <div>
+          <h1>Converge Control Plane</h1>
+          <p class="subtitle">Proof-carrying ConnectRPC &amp; MCP operator console</p>
+        </div>
+      </div>
+
+      <div class="status-strip" aria-label="Control-plane status">
+        <span id="conn-badge" class="badge badge-neutral">Disconnected</span>
+        <span id="paused-badge" class="badge badge-neutral">Paused: —</span>
+        <span id="automerge-badge" class="badge badge-neutral">Auto-Merge Paused: —</span>
+        <button id="refresh-flags-btn" type="button" class="btn btn-secondary">Refresh</button>
+      </div>
+    </div>
+
+    <form id="auth-form" class="auth-bar" novalidate>
+      <div class="auth-field">
+        <label for="bearer-token">Bearer Token</label>
+        <span id="bearer-token-hint" class="hint">Held in page memory only; never saved to browser storage.</span>
+        <input
+          id="bearer-token"
+          name="token"
+          type="password"
+          required
+          autocomplete="off"
+          placeholder="Enter Converge API bearer token"
+          aria-describedby="bearer-token-hint"
+          data-error="bearer-token-error"
+        >
+        <div id="bearer-token-error" class="error-msg">
+          <span role="img" aria-label="Error">!</span> Enter a bearer token before calling authenticated endpoints.
+        </div>
+      </div>
+      <div class="auth-actions">
+        <button id="connect-btn" type="submit" class="btn btn-primary">Connect</button>
+        <button id="clear-token-btn" type="button" class="btn btn-ghost">Clear</button>
+      </div>
+    </form>
+  </header>
+
+  <main class="container">
+    <div class="tablist" role="tablist" aria-label="Control plane views">
+      <button id="tab-inspect" type="button" role="tab" aria-selected="true" aria-controls="panel-inspect" tabindex="0">Inspect</button>
+      <button id="tab-submit" type="button" role="tab" aria-selected="false" aria-controls="panel-submit" tabindex="-1">Submit</button>
+      <button id="tab-abort" type="button" role="tab" aria-selected="false" aria-controls="panel-abort" tabindex="-1">Abort &amp; Cleanup</button>
+      <button id="tab-mcp" type="button" role="tab" aria-selected="false" aria-controls="panel-mcp" tabindex="-1">MCP Tools</button>
+    </div>
+
+    <section id="panel-inspect" class="card" role="tabpanel" aria-labelledby="tab-inspect">
+      <h2>Workflow Snapshot Inspector</h2>
+      <form id="inspect-form" class="form-grid" novalidate>
+        <div class="field">
+          <label for="inspect-kind">Query Kind</label>
+          <span id="inspect-kind-hint" class="hint">Select RepoTask or FleetRollout snapshot query.</span>
+          <select id="inspect-kind" name="kind" aria-describedby="inspect-kind-hint">
+            <option value="task">RepoTask (GetTaskStatus)</option>
+            <option value="rollout">FleetRollout (GetRolloutStatus)</option>
+          </select>
+        </div>
+
+        <div class="field field-wide">
+          <label for="inspect-workflow-id">Workflow ID</label>
+          <span id="inspect-workflow-id-hint" class="hint">Example: converge-task-run-1 or converge-fleet-wave-1</span>
+          <input
+            id="inspect-workflow-id"
+            name="workflowId"
+            type="text"
+            required
+            placeholder="converge-task-run-1"
+            aria-describedby="inspect-workflow-id-hint"
+            data-error="inspect-workflow-id-error"
+          >
+          <div id="inspect-workflow-id-error" class="error-msg">
+            <span role="img" aria-label="Error">!</span> Workflow ID is required.
+          </div>
+        </div>
+
+        <div class="field-actions">
+          <button type="submit" class="btn btn-primary">Fetch Status</button>
+          <label class="checkbox-inline">
+            <input id="inspect-autopoll" type="checkbox">
+            Auto-poll every 5s
+          </label>
+          <button id="inspect-abort-btn" type="button" class="btn btn-danger">Abort Active Task</button>
+        </div>
+      </form>
+
+      <div id="recent-workflows-wrap" class="recent-wrap" hidden>
+        <span class="hint">Recent session workflows:</span>
+        <div id="recent-workflows" class="chips"></div>
+      </div>
+
+      <p id="inspect-status" class="status-line" aria-live="polite"></p>
+      <div id="inspect-metrics" class="metrics-grid" hidden></div>
+      <pre id="inspect-output" class="code-output" aria-label="Snapshot JSON response">{}</pre>
+    </section>
+
+    <section id="panel-submit" class="card" role="tabpanel" aria-labelledby="tab-submit" hidden>
+      <div class="section-head">
+        <h2>Submit Work Order</h2>
+        <button id="toggle-raw-submit-btn" type="button" class="btn btn-secondary" aria-pressed="false">Raw JSON Mode</button>
+      </div>
+
+      <form id="submit-structured-form" class="form-grid" novalidate>
+        <div class="field">
+          <label for="submit-run-id">Run ID</label>
+          <span id="submit-run-id-hint" class="hint">Idempotency workflow key (e.g. cve-2026-001).</span>
+          <input
+            id="submit-run-id"
+            name="runId"
+            type="text"
+            required
+            placeholder="run-101"
+            aria-describedby="submit-run-id-hint"
+            data-error="submit-run-id-error"
+          >
+          <div id="submit-run-id-error" class="error-msg">
+            <span role="img" aria-label="Error">!</span> Run ID is required.
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="submit-repo-path">Repo Path</label>
+          <span id="submit-repo-path-hint" class="hint">Namespace/repository path (e.g. org/service).</span>
+          <input
+            id="submit-repo-path"
+            name="repoPath"
+            type="text"
+            required
+            placeholder="org/payments-service"
+            aria-describedby="submit-repo-path-hint"
+            data-error="submit-repo-path-error"
+          >
+          <div id="submit-repo-path-error" class="error-msg">
+            <span role="img" aria-label="Error">!</span> Repo Path is required.
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="submit-tier">Autonomy Tier</label>
+          <span id="submit-tier-hint" class="hint">Controls verification strictness and auto-merge ceiling.</span>
+          <select id="submit-tier" name="tier" aria-describedby="submit-tier-hint">
+            <option value="AUTONOMY_TIER_0_AUTOMATED">Tier 0 (Automated)</option>
+            <option value="AUTONOMY_TIER_1_SCOPED" selected>Tier 1 (Scoped)</option>
+            <option value="AUTONOMY_TIER_2_MULTI_REPO">Tier 2 (Multi-Repo)</option>
+            <option value="AUTONOMY_TIER_3_HIGH_ASSURANCE">Tier 3 (High Assurance)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="submit-priority">Priority</label>
+          <span id="submit-priority-hint" class="hint">Scheduling priority tier.</span>
+          <select id="submit-priority" name="priority" aria-describedby="submit-priority-hint">
+            <option value="PRIORITY_P0_SECURITY">P0 Security</option>
+            <option value="PRIORITY_P1_FLEET">P1 Fleet</option>
+            <option value="PRIORITY_P2_PRODUCT" selected>P2 Product</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="submit-team">Team</label>
+          <span id="submit-team-hint" class="hint">Logical owning team matched in policy config.</span>
+          <input id="submit-team" name="team" type="text" placeholder="platform" aria-describedby="submit-team-hint">
+        </div>
+
+        <div class="field">
+          <label for="submit-driver">Builder Driver</label>
+          <span id="submit-driver-hint" class="hint">Optional runner override (e.g. codemod, claude, codex).</span>
+          <input id="submit-driver" name="driver" type="text" placeholder="codemod" aria-describedby="submit-driver-hint">
+        </div>
+
+        <div class="field">
+          <label for="submit-budget">Budget (USD cents)</label>
+          <span id="submit-budget-hint" class="hint">Maximum spend cap enforced by egress nonce budget.</span>
+          <input id="submit-budget" name="budgetCentsUsd" type="number" min="0" step="1" value="100" aria-describedby="submit-budget-hint">
+        </div>
+
+        <div class="field">
+          <label for="submit-intent">Intent Summary</label>
+          <span id="submit-intent-hint" class="hint">Clean human-readable summary of desired change (scanned by DLP).</span>
+          <input
+            id="submit-intent"
+            name="intentSummary"
+            type="text"
+            required
+            placeholder="Upgrade dependency cleanly"
+            aria-describedby="submit-intent-hint"
+            data-error="submit-intent-error"
+          >
+          <div id="submit-intent-error" class="error-msg">
+            <span role="img" aria-label="Error">!</span> Intent Summary is required.
+          </div>
+        </div>
+
+        <div class="field field-full">
+          <label for="submit-command">Sandbox Command</label>
+          <span id="submit-command-hint" class="hint">Optional shell command or prompt instruction executed inside the sandbox.</span>
+          <textarea id="submit-command" name="command" rows="2" placeholder="make test" aria-describedby="submit-command-hint"></textarea>
+        </div>
+
+        <div class="field-actions field-full">
+          <label class="checkbox-inline">
+            <input id="submit-auto-merge" type="checkbox">
+            Allow Auto-Merge
+          </label>
+          <label class="checkbox-inline">
+            <input id="submit-codemod-only" type="checkbox">
+            Codemod Only (zero LLM turns)
+          </label>
+        </div>
+
+        <details class="details-panel field-full">
+          <summary>Advanced / Fixup &amp; Pool Options</summary>
+          <div class="form-grid details-body">
+            <div class="field">
+              <label for="submit-existing-change-id">Existing Change ID</label>
+              <span id="submit-existing-change-hint" class="hint">Optional PR/MR ID for in-place fixup iterations.</span>
+              <input id="submit-existing-change-id" type="text" placeholder="142" aria-describedby="submit-existing-change-hint">
+            </div>
+            <div class="field">
+              <label for="submit-existing-branch">Existing Branch</label>
+              <span id="submit-existing-branch-hint" class="hint">Branch associated with Existing Change ID.</span>
+              <input id="submit-existing-branch" type="text" placeholder="converge/run-101" aria-describedby="submit-existing-branch-hint">
+            </div>
+            <div class="field">
+              <label for="submit-expected-sha">Expected Head SHA</label>
+              <span id="submit-expected-sha-hint" class="hint">CAS guard against concurrent human commits.</span>
+              <input id="submit-expected-sha" type="text" placeholder="abcdef123456" aria-describedby="submit-expected-sha-hint">
+            </div>
+            <div class="field">
+              <label for="submit-pool-ref">Sandbox Pool Ref</label>
+              <span id="submit-pool-ref-hint" class="hint">Warm sandbox pool template name.</span>
+              <input id="submit-pool-ref" type="text" placeholder="sandbox-go" aria-describedby="submit-pool-ref-hint">
+            </div>
+            <div class="field field-full">
+              <label for="submit-fix-instructions">Fix Instructions</label>
+              <span id="submit-fix-instructions-hint" class="hint">Targeted instructions for follow-up repair runs.</span>
+              <textarea id="submit-fix-instructions" rows="2" placeholder="Address failing unit test..." aria-describedby="submit-fix-instructions-hint"></textarea>
+            </div>
+          </div>
+        </details>
+
+        <div class="field-actions field-full">
+          <button type="submit" class="btn btn-primary">Dispatch Work Order</button>
+        </div>
+      </form>
+
+      <form id="submit-raw-form" class="form-grid" hidden novalidate>
+        <div class="field field-full">
+          <label for="submit-raw-json">SubmitWorkOrderRequest JSON</label>
+          <span id="submit-raw-json-hint" class="hint">Valid ConnectRPC JSON matching proto SubmitWorkOrderRequest (task, fleet, or factory).</span>
+          <textarea
+            id="submit-raw-json"
+            rows="12"
+            required
+            aria-describedby="submit-raw-json-hint"
+            data-error="submit-raw-json-error"
+          >{
+  "task": {
+    "order": {
+      "runId": "run-101",
+      "tier": "AUTONOMY_TIER_1_SCOPED",
+      "priority": "PRIORITY_P2_PRODUCT",
+      "team": "platform",
+      "intentSummary": "Update dependency",
+      "budgetCentsUsd": 100
+    },
+    "repoPath": "org/service"
+  }
+}</textarea>
+          <div id="submit-raw-json-error" class="error-msg">
+            <span role="img" aria-label="Error">!</span> Provide a valid SubmitWorkOrderRequest JSON object.
+          </div>
+        </div>
+        <div class="field-actions field-full">
+          <button type="submit" class="btn btn-primary">Dispatch Raw JSON</button>
+        </div>
+      </form>
+
+      <div id="submit-result-bar" class="result-bar" hidden>
+        <span id="submit-result-text"></span>
+        <button id="jump-to-inspect-btn" type="button" class="btn btn-secondary">Inspect Workflow</button>
+      </div>
+      <pre id="submit-output" class="code-output" aria-label="Submit response">{}</pre>
+    </section>
+
+    <section id="panel-abort" class="split-grid" role="tabpanel" aria-labelledby="tab-abort" hidden>
+      <div class="card">
+        <h2>Abort Active Task</h2>
+        <p class="hint">Signals a running workflow to cancel immediately and record an abort reason.</p>
+        <form id="abort-task-form" class="form-stack" novalidate>
+          <div class="field">
+            <label for="abort-task-wf-id">Workflow ID</label>
+            <span id="abort-task-wf-hint" class="hint">Active RepoTask or FleetRollout workflow ID.</span>
+            <input
+              id="abort-task-wf-id"
+              type="text"
+              required
+              placeholder="converge-task-run-1"
+              aria-describedby="abort-task-wf-hint"
+              data-error="abort-task-wf-error"
+            >
+            <div id="abort-task-wf-error" class="error-msg">
+              <span role="img" aria-label="Error">!</span> Workflow ID is required.
+            </div>
+          </div>
+          <div class="field">
+            <label for="abort-task-reason">Reason</label>
+            <span id="abort-task-reason-hint" class="hint">Recorded in audit &amp; status metadata.</span>
+            <input id="abort-task-reason" type="text" value="operator_abort" aria-describedby="abort-task-reason-hint">
+          </div>
+          <div class="field">
+            <label for="abort-task-actor">Actor</label>
+            <span id="abort-task-actor-hint" class="hint">Operator identity requesting cancellation.</span>
+            <input id="abort-task-actor" type="text" value="web-ui" aria-describedby="abort-task-actor-hint">
+          </div>
+          <button type="submit" class="btn btn-danger">Signal AbortTask</button>
+        </form>
+        <pre id="abort-task-output" class="code-output" aria-label="AbortTask response">{}</pre>
+      </div>
+
+      <div class="card">
+        <h2>Cleanup Completed / Escalated Change</h2>
+        <p class="hint">Closes an open draft/change and deletes its non-default factory branch via AbortChangeWorkflow.</p>
+        <form id="abort-change-form" class="form-stack" novalidate>
+          <div class="field">
+            <label for="abort-change-repo">Repo Path</label>
+            <span id="abort-change-repo-hint" class="hint">Target repository path (e.g. org/service).</span>
+            <input
+              id="abort-change-repo"
+              type="text"
+              required
+              placeholder="org/service"
+              aria-describedby="abort-change-repo-hint"
+              data-error="abort-change-repo-error"
+            >
+            <div id="abort-change-repo-error" class="error-msg">
+              <span role="img" aria-label="Error">!</span> Repo Path is required.
+            </div>
+          </div>
+          <div class="field">
+            <label for="abort-change-id">Change ID</label>
+            <span id="abort-change-id-hint" class="hint">Pull request or merge request ID/IID.</span>
+            <input
+              id="abort-change-id"
+              type="text"
+              required
+              placeholder="42"
+              aria-describedby="abort-change-id-hint"
+              data-error="abort-change-id-error"
+            >
+            <div id="abort-change-id-error" class="error-msg">
+              <span role="img" aria-label="Error">!</span> Change ID is required.
+            </div>
+          </div>
+          <div class="field">
+            <label for="abort-change-branch">Branch</label>
+            <span id="abort-change-branch-hint" class="hint">Optional factory branch to delete when safe.</span>
+            <input id="abort-change-branch" type="text" placeholder="converge/run-1" aria-describedby="abort-change-branch-hint">
+          </div>
+          <div class="field">
+            <label for="abort-change-run-id">Run ID</label>
+            <span id="abort-change-run-id-hint" class="hint">Optional work-order run ID for audit correlation.</span>
+            <input id="abort-change-run-id" type="text" placeholder="cleanup-42" aria-describedby="abort-change-run-id-hint">
+          </div>
+          <div class="field">
+            <label for="abort-change-reason">Reason</label>
+            <span id="abort-change-reason-hint" class="hint">Explanation written to WORM audit record.</span>
+            <input id="abort-change-reason" type="text" value="superseded" aria-describedby="abort-change-reason-hint">
+          </div>
+          <div class="field">
+            <label for="abort-change-actor">Actor</label>
+            <span id="abort-change-actor-hint" class="hint">Operator identity requesting cleanup.</span>
+            <input id="abort-change-actor" type="text" value="web-ui" aria-describedby="abort-change-actor-hint">
+          </div>
+          <button type="submit" class="btn btn-danger">Dispatch AbortChange</button>
+        </form>
+        <pre id="abort-change-output" class="code-output" aria-label="AbortChange response">{}</pre>
+      </div>
+    </section>
+
+    <section id="panel-mcp" class="card" role="tabpanel" aria-labelledby="tab-mcp" hidden>
+      <div class="section-head">
+        <h2>MCP Tools Explorer (<code>POST /mcp</code>)</h2>
+        <button id="mcp-load-btn" type="button" class="btn btn-primary">Initialize &amp; Load Tools</button>
+      </div>
+
+      <p id="mcp-status" class="status-line" aria-live="polite"></p>
+
+      <div class="form-grid">
+        <div class="field">
+          <label for="mcp-tool-select">Tool</label>
+          <span id="mcp-tool-select-hint" class="hint">Tools exposed by proto2mcp ConvergeService bridge.</span>
+          <select id="mcp-tool-select" aria-describedby="mcp-tool-select-hint">
+            <option value="">Load tools first…</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="mcp-tool-desc">Description</label>
+          <span id="mcp-tool-desc-hint" class="hint">Tool summary returned by tools/list.</span>
+          <input id="mcp-tool-desc" type="text" readonly placeholder="Select a tool" aria-describedby="mcp-tool-desc-hint">
+        </div>
+
+        <div class="field field-full">
+          <label for="mcp-tool-schema">Input Schema</label>
+          <span id="mcp-tool-schema-hint" class="hint">Read-only JSON Schema advertised by the MCP server.</span>
+          <textarea id="mcp-tool-schema" rows="6" readonly aria-describedby="mcp-tool-schema-hint">{}</textarea>
+        </div>
+      </div>
+
+      <form id="mcp-call-form" class="form-stack" novalidate>
+        <div class="field">
+          <label for="mcp-tool-args">Arguments JSON</label>
+          <span id="mcp-tool-args-hint" class="hint">JSON object passed to tools/call.</span>
+          <textarea
+            id="mcp-tool-args"
+            rows="6"
+            required
+            aria-describedby="mcp-tool-args-hint"
+            data-error="mcp-tool-args-error"
+          >{}</textarea>
+          <div id="mcp-tool-args-error" class="error-msg">
+            <span role="img" aria-label="Error">!</span> Provide a valid JSON object for tool arguments.
+          </div>
+        </div>
+        <div class="field-actions">
+          <button id="mcp-invoke-btn" type="submit" class="btn btn-primary">Invoke Tool</button>
+        </div>
+      </form>
+
+      <pre id="mcp-output" class="code-output" aria-label="MCP tool call response">{}</pre>
+    </section>
+  </main>
+
+  <dialog id="confirm-dialog" aria-labelledby="confirm-dialog-title">
+    <h1 id="confirm-dialog-title">Confirm Action</h1>
+    <p id="confirm-dialog-message" class="dialog-body"></p>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
+      <button type="submit" value="confirm" class="btn btn-danger">Confirm</button>
+    </form>
+  </dialog>
+</body>
+</html>

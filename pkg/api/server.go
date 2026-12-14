@@ -102,7 +102,7 @@ func NewServer(cfg Config) *Server {
 }
 
 // Register mounts the ConnectRPC ConvergeService handler, /mcp JSON-RPC endpoint,
-// and legacy POST /api/v1/workorders onto mux.
+// embedded Converge Web UI (/ui/), and legacy POST /api/v1/workorders onto mux.
 func (s *Server) Register(mux *http.ServeMux) {
 	if mux == nil {
 		return
@@ -110,6 +110,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	path, handler := convergev1connect.NewConvergeServiceHandler(s)
 	mux.Handle(path, handler)
 	mux.Handle("/mcp", s.MCPHTTPHandler())
+	mux.Handle("/ui/", http.StripPrefix("/ui", s.UIHandler()))
 	mux.Handle("/api/v1/workorders", s.LegacyWorkOrderHandler())
 }
 
