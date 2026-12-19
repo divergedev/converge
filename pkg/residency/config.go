@@ -89,10 +89,11 @@ type ConnectorEgressPolicy struct {
 
 // LLMEgressPolicy enforces intra-region LLM endpoints and cache key isolation.
 type LLMEgressPolicy struct {
-	AllowedEndpoints       []string `yaml:"allowed_endpoints" json:"allowed_endpoints"`
-	AllowedFallbackRegions []string `yaml:"allowed_fallback_regions" json:"allowed_fallback_regions"`
-	ForbidGlobalLocation   bool     `yaml:"forbid_global_location" json:"forbid_global_location"`
-	CacheKeyScope          string   `yaml:"cache_key_scope" json:"cache_key_scope"`
+	AllowedEndpoints         []string `yaml:"allowed_endpoints" json:"allowed_endpoints"`
+	AllowedFallbackRegions   []string `yaml:"allowed_fallback_regions" json:"allowed_fallback_regions"`
+	ForbidGlobalLocation     bool     `yaml:"forbid_global_location" json:"forbid_global_location"`
+	CacheKeyScope            string   `yaml:"cache_key_scope" json:"cache_key_scope"`
+	AllowMultimodalLLMInputs *bool    `yaml:"allow_multimodal_llm_inputs,omitempty" json:"allow_multimodal_llm_inputs,omitempty"`
 }
 
 // ObservabilityResidencyConfig governs cross-region telemetry exports.

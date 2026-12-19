@@ -32,6 +32,8 @@ var (
 	ErrTokenExpired = errors.New("token expired")
 	// ErrInvalidVaultKey is returned when the token vault encryption key is missing or not 32 bytes.
 	ErrInvalidVaultKey = errors.New("auth: token vault key must be 32 bytes")
+	// ErrBulkRevokeUnsupported is returned when the backing TokenBlobStore does not support bulk connector revocation.
+	ErrBulkRevokeUnsupported = errors.New("auth: token blob store does not support bulk connector revocation")
 )
 
 // TokenBlobRecord stores an encrypted delegated OAuth token envelope bound to (principal, connector, data_region).
@@ -66,6 +68,19 @@ type MetadataTokenVault interface {
 	TokenVault
 	ListConnectedMetadata(ctx context.Context, principalID, dataRegion string) ([]ConnectedTokenMetadata, error)
 }
+
+// BulkRevokeTokenBlobStore optionally extends TokenBlobStore with emergency connector-wide revocation.
+type BulkRevokeTokenBlobStore interface {
+	DeleteTokenBlobsByConnector(ctx context.Context, dataRegion, connector string) (int64, error)
+}
+
+// BulkRevokeTokenVault optionally extends TokenVault with emergency connector-wide revocation.
+type BulkRevokeTokenVault interface {
+	TokenVault
+	RevokeConnectorTokens(ctx context.Context, dataRegion, connector string) (int64, error)
+}
+
+var _ BulkRevokeTokenVault = (*EncryptedTokenVault)(nil)
 
 // DeriveVaultKey deterministically derives a 32-byte AES-256 key from a non-empty secret string.
 func DeriveVaultKey(secret string) []byte {
@@ -293,6 +308,23 @@ func (v *EncryptedTokenVault) DeleteConnectorToken(ctx context.Context, principa
 		return err
 	}
 	return v.store.DeleteTokenBlob(ctx, principalID, dataRegion, connector)
+}
+
+// RevokeConnectorTokens deletes all stored delegated OAuth tokens for connector, optionally scoped to dataRegion.
+func (v *EncryptedTokenVault) RevokeConnectorTokens(ctx context.Context, dataRegion, connector string) (int64, error) {
+	dataRegion = strings.ToLower(strings.TrimSpace(dataRegion))
+	connector = strings.TrimSpace(connector)
+	if connector == "" {
+		return 0, errors.New("auth: connector is required")
+	}
+	if strings.ContainsRune(dataRegion, '\x00') || strings.ContainsRune(connector, '\x00') {
+		return 0, errors.New("auth: NUL bytes are forbidden in vault keys")
+	}
+	bulk, ok := v.store.(BulkRevokeTokenBlobStore)
+	if !ok {
+		return 0, ErrBulkRevokeUnsupported
+	}
+	return bulk.DeleteTokenBlobsByConnector(ctx, dataRegion, connector)
 }
 
 // ListConnected returns sorted active (non-expired) connector IDs for principalID in dataRegion.

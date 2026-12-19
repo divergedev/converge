@@ -316,3 +316,15 @@ func containsFold(items []string, target string) bool {
 	}
 	return false
 }
+
+// AllowMultimodalLLM reports whether binary/image/multimodal payloads may be sent to LLM planners.
+// When unset explicitly, sovereign cells default to false and non-sovereign cells default to true.
+func AllowMultimodalLLM(cfg *ResidencyConfig) bool {
+	if cfg == nil {
+		return true
+	}
+	if cfg.Connectors.LLMEgress.AllowMultimodalLLMInputs != nil {
+		return *cfg.Connectors.LLMEgress.AllowMultimodalLLMInputs
+	}
+	return cfg.Mode != ModeSovereignCell
+}

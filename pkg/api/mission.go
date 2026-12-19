@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -1435,26 +1436,41 @@ func (s *Server) applyPlannerTurn(ctx context.Context, m *index.MissionRecord, a
 		}
 	}
 
+	allowMultimodal := residency.AllowMultimodalLLM(s.cfg.Residency)
 	planMsgs := make([]planner.PlanMessage, 0, len(msgs))
 	for _, mm := range msgs {
+		body := mm.BodyMarkdown
+		if !allowMultimodal {
+			body = scrubMultimodalDataURIs(body)
+		}
 		planMsgs = append(planMsgs, planner.PlanMessage{
 			Role:         mm.Role,
-			BodyMarkdown: mm.BodyMarkdown,
+			BodyMarkdown: body,
 		})
 	}
 	ingestSources := make([]ingest.SourceSnapshot, 0, len(sources))
 	for _, src := range sources {
-		ingestSources = append(ingestSources, ingest.SourceSnapshot{
+		summary := src.SanitizedSummary
+		if !allowMultimodal {
+			summary = scrubMultimodalDataURIs(summary)
+		}
+		snap := ingest.SourceSnapshot{
 			ID:               src.ID,
 			Kind:             ingest.SourceKind(src.Kind),
 			CanonicalURI:     src.CanonicalURI,
 			ExternalRevision: src.ExternalRevision,
 			ContentSHA256:    src.ContentSHA256,
 			Title:            src.Title,
-			SanitizedSummary: src.SanitizedSummary,
+			SanitizedSummary: summary,
 			FetchedBy:        src.FetchedBy,
 			FetchedAt:        src.FetchedAt,
-		})
+		}
+		if !allowMultimodal {
+			snap.ArtifactData = nil
+			snap.ArtifactContentType = ""
+			snap.RawFramedText = scrubMultimodalDataURIs(snap.RawFramedText)
+		}
+		ingestSources = append(ingestSources, snap)
 	}
 
 	planResp, err := s.effectiveSpecPlanner().PlanTurn(ctx, planner.PlanRequest{
@@ -1473,6 +1489,9 @@ func (s *Server) applyPlannerTurn(ctx context.Context, m *index.MissionRecord, a
 		Feedback:      feedback,
 	})
 	if err != nil {
+		return out, err
+	}
+	if err := s.clampPlannerOutput(ctx, m, &planResp); err != nil {
 		return out, err
 	}
 
@@ -1522,6 +1541,163 @@ func (s *Server) applyPlannerTurn(ctx context.Context, m *index.MissionRecord, a
 	out.specRec = specRec
 	out.payload = payload
 	return out, nil
+}
+
+var multimodalDataURIRe = regexp.MustCompile(`(?i)data:(?:image/[a-z0-9.+-]+|application/pdf|application/octet-stream)(?:;[a-z0-9=.+-]+)*;base64,[A-Za-z0-9+/=_-]+`)
+
+const multimodalRedactedPlaceholder = "[multimodal-content-redacted-by-residency-policy]"
+
+func scrubMultimodalDataURIs(s string) string {
+	if s == "" || !strings.Contains(strings.ToLower(s), "data:") {
+		return s
+	}
+	return multimodalDataURIRe.ReplaceAllString(s, multimodalRedactedPlaceholder)
+}
+
+func (s *Server) clampPlannerOutput(ctx context.Context, m *index.MissionRecord, resp *planner.PlanResponse) error {
+	if resp == nil {
+		return nil
+	}
+	mutated := false
+
+	allowedMissionRepos := make(map[string]bool, len(m.TargetRepos))
+	for _, raw := range m.TargetRepos {
+		if r := strings.TrimSpace(raw); r != "" {
+			allowedMissionRepos[r] = true
+		}
+	}
+
+	repoAllowed := func(repo string) bool {
+		if len(allowedMissionRepos) > 0 {
+			return allowedMissionRepos[repo]
+		}
+		if s.cfg.Residency != nil && s.cfg.Directory != nil {
+			rs, err := s.cfg.Directory.ResolveRepoScope(ctx, repo)
+			if err != nil {
+				return false
+			}
+			if err := residency.CheckRepoRegion(s.cfg.Residency, rs.DataRegion); err != nil {
+				return false
+			}
+		}
+		return true
+	}
+
+	// 1. Clamp DraftSpec.TargetRepos.
+	filteredRepos := make([]string, 0, len(resp.DraftSpec.TargetRepos))
+	seenRepos := make(map[string]bool, len(resp.DraftSpec.TargetRepos))
+	for _, raw := range resp.DraftSpec.TargetRepos {
+		r := strings.TrimSpace(raw)
+		if r == "" || seenRepos[r] {
+			mutated = true
+			continue
+		}
+		if !repoAllowed(r) {
+			mutated = true
+			continue
+		}
+		seenRepos[r] = true
+		filteredRepos = append(filteredRepos, r)
+	}
+	if len(allowedMissionRepos) > 0 && len(filteredRepos) == 0 {
+		filteredRepos = slices.Clone(m.TargetRepos)
+		mutated = true
+	}
+	if !slices.Equal(resp.DraftSpec.TargetRepos, filteredRepos) {
+		resp.DraftSpec.TargetRepos = filteredRepos
+		mutated = true
+	}
+
+	// 2. Clamp Plan.Steps and prune dropped step IDs from DependsOn.
+	if len(resp.Plan.Steps) > 0 {
+		keptSteps := make([]planner.ExecutionStep, 0, len(resp.Plan.Steps))
+		keptIDs := make(map[string]bool, len(resp.Plan.Steps))
+		for _, step := range resp.Plan.Steps {
+			repo := strings.TrimSpace(step.RepoPath)
+			if repo != "" && !repoAllowed(repo) {
+				mutated = true
+				continue
+			}
+			keptSteps = append(keptSteps, step)
+			if id := strings.TrimSpace(step.StepID); id != "" {
+				keptIDs[id] = true
+			}
+		}
+		for i := range keptSteps {
+			if len(keptSteps[i].DependsOn) == 0 {
+				continue
+			}
+			deps := make([]string, 0, len(keptSteps[i].DependsOn))
+			for _, dep := range keptSteps[i].DependsOn {
+				d := strings.TrimSpace(dep)
+				if d == "" || !keptIDs[d] {
+					mutated = true
+					continue
+				}
+				deps = append(deps, dep)
+			}
+			if !slices.Equal(keptSteps[i].DependsOn, deps) {
+				keptSteps[i].DependsOn = deps
+				mutated = true
+			}
+		}
+		if len(keptSteps) != len(resp.Plan.Steps) {
+			resp.Plan.Steps = keptSteps
+			mutated = true
+		}
+	}
+
+	// 3. Enforce autonomy tier floor across mission and all referenced repos.
+	minTier := parseMissionTierString(m.Tier)
+	uniqueRepos := make([]string, 0, len(m.TargetRepos)+len(resp.DraftSpec.TargetRepos)+len(resp.Plan.Steps))
+	seenTierRepos := make(map[string]bool)
+	addRepo := func(raw string) {
+		r := strings.TrimSpace(raw)
+		if r == "" || seenTierRepos[r] {
+			return
+		}
+		seenTierRepos[r] = true
+		uniqueRepos = append(uniqueRepos, r)
+	}
+	for _, r := range m.TargetRepos {
+		addRepo(r)
+	}
+	for _, r := range resp.DraftSpec.TargetRepos {
+		addRepo(r)
+	}
+	for _, step := range resp.Plan.Steps {
+		addRepo(step.RepoPath)
+	}
+
+	if s.cfg.Directory != nil {
+		isSovereign := s.cfg.Residency != nil && s.cfg.Residency.Mode == residency.ModeSovereignCell
+		for _, repo := range uniqueRepos {
+			rs, err := s.cfg.Directory.ResolveRepoScope(ctx, repo)
+			if err != nil {
+				if isSovereign {
+					return fmt.Errorf("resolve repo scope for %s: %w", repo, err)
+				}
+				continue
+			}
+			if rs.TierFloor > minTier {
+				minTier = rs.TierFloor
+			}
+		}
+	}
+	if resp.Plan.EffectiveTier < minTier {
+		resp.Plan.EffectiveTier = minTier
+		mutated = true
+	}
+	if resp.Plan.EffectiveTier >= converge.AutonomyTier2MultiRepo && !resp.Plan.RequiresHumanPlanAck {
+		resp.Plan.RequiresHumanPlanAck = true
+		mutated = true
+	}
+
+	// 4. Recompute canonical SpecSHA256 if clamping modified DraftSpec/Plan or hash is empty.
+	if mutated || strings.TrimSpace(resp.DraftSpec.SpecSHA256) == "" {
+		resp.DraftSpec.SpecSHA256 = planner.ComputeSpecSHA256(resp.DraftSpec, resp.Plan)
+	}
+	return nil
 }
 
 func (s *Server) buildMissionDetail(ctx context.Context, scope auth.ReadScope, missionID string) (*convergev1.MissionDetail, *connect.Error) {

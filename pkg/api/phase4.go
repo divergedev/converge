@@ -99,7 +99,7 @@ func (s *Server) ProposeFactoryRule(ctx context.Context, req *connect.Request[co
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 
-	var team, tenantID, env, dataRegion, vis string
+	var team, tenantID, env, dataRegion, vis, sourceTenant string
 	targetRepo := strings.TrimSpace(msg.GetTargetRepo())
 	var authChecks []auth.AuthzRequest
 
@@ -115,8 +115,12 @@ func (s *Server) ProposeFactoryRule(ctx context.Context, req *connect.Request[co
 			}
 			return nil, connect.NewError(connect.CodeInternal, mErr)
 		}
+		if strings.EqualFold(strings.TrimSpace(m.Visibility), auth.VisibilityRestricted) {
+			return nil, connect.NewError(connect.CodePermissionDenied, errors.New("restricted missions cannot propose factory rules"))
+		}
 		team = m.Team
 		tenantID = m.TenantID
+		sourceTenant = strings.TrimSpace(m.TenantID)
 		env = m.Environment
 		dataRegion = m.DataRegion
 		vis = m.Visibility
@@ -148,6 +152,17 @@ func (s *Server) ProposeFactoryRule(ctx context.Context, req *connect.Request[co
 		}
 		if mID != "" && r.MissionID != "" && r.MissionID != mID {
 			return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
+		}
+		if strings.EqualFold(strings.TrimSpace(r.Visibility), auth.VisibilityRestricted) {
+			return nil, connect.NewError(connect.CodePermissionDenied, errors.New("restricted tasks cannot propose factory rules"))
+		}
+		if rTenant := strings.TrimSpace(r.TenantID); rTenant != "" {
+			if sourceTenant != "" && !strings.EqualFold(sourceTenant, rTenant) {
+				return nil, connect.NewError(connect.CodePermissionDenied, errors.New("mission and task belong to different tenants"))
+			}
+			if sourceTenant == "" {
+				sourceTenant = rTenant
+			}
 		}
 		if team == "" {
 			team = r.Team
@@ -192,6 +207,9 @@ func (s *Server) ProposeFactoryRule(ctx context.Context, req *connect.Request[co
 			repoEnv = rs.Environment
 			repoRegion = rs.DataRegion
 			repoTier = rs.TierFloor
+		}
+		if sourceTenant != "" && strings.TrimSpace(repoTenant) != "" && !strings.EqualFold(sourceTenant, strings.TrimSpace(repoTenant)) {
+			return nil, connect.NewError(connect.CodePermissionDenied, errors.New("cannot propose factory rule across tenant boundary"))
 		}
 		if team == "" {
 			team = repoTeam

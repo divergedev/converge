@@ -846,6 +846,206 @@ func TestCreateMission_PropagatesCustomChildWorkflowConfig(t *testing.T) {
 	}
 }
 
+type spySpecPlanner struct {
+	lastReq planner.PlanRequest
+	resp    planner.PlanResponse
+}
+
+func (s *spySpecPlanner) PlanTurn(_ context.Context, req planner.PlanRequest) (planner.PlanResponse, error) {
+	s.lastReq = req
+	return s.resp, nil
+}
+
+func TestApplyPlannerTurn_MultimodalGateAndPostPlannerClamp(t *testing.T) {
+	const hmacSecret = "planner-clamp-secret"
+	ctx := context.Background()
+	dataURI := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
+
+	newTestServer := func(resCfg *residency.Config, sp planner.SpecPlanner) (convergev1connect.ConvergeServiceClient, *index.MemoryStore, func(string) http.Header, func()) {
+		store := index.NewMemoryStore()
+		pol := auth.DefaultPolicy()
+		pol.Visibility.ForceRestrictedWhen = nil
+		engine, err := auth.NewPolicyEngine(pol)
+		if err != nil {
+			t.Fatalf("NewPolicyEngine: %v", err)
+		}
+		gwAuth, err := auth.NewGatewayHeaderAuthenticator(auth.GatewayHeaderConfig{HMACSecret: hmacSecret})
+		if err != nil {
+			t.Fatalf("NewGatewayHeaderAuthenticator: %v", err)
+		}
+		dir := &missionDirectory{
+			principals: map[string]auth.Principal{
+				"lead@example.com": {
+					ID:          "lead@example.com",
+					Email:       "lead@example.com",
+					GlobalRoles: []string{"factory-admin"},
+					ScopedRoles: map[string]string{"team:platform": "lead", "tenant:hosp-a": "lead"},
+				},
+			},
+			repos: map[string]auth.RepoScope{
+				"github.com/org/api":          {Team: "platform", TenantID: "hosp-a", DataRegion: "eu", TierFloor: converge.AutonomyTier2MultiRepo},
+				"github.com/org/unauthorized": {Team: "other", TenantID: "hosp-b", DataRegion: "eu"},
+			},
+		}
+		srv := NewServer(Config{
+			Authenticator:  gwAuth,
+			Directory:      dir,
+			Authorizer:     engine,
+			Residency:      resCfg,
+			AllowedOrigins: []string{"https://studio.example.com"},
+			MissionController: &stubMissionCtrl{},
+			MissionIndex:   store,
+			RunIndex:       store,
+			SpecPlanner:    sp,
+		})
+		mux := http.NewServeMux()
+		srv.Register(mux)
+		ts := httptest.NewServer(mux)
+		hdr := func(email string) http.Header {
+			nowStr := time.Now().UTC().Format(time.RFC3339)
+			h := make(http.Header)
+			h.Set("Origin", "https://studio.example.com")
+			h.Set("X-Auth-Request-Email", email)
+			h.Set("X-Auth-Request-User", email)
+			h.Set("X-Auth-Request-Regions", "eu")
+			h.Set("X-Auth-Request-Auth-Time", nowStr)
+			h.Set("X-Converge-Proxy-Timestamp", nowStr)
+			h.Set("X-Converge-Proxy-Signature", auth.SignGatewayHeaders(hmacSecret, auth.GatewaySignedHeaders{
+				Timestamp: nowStr,
+				Email:     email,
+				Subject:   email,
+				Regions:   "eu",
+				AuthTime:  nowStr,
+			}))
+			return h
+		}
+		return convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL), store, hdr, ts.Close
+	}
+
+	// 1. Sovereign cell (default AllowMultimodalLLM=false): scrubs data URI and clamps planner output.
+	spy := &spySpecPlanner{
+		resp: planner.PlanResponse{
+			ReplyMarkdown: "Drafted plan",
+			DraftSpec: planner.SpecDraft{
+				ProblemStatement: "Add endpoint",
+				TargetRepos:      []string{"github.com/org/api", "github.com/org/unauthorized"},
+			},
+			Plan: planner.ExecutionPlan{
+				EffectiveTier:        converge.AutonomyTier0Automated,
+				RequiresHumanPlanAck: false,
+				Steps: []planner.ExecutionStep{
+					{StepID: "s-evil", RepoPath: "github.com/org/unauthorized", Summary: "Injected"},
+					{StepID: "s-ok", RepoPath: "github.com/org/api", DependsOn: []string{"s-evil"}, Summary: "Legit"},
+				},
+			},
+		},
+	}
+	euCfg := &residency.Config{
+		Mode:           residency.ModeSovereignCell,
+		CellRegion:     "eu",
+		AllowedOrigins: []string{"https://studio.example.com"},
+		Repos:          residency.ReposResidencyConfig{AllowedDataRegions: []string{"eu"}},
+	}
+	client, store, withSSO, cleanup := newTestServer(euCfg, spy)
+	defer cleanup()
+
+	created, err := callWithHeaders(ctx, client.CreateMission, withSSO("lead@example.com"), &convergev1.CreateMissionRequest{
+		Title:         "Clamp test",
+		InitialPrompt: "Please inspect " + dataURI + " and update API",
+		Team:          "platform",
+		TenantId:      "hosp-a",
+		DataRegion:    "eu",
+		TargetRepos:   []string{"github.com/org/api"},
+		Tier:          convergev1.AutonomyTier_AUTONOMY_TIER_1_SCOPED,
+	})
+	if err != nil {
+		t.Fatalf("CreateMission: %v", err)
+	}
+	// Verify multimodal payload was scrubbed before SpecPlanner received it.
+	if len(spy.lastReq.Messages) == 0 || strings.Contains(spy.lastReq.Messages[0].BodyMarkdown, "data:image/png") {
+		t.Fatalf("expected inline image data URI scrubbed in sovereign_cell, got %+v", spy.lastReq.Messages)
+	}
+	if !strings.Contains(spy.lastReq.Messages[0].BodyMarkdown, multimodalRedactedPlaceholder) {
+		t.Fatalf("expected redaction placeholder in message, got %q", spy.lastReq.Messages[0].BodyMarkdown)
+	}
+
+	// Verify unauthorized repo/step stripped, dangling DependsOn pruned, tier raised to Tier2, ack forced, hash recomputed.
+	mID := created.Msg.GetDetail().GetSummary().GetMissionId()
+	detail, err := callWithHeaders(ctx, client.GetMissionDetail, withSSO("lead@example.com"), &convergev1.GetMissionDetailRequest{MissionId: mID})
+	if err != nil {
+		t.Fatalf("GetMissionDetail: %v", err)
+	}
+	specVersions := detail.Msg.GetDetail().GetSpecVersions()
+	if len(specVersions) == 0 {
+		t.Fatal("expected latest spec version")
+	}
+	spec := specVersions[len(specVersions)-1]
+	if got := spec.GetDraft().GetTargetRepos(); len(got) != 1 || got[0] != "github.com/org/api" {
+		t.Fatalf("expected clamped targetRepos [github.com/org/api], got %v", got)
+	}
+	steps := spec.GetPlan().GetSteps()
+	if len(steps) != 1 || steps[0].GetStepId() != "s-ok" || len(steps[0].GetDependsOn()) != 0 {
+		t.Fatalf("expected unauthorized step removed and DependsOn pruned, got %+v", steps)
+	}
+	if spec.GetPlan().GetEffectiveTier() != convergev1.AutonomyTier_AUTONOMY_TIER_2_MULTI_REPO {
+		t.Fatalf("expected tier clamped up to repo floor Tier2, got %v", spec.GetPlan().GetEffectiveTier())
+	}
+	if !spec.GetPlan().GetRequiresHumanPlanAck() {
+		t.Fatal("expected RequiresHumanPlanAck=true for Tier2+")
+	}
+	// Verify stored SpecSHA256 matches canonical hash of persisted Draft+Plan.
+	specs, err := store.ListSpecVersions(ctx, auth.ReadScope{GlobalRead: true}, mID)
+	if err != nil || len(specs) == 0 {
+		t.Fatalf("ListSpecVersions: %v len=%d", err, len(specs))
+	}
+	wantDraft := planner.SpecDraft{
+		ProblemStatement: "Add endpoint",
+		TargetRepos:      []string{"github.com/org/api"},
+	}
+	wantPlan := planner.ExecutionPlan{
+		EffectiveTier:        converge.AutonomyTier2MultiRepo,
+		RequiresHumanPlanAck: true,
+		Steps:                []planner.ExecutionStep{{StepID: "s-ok", RepoPath: "github.com/org/api", Summary: "Legit"}},
+	}
+	if wantSHA := planner.ComputeSpecSHA256(wantDraft, wantPlan); specs[len(specs)-1].SpecSHA256 != wantSHA {
+		t.Fatalf("expected SpecSHA256=%s, got %s", wantSHA, specs[len(specs)-1].SpecSHA256)
+	}
+
+	// 2. Explicit AllowMultimodalLLMInputs=true preserves inline data URI.
+	allow := true
+	spy2 := &spySpecPlanner{
+		resp: planner.PlanResponse{
+			ReplyMarkdown: "OK",
+			DraftSpec:     planner.SpecDraft{ProblemStatement: "OK", TargetRepos: []string{"github.com/org/api"}},
+			Plan:          planner.ExecutionPlan{EffectiveTier: converge.AutonomyTier2MultiRepo, RequiresHumanPlanAck: true},
+		},
+	}
+	euAllowCfg := &residency.Config{
+		Mode:           residency.ModeSovereignCell,
+		CellRegion:     "eu",
+		AllowedOrigins: []string{"https://studio.example.com"},
+		Repos:          residency.ReposResidencyConfig{AllowedDataRegions: []string{"eu"}},
+		Connectors: residency.ConnectorsResidencyConfig{
+			LLMEgress: residency.LLMEgressPolicy{AllowMultimodalLLMInputs: &allow},
+		},
+	}
+	client2, _, withSSO2, cleanup2 := newTestServer(euAllowCfg, spy2)
+	defer cleanup2()
+	if _, err := callWithHeaders(ctx, client2.CreateMission, withSSO2("lead@example.com"), &convergev1.CreateMissionRequest{
+		Title:         "Allow multimodal test",
+		InitialPrompt: "Inspect " + dataURI,
+		Team:          "platform",
+		TenantId:      "hosp-a",
+		DataRegion:    "eu",
+		TargetRepos:   []string{"github.com/org/api"},
+	}); err != nil {
+		t.Fatalf("CreateMission allow multimodal: %v", err)
+	}
+	if len(spy2.lastReq.Messages) == 0 || !strings.Contains(spy2.lastReq.Messages[0].BodyMarkdown, dataURI) {
+		t.Fatalf("expected inline image data URI preserved when AllowMultimodalLLMInputs=true, got %+v", spy2.lastReq.Messages)
+	}
+}
+
 func callWithHeaders[Req any, Resp any](
 	ctx context.Context,
 	fn func(context.Context, *connect.Request[Req]) (*connect.Response[Resp], error),

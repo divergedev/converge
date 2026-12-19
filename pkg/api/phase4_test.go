@@ -547,4 +547,180 @@ func TestPhase4SecurityHardening_ProposeRuleAndEscalateRun(t *testing.T) {
 	}
 }
 
+func TestProposeFactoryRule_ContaminationFirewall(t *testing.T) {
+	const hmacSecret = "phase4-firewall-secret"
+	store := index.NewMemoryStore()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	_ = store.UpsertMission(ctx, index.MissionRecord{
+		MissionID:   "m-restricted",
+		DataRegion:  "us-central1",
+		Team:        "platform",
+		TenantID:    "hosp-a",
+		Visibility:  auth.VisibilityRestricted,
+		Title:       "Restricted Mission",
+		TargetRepos: []string{"github.com/org/api"},
+		CreatedBy:   "lead@example.com",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+	_ = store.UpsertMission(ctx, index.MissionRecord{
+		MissionID:   "m-team",
+		DataRegion:  "us-central1",
+		Team:        "platform",
+		TenantID:    "hosp-a",
+		Visibility:  auth.VisibilityTeamScoped,
+		Title:       "Team Mission",
+		TargetRepos: []string{"github.com/org/api"},
+		CreatedBy:   "lead@example.com",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+	_ = store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-restricted-standalone",
+		RunID:      "run-r1",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		TenantID:   "hosp-a",
+		RepoPath:   "github.com/org/api",
+		Visibility: auth.VisibilityRestricted,
+		Tier:       "tier_1_scoped",
+		State:      "ESCALATED",
+		UpdatedAt:  now,
+	})
+	_ = store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-restricted-under-team",
+		RunID:      "run-r2",
+		MissionID:  "m-team",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		TenantID:   "hosp-a",
+		RepoPath:   "github.com/org/api",
+		Visibility: auth.VisibilityRestricted,
+		Tier:       "tier_1_scoped",
+		State:      "ESCALATED",
+		UpdatedAt:  now,
+	})
+
+	pol := auth.DefaultPolicy()
+	pol.Visibility.ForceRestrictedWhen = nil
+	engine, err := auth.NewPolicyEngine(pol)
+	if err != nil {
+		t.Fatalf("NewPolicyEngine: %v", err)
+	}
+	gwAuth, err := auth.NewGatewayHeaderAuthenticator(auth.GatewayHeaderConfig{HMACSecret: hmacSecret})
+	if err != nil {
+		t.Fatalf("NewGatewayHeaderAuthenticator: %v", err)
+	}
+	dir := &missionDirectory{
+		principals: map[string]auth.Principal{
+			"lead@example.com": {
+				ID:          "lead@example.com",
+				Email:       "lead@example.com",
+				GlobalRoles: []string{"platform-admin"},
+				ScopedRoles: map[string]string{
+					"team:platform": "lead",
+					"tenant:hosp-a": "lead",
+					"tenant:hosp-b": "lead",
+				},
+			},
+		},
+		repos: map[string]auth.RepoScope{
+			"github.com/org/api":    {Team: "platform", TenantID: "hosp-a", DataRegion: "us-central1"},
+			"github.com/org/hosp-b": {Team: "platform", TenantID: "hosp-b", DataRegion: "us-central1"},
+		},
+	}
+
+	proposer := &stubRuleProposer{}
+	srv := NewServer(Config{
+		Authenticator:  gwAuth,
+		Directory:      dir,
+		Authorizer:     engine,
+		Residency:      &residency.Config{Mode: residency.ModeSovereignCell, CellRegion: "us-central1", AllowedOrigins: []string{"https://studio.example.com"}, Repos: residency.ReposResidencyConfig{AllowedDataRegions: []string{"us-central1"}}},
+		AllowedOrigins: []string{"https://studio.example.com"},
+		RunIndex:       store,
+		MissionIndex:   store,
+		RuleProposer:   proposer,
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	withSSO := func(email string) http.Header {
+		nowStr := time.Now().UTC().Format(time.RFC3339)
+		h := make(http.Header)
+		h.Set("Origin", "https://studio.example.com")
+		h.Set("X-Auth-Request-Email", email)
+		h.Set("X-Auth-Request-User", email)
+		h.Set("X-Auth-Request-Regions", "us-central1")
+		h.Set("X-Auth-Request-Auth-Time", nowStr)
+		h.Set("X-Converge-Proxy-Timestamp", nowStr)
+		h.Set("X-Converge-Proxy-Signature", auth.SignGatewayHeaders(hmacSecret, auth.GatewaySignedHeaders{
+			Timestamp: nowStr,
+			Email:     email,
+			Subject:   email,
+			Regions:   "us-central1",
+			AuthTime:  nowStr,
+		}))
+		return h
+	}
+	client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+
+	cases := []struct {
+		name string
+		req  *convergev1.ProposeFactoryRuleRequest
+	}{
+		{
+			name: "restricted mission",
+			req: &convergev1.ProposeFactoryRuleRequest{
+				MissionId:    "m-restricted",
+				Title:        "Rule from restricted mission",
+				RuleMarkdown: "Keep interfaces small",
+				TargetRepo:   "github.com/org/api",
+			},
+		},
+		{
+			name: "restricted standalone run",
+			req: &convergev1.ProposeFactoryRuleRequest{
+				WorkflowId:   "wf-restricted-standalone",
+				Title:        "Rule from restricted run",
+				RuleMarkdown: "Keep interfaces small",
+				TargetRepo:   "github.com/org/api",
+			},
+		},
+		{
+			name: "restricted run under team mission",
+			req: &convergev1.ProposeFactoryRuleRequest{
+				MissionId:    "m-team",
+				WorkflowId:   "wf-restricted-under-team",
+				Title:        "Rule from restricted child run",
+				RuleMarkdown: "Keep interfaces small",
+				TargetRepo:   "github.com/org/api",
+			},
+		},
+		{
+			name: "cross-tenant target repo",
+			req: &convergev1.ProposeFactoryRuleRequest{
+				MissionId:    "m-team",
+				Title:        "Cross-tenant rule",
+				RuleMarkdown: "Keep interfaces small",
+				TargetRepo:   "github.com/org/hosp-b",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := callWithHeaders(ctx, client.ProposeFactoryRule, withSSO("lead@example.com"), tc.req); connect.CodeOf(err) != connect.CodePermissionDenied {
+				t.Fatalf("expected PermissionDenied for %s, got %v", tc.name, err)
+			}
+		})
+	}
+	if len(proposer.reqs) != 0 {
+		t.Fatalf("expected RuleProposer never called on firewall denials, got %d calls", len(proposer.reqs))
+	}
+}
+
 var _ workflows.RepoTaskInput

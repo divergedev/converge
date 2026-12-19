@@ -185,3 +185,42 @@ func TestResidencyValidateStartup_RejectsEncodedGlobalAndPathTraversal(t *testin
 		t.Fatal("expected path-traversal escape from AllowedEndpoints prefix to be rejected")
 	}
 }
+
+func TestAllowMultimodalLLM_DefaultsAndOverrides(t *testing.T) {
+	if !AllowMultimodalLLM(nil) {
+		t.Fatal("expected nil config to allow multimodal LLM inputs")
+	}
+	if !AllowMultimodalLLM(&ResidencyConfig{Mode: ModeSingle}) {
+		t.Fatal("expected single mode to default allow multimodal LLM inputs")
+	}
+	if AllowMultimodalLLM(&ResidencyConfig{Mode: ModeSovereignCell}) {
+		t.Fatal("expected sovereign_cell mode to default forbid multimodal LLM inputs")
+	}
+
+	rawTrue, err := LoadConfig([]byte(`
+mode: sovereign_cell
+cell_region: eu
+connectors:
+  llm_egress:
+    allow_multimodal_llm_inputs: true
+`))
+	if err != nil {
+		t.Fatalf("LoadConfig true: %v", err)
+	}
+	if !AllowMultimodalLLM(rawTrue) {
+		t.Fatal("expected explicit allow_multimodal_llm_inputs=true override")
+	}
+
+	rawFalse, err := LoadConfig([]byte(`
+mode: single
+connectors:
+  llm_egress:
+    allow_multimodal_llm_inputs: false
+`))
+	if err != nil {
+		t.Fatalf("LoadConfig false: %v", err)
+	}
+	if AllowMultimodalLLM(rawFalse) {
+		t.Fatal("expected explicit allow_multimodal_llm_inputs=false override")
+	}
+}

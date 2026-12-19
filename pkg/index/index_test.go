@@ -893,6 +893,49 @@ func runTokenBlobStoreConformanceTests(t *testing.T, newStore func(t *testing.T)
 		if _, err := vault.GetConnectorToken(ctx, "alice@example.com", "eu", "issue_tracker"); !errors.Is(err, auth.ErrTokenNotFound) {
 			t.Fatalf("expected ErrTokenNotFound after delete, got %v", err)
 		}
+
+		// Bulk emergency revoke (region-scoped and global).
+		if bulk, ok := rawStore.(auth.BulkRevokeTokenBlobStore); ok {
+			if _, err := bulk.DeleteTokenBlobsByConnector(ctx, "eu", "   "); err == nil {
+				t.Fatal("expected empty connector to be rejected")
+			}
+			for _, e := range []struct{ p, r, c string }{
+				{"alice@example.com", "eu", "design_spec"},
+				{"bob@example.com", "eu", "design_spec"},
+				{"alice@example.com", "us", "design_spec"},
+				{"alice@example.com", "eu", "wiki_doc"},
+			} {
+				if err := rawStore.PutTokenBlob(ctx, auth.TokenBlobRecord{
+					PrincipalID:   e.p,
+					DataRegion:    e.r,
+					Connector:     e.c,
+					EncryptedBlob: []byte("opaque"),
+					UpdatedAt:     now,
+				}); err != nil {
+					t.Fatalf("PutTokenBlob %+v: %v", e, err)
+				}
+			}
+			n, err := bulk.DeleteTokenBlobsByConnector(ctx, "EU", "design_spec")
+			if err != nil || n != 2 {
+				t.Fatalf("expected 2 EU design_spec blobs deleted, got n=%d err=%v", n, err)
+			}
+			if _, err := rawStore.GetTokenBlob(ctx, "alice@example.com", "us", "design_spec"); err != nil {
+				t.Fatalf("expected US design_spec preserved, got %v", err)
+			}
+			n, err = bulk.DeleteTokenBlobsByConnector(ctx, "", "design_spec")
+			if err != nil || n != 1 {
+				t.Fatalf("expected 1 global design_spec blob deleted, got n=%d err=%v", n, err)
+			}
+			if _, err := rawStore.GetTokenBlob(ctx, "alice@example.com", "eu", "wiki_doc"); err != nil {
+				t.Fatalf("expected wiki_doc preserved, got %v", err)
+			}
+			n, err = bulk.DeleteTokenBlobsByConnector(ctx, "eu", "missing_connector")
+			if err != nil || n != 0 {
+				t.Fatalf("expected 0 deleted for absent connector, got n=%d err=%v", n, err)
+			}
+		} else {
+			t.Fatal("expected store to implement auth.BulkRevokeTokenBlobStore")
+		}
 	})
 }
 

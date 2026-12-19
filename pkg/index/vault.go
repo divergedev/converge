@@ -15,6 +15,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var (
+	_ auth.BulkRevokeTokenBlobStore = (*MemoryStore)(nil)
+	_ auth.BulkRevokeTokenBlobStore = (*SQLiteStore)(nil)
+	_ auth.BulkRevokeTokenBlobStore = (*PostgresStore)(nil)
+)
+
 func tokenBlobKey(principalID, dataRegion, connector string) string {
 	p := strings.TrimSpace(principalID)
 	r := strings.ToLower(strings.TrimSpace(dataRegion))
@@ -98,6 +104,32 @@ func (s *MemoryStore) DeleteTokenBlob(_ context.Context, principalID, dataRegion
 	}
 	delete(s.tokenBlobs, k)
 	return nil
+}
+
+// DeleteTokenBlobsByConnector implements auth.BulkRevokeTokenBlobStore.
+func (s *MemoryStore) DeleteTokenBlobsByConnector(_ context.Context, dataRegion, connector string) (int64, error) {
+	connector = strings.TrimSpace(connector)
+	if connector == "" {
+		return 0, errors.New("index/memory: connector is required")
+	}
+	normRegion := normalizeBlobRegion(dataRegion)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tokenBlobs == nil {
+		return 0, nil
+	}
+	var deleted int64
+	for k, rec := range s.tokenBlobs {
+		if rec.Connector != connector {
+			continue
+		}
+		if normRegion != "" && normalizeBlobRegion(rec.DataRegion) != normRegion {
+			continue
+		}
+		delete(s.tokenBlobs, k)
+		deleted++
+	}
+	return deleted, nil
 }
 
 // ListTokenBlobs implements auth.TokenBlobStore.
@@ -190,6 +222,38 @@ WHERE principal_id = ? AND LOWER(data_region) = ? AND connector = ?
 		return auth.ErrTokenNotFound
 	}
 	return nil
+}
+
+// DeleteTokenBlobsByConnector implements auth.BulkRevokeTokenBlobStore.
+func (s *SQLiteStore) DeleteTokenBlobsByConnector(ctx context.Context, dataRegion, connector string) (int64, error) {
+	connector = strings.TrimSpace(connector)
+	if connector == "" {
+		return 0, errors.New("index/sqlite: connector is required")
+	}
+	normRegion := normalizeBlobRegion(dataRegion)
+	var (
+		res sql.Result
+		err error
+	)
+	if normRegion == "" {
+		res, err = s.db.ExecContext(ctx, `
+DELETE FROM connector_oauth_tokens
+WHERE connector = ?
+`, connector)
+	} else {
+		res, err = s.db.ExecContext(ctx, `
+DELETE FROM connector_oauth_tokens
+WHERE LOWER(data_region) = ? AND connector = ?
+`, normRegion, connector)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("index/sqlite: bulk delete token blobs: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("index/sqlite: bulk delete token blobs rows: %w", err)
+	}
+	return affected, nil
 }
 
 // ListTokenBlobs implements auth.TokenBlobStore.
@@ -286,6 +350,33 @@ WHERE principal_id = $1 AND LOWER(data_region) = $2 AND connector = $3
 		return auth.ErrTokenNotFound
 	}
 	return nil
+}
+
+// DeleteTokenBlobsByConnector implements auth.BulkRevokeTokenBlobStore.
+func (s *PostgresStore) DeleteTokenBlobsByConnector(ctx context.Context, dataRegion, connector string) (int64, error) {
+	connector = strings.TrimSpace(connector)
+	if connector == "" {
+		return 0, errors.New("index/postgres: connector is required")
+	}
+	normRegion := normalizeBlobRegion(dataRegion)
+	if normRegion == "" {
+		tag, err := s.pool.Exec(ctx, `
+DELETE FROM connector_oauth_tokens
+WHERE connector = $1
+`, connector)
+		if err != nil {
+			return 0, fmt.Errorf("index/postgres: bulk delete token blobs: %w", err)
+		}
+		return tag.RowsAffected(), nil
+	}
+	tag, err := s.pool.Exec(ctx, `
+DELETE FROM connector_oauth_tokens
+WHERE LOWER(data_region) = $1 AND connector = $2
+`, normRegion, connector)
+	if err != nil {
+		return 0, fmt.Errorf("index/postgres: bulk delete token blobs: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // ListTokenBlobs implements auth.TokenBlobStore.

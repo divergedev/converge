@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -288,5 +289,93 @@ func TestEncryptedTokenVault_KeyringRotationAndV2AAD(t *testing.T) {
 		if _, _, err := ParseKeyringSpec(bad); err == nil {
 			t.Fatalf("expected ParseKeyringSpec(%q) to fail", bad)
 		}
+	}
+}
+
+type bulkMemBlobStore struct {
+	*memBlobStore
+}
+
+func (s *bulkMemBlobStore) DeleteTokenBlobsByConnector(_ context.Context, dataRegion, connector string) (int64, error) {
+	connector = strings.TrimSpace(connector)
+	normRegion := strings.ToLower(strings.TrimSpace(dataRegion))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var n int64
+	for k, rec := range s.items {
+		if rec.Connector != connector {
+			continue
+		}
+		if normRegion != "" && strings.ToLower(strings.TrimSpace(rec.DataRegion)) != normRegion {
+			continue
+		}
+		delete(s.items, k)
+		n++
+	}
+	return n, nil
+}
+
+func TestEncryptedTokenVault_RevokeConnectorTokens(t *testing.T) {
+	ctx := context.Background()
+	key := DeriveVaultKey("bulk-revoke-vault-key-secret")
+
+	// Unsupported store fails closed with ErrBulkRevokeUnsupported.
+	plainStore := newMemBlobStore()
+	plainVault, err := NewEncryptedTokenVault(key, plainStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plainVault.RevokeConnectorTokens(ctx, "eu", "issue_tracker"); !errors.Is(err, ErrBulkRevokeUnsupported) {
+		t.Fatalf("expected ErrBulkRevokeUnsupported, got %v", err)
+	}
+	if _, err := plainVault.RevokeConnectorTokens(ctx, "eu", "   "); err == nil {
+		t.Fatal("expected empty connector to be rejected")
+	}
+
+	// Bulk-capable store revokes region-scoped tokens and preserves other regions/connectors.
+	bulkStore := &bulkMemBlobStore{memBlobStore: newMemBlobStore()}
+	vault, err := NewEncryptedTokenVault(key, bulkStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().UTC().Add(time.Hour)
+	for _, entry := range []struct{ principal, region, connector string }{
+		{"alice", "eu", "issue_tracker"},
+		{"bob", "eu", "issue_tracker"},
+		{"alice", "us", "issue_tracker"},
+		{"alice", "eu", "wiki_doc"},
+	} {
+		if err := vault.PutConnectorToken(ctx, entry.principal, entry.region, entry.connector, OAuthToken{
+			AccessToken: "tok-" + entry.principal + "-" + entry.region + "-" + entry.connector,
+			ExpiresAt:   future,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	deleted, err := vault.RevokeConnectorTokens(ctx, "EU", "issue_tracker")
+	if err != nil || deleted != 2 {
+		t.Fatalf("expected 2 EU issue_tracker tokens revoked, got deleted=%d err=%v", deleted, err)
+	}
+	if _, err := vault.GetConnectorToken(ctx, "alice", "eu", "issue_tracker"); !errors.Is(err, ErrTokenNotFound) {
+		t.Fatalf("expected alice eu issue_tracker deleted, got %v", err)
+	}
+	if _, err := vault.GetConnectorToken(ctx, "bob", "eu", "issue_tracker"); !errors.Is(err, ErrTokenNotFound) {
+		t.Fatalf("expected bob eu issue_tracker deleted, got %v", err)
+	}
+	if _, err := vault.GetConnectorToken(ctx, "alice", "us", "issue_tracker"); err != nil {
+		t.Fatalf("expected alice us issue_tracker preserved, got %v", err)
+	}
+	if _, err := vault.GetConnectorToken(ctx, "alice", "eu", "wiki_doc"); err != nil {
+		t.Fatalf("expected alice eu wiki_doc preserved, got %v", err)
+	}
+
+	// Global revoke (empty region) removes remaining issue_tracker tokens across all regions.
+	deleted, err = vault.RevokeConnectorTokens(ctx, "", "issue_tracker")
+	if err != nil || deleted != 1 {
+		t.Fatalf("expected 1 global issue_tracker token revoked, got deleted=%d err=%v", deleted, err)
+	}
+	if _, err := vault.GetConnectorToken(ctx, "alice", "eu", "wiki_doc"); err != nil {
+		t.Fatalf("expected wiki_doc preserved after global issue_tracker revoke, got %v", err)
 	}
 }
