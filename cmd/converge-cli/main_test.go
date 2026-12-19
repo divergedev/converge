@@ -264,11 +264,13 @@ func TestCLI_SubmitStatusAbort(t *testing.T) {
 }
 
 type fakeCLIScheduleClient struct {
-	created []string
+	created  []string
+	lastOpts sdkclient.ScheduleOptions
 }
 
 func (f *fakeCLIScheduleClient) Create(ctx context.Context, opts sdkclient.ScheduleOptions) (sdkclient.ScheduleHandle, error) {
 	f.created = append(f.created, opts.ID)
+	f.lastOpts = opts
 	return nil, nil
 }
 
@@ -281,11 +283,19 @@ func TestCLI_ScheduleJanitor(t *testing.T) {
 	defer func() { dialScheduleClient = origDial }()
 
 	var out, errBuf bytes.Buffer
-	if code := run([]string{"schedule-janitor", "--schedule-id", "janitor-test", "--interval", "2h"}, &out, &errBuf); code != 0 {
+	if code := run([]string{"schedule-janitor", "--schedule-id", "janitor-test", "--interval", "2h", "--enable-expired-content-purge", "--enable-daily-audit-manifest"}, &out, &errBuf); code != 0 {
 		t.Fatalf("expected exit 0, got %d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 	if !strings.Contains(out.String(), "scheduled janitor-test every 2h0m0s") || len(fsc.created) != 1 {
 		t.Fatalf("unexpected schedule output=%q created=%v", out.String(), fsc.created)
+	}
+	act, ok := fsc.lastOpts.Action.(*sdkclient.ScheduleWorkflowAction)
+	if !ok || len(act.Args) != 1 {
+		t.Fatalf("unexpected schedule action: %#v", fsc.lastOpts.Action)
+	}
+	gotIn, ok := act.Args[0].(workflows.JanitorInput)
+	if !ok || !gotIn.EnableExpiredContentPurge || !gotIn.EnableDailyAuditManifest {
+		t.Fatalf("expected opt-in janitor flags propagated, got %#v", act.Args[0])
 	}
 }
 

@@ -479,6 +479,8 @@ func runScheduleJanitor(args []string, stdout, stderr io.Writer) int {
 	interval := fs.Duration("interval", 6*time.Hour, "Sweep cadence interval")
 	maxAge := fs.Duration("max-age", 24*time.Hour, "Maximum artifact/CR age before cleanup")
 	dryRun := fs.Bool("dry-run", false, "Report sweep targets without deleting")
+	enableExpiredPurge := fs.Bool("enable-expired-content-purge", false, "Enable Class A expired operational content purge pass")
+	enableDailyManifest := fs.Bool("enable-daily-audit-manifest", false, "Enable daily chained WORM audit _manifest.json sealing pass")
 	addr := fs.String("temporal-address", sdkclient.DefaultHostPort, "Temporal frontend host:port")
 	ns := fs.String("temporal-namespace", sdkclient.DefaultNamespace, "Temporal namespace")
 	tq := fs.String("task-queue", "converge-control-plane", "Temporal task queue")
@@ -502,12 +504,14 @@ func runScheduleJanitor(args []string, stdout, stderr io.Writer) int {
 		Interval:   *interval,
 		TaskQueue:  *tq,
 		Input: workflows.JanitorInput{
-			MaxAge:                 *maxAge,
-			DryRun:                 *dryRun,
-			EnableOrphanDrafts:     true,
-			EnableOrphanSandboxes:  true,
-			EnableAbandonedChanges: true,
-			EnableResolvedDigests:  true,
+			MaxAge:                    *maxAge,
+			DryRun:                    *dryRun,
+			EnableOrphanDrafts:        true,
+			EnableOrphanSandboxes:     true,
+			EnableAbandonedChanges:    true,
+			EnableResolvedDigests:     true,
+			EnableExpiredContentPurge: *enableExpiredPurge,
+			EnableDailyAuditManifest:  *enableDailyManifest,
 		},
 	})
 	if err != nil {

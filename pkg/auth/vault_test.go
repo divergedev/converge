@@ -285,9 +285,34 @@ func TestEncryptedTokenVault_KeyringRotationAndV2AAD(t *testing.T) {
 	if err != nil || active != "k2" || len(keys) != 2 {
 		t.Fatalf("unexpected multi-key ParseKeyringSpec: active=%q len=%d err=%v", active, len(keys), err)
 	}
-	for _, bad := range []string{"", "k1=short", "k1=secret-value-1234,k1=secret-value-5678", "k1=secret-value-1234,missingeq", "=secret-value-1234"} {
-		if _, _, err := ParseKeyringSpec(bad); err == nil {
-			t.Fatalf("expected ParseKeyringSpec(%q) to fail", bad)
+	// Padded standard base64 32-byte key parses as legacy single key "v1", not as keyID=secret.
+	active, keys, err = ParseKeyringSpec("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	if err != nil || active != "v1" || len(keys) != 1 || keys["v1"][0] != 0 || keys["v1"][31] != 0 {
+		t.Fatalf("expected padded base64 key parsed as v1 zero key, got active=%q len=%d err=%v", active, len(keys), err)
+	}
+	// Explicit single-entry keyring retains its declared activeKeyID.
+	active, keys, err = ParseKeyringSpec("k2=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	if err != nil || active != "k2" || len(keys) != 1 {
+		t.Fatalf("expected single-entry keyring active=k2, got active=%q len=%d err=%v", active, len(keys), err)
+	}
+	// Malformed keyring errors MUST NOT echo secret values or key IDs.
+	for _, tc := range []struct {
+		spec   string
+		secret string
+	}{
+		{"", ""},
+		{"k1=short", "short"},
+		{"k1=secret-value-1234,k1=secret-value-5678", "secret-value"},
+		{"k2=secret-alpha-123456,SUPER_SECRET_DO_NOT_LEAK", "SUPER_SECRET_DO_NOT_LEAK"},
+		{"SUPER_SECRET_ID=short", "SUPER_SECRET_ID"},
+		{"=SUPER_SECRET_VALUE", "SUPER_SECRET_VALUE"},
+	} {
+		_, _, err := ParseKeyringSpec(tc.spec)
+		if err == nil {
+			t.Fatalf("expected ParseKeyringSpec to fail for malformed spec")
+		}
+		if tc.secret != "" && strings.Contains(err.Error(), tc.secret) {
+			t.Fatalf("ParseKeyringSpec error leaked secret material: %v", err)
 		}
 	}
 }

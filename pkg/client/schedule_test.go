@@ -73,3 +73,66 @@ func TestEnsureJanitorSchedule_DefaultsAndIdempotency(t *testing.T) {
 		t.Fatal("expected non-already-exists error to propagate")
 	}
 }
+
+type fakeUpdatingScheduleClient struct {
+	fakeScheduleClient
+	handle *fakeScheduleHandle
+	gotID  string
+}
+
+func (f *fakeUpdatingScheduleClient) GetHandle(_ context.Context, scheduleID string) sdkclient.ScheduleHandle {
+	f.gotID = scheduleID
+	return f.handle
+}
+
+type fakeScheduleHandle struct {
+	sdkclient.ScheduleHandle
+	updated *sdkclient.Schedule
+}
+
+func (h *fakeScheduleHandle) Update(_ context.Context, options sdkclient.ScheduleUpdateOptions) error {
+	upd, err := options.DoUpdate(sdkclient.ScheduleUpdateInput{
+		Description: sdkclient.ScheduleDescription{
+			Schedule: sdkclient.Schedule{},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	h.updated = upd.Schedule
+	return nil
+}
+
+func TestEnsureJanitorSchedule_UpdatesExistingSchedule(t *testing.T) {
+	ctx := t.Context()
+	handle := &fakeScheduleHandle{}
+	fc := &fakeUpdatingScheduleClient{
+		fakeScheduleClient: fakeScheduleClient{err: serviceerror.NewAlreadyExists("exists")},
+		handle:             handle,
+	}
+	wantIn := workflows.JanitorInput{
+		MaxAge:                    12 * time.Hour,
+		EnableOrphanDrafts:        true,
+		EnableExpiredContentPurge: true,
+		EnableDailyAuditManifest:  true,
+	}
+	if err := EnsureJanitorSchedule(ctx, fc, JanitorScheduleConfig{
+		ScheduleID: "janitor-prod",
+		Interval:   2 * time.Hour,
+		TaskQueue:  "custom-q",
+		Input:      wantIn,
+	}); err != nil {
+		t.Fatalf("EnsureJanitorSchedule update failed: %v", err)
+	}
+	if fc.gotID != "janitor-prod" || handle.updated == nil {
+		t.Fatalf("expected Update on janitor-prod, gotID=%q updated=%v", fc.gotID, handle.updated)
+	}
+	act, ok := handle.updated.Action.(*sdkclient.ScheduleWorkflowAction)
+	if !ok || act.TaskQueue != "custom-q" || len(act.Args) != 1 {
+		t.Fatalf("unexpected updated action: %#v", handle.updated.Action)
+	}
+	gotIn, ok := act.Args[0].(workflows.JanitorInput)
+	if !ok || !gotIn.EnableExpiredContentPurge || !gotIn.EnableDailyAuditManifest || gotIn.MaxAge != 12*time.Hour {
+		t.Fatalf("unexpected updated JanitorInput: %#v", act.Args[0])
+	}
+}

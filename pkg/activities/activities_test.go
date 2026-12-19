@@ -650,11 +650,22 @@ func TestActivities_ObservabilityCallbacksAndPhaseHeartbeats(t *testing.T) {
 		}
 	})
 
-	t.Run("SweepDailyAuditManifest no-ops when unset and delegates when wired", func(t *testing.T) {
+	t.Run("SweepDailyAuditManifest fails ERR_CONFIG when unset and delegates when wired", func(t *testing.T) {
 		ctx := t.Context()
-		emptyActs := &Activities{}
-		if r, err := emptyActs.SweepDailyAuditManifest(ctx, JanitorSweepRequest{}); err != nil || r.Cleaned != 0 {
-			t.Fatalf("expected nil AuditManifestEmitter no-op, got %+v err=%v", r, err)
+		var nilSweep string
+		var nilErr error
+		emptyActs := &Activities{
+			OnJanitorSweep: func(sweep string, _ JanitorSweepResult, err error) {
+				nilSweep, nilErr = sweep, err
+			},
+		}
+		if _, err := emptyActs.SweepDailyAuditManifest(ctx, JanitorSweepRequest{}); err == nil || nilSweep != "daily_audit_manifest" || nilErr == nil {
+			t.Fatalf("expected ERR_CONFIG when AuditManifestEmitter is nil, got err=%v sweep=%q recordedErr=%v", err, nilSweep, nilErr)
+		} else {
+			var appErr *temporal.ApplicationError
+			if !errors.As(err, &appErr) || appErr.Type() != "ERR_CONFIG" || !appErr.NonRetryable() {
+				t.Fatalf("expected non-retryable ERR_CONFIG ApplicationError, got %v", err)
+			}
 		}
 
 		var recordedSweep string

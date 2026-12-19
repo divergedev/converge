@@ -163,12 +163,16 @@ func (a *Activities) SweepExpiredContent(ctx context.Context, req JanitorSweepRe
 }
 
 // SweepDailyAuditManifest seals completed UTC day WORM audit objects into a daily chained _manifest.json
-// when AuditManifestEmitter is configured. It is a no-op when unset.
+// when AuditManifestEmitter is configured. Returns non-retryable ERR_CONFIG when invoked without an emitter.
 func (a *Activities) SweepDailyAuditManifest(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error) {
 	if a.AuditManifestEmitter == nil {
-		res := JanitorSweepResult{}
-		a.recordJanitorSweep("daily_audit_manifest", res, nil)
-		return res, nil
+		err := temporal.NewNonRetryableApplicationError(
+			"audit manifest emitter not configured for SweepDailyAuditManifest",
+			"ERR_CONFIG",
+			nil,
+		)
+		a.recordJanitorSweep("daily_audit_manifest", JanitorSweepResult{}, err)
+		return JanitorSweepResult{}, err
 	}
 	res, err := a.AuditManifestEmitter.EmitDailyAuditManifest(ctx, req)
 	a.recordJanitorSweep("daily_audit_manifest", res, err)

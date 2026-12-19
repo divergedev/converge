@@ -99,9 +99,22 @@ func ParseOrDeriveVaultKey(raw string) ([]byte, error) {
 	if trimmed == "" {
 		return nil, ErrInvalidVaultKey
 	}
+	if b, ok := parseEncoded32ByteKey(trimmed); ok {
+		return b, nil
+	}
+	if len(trimmed) == 32 {
+		return []byte(trimmed), nil
+	}
+	if len(trimmed) < 16 {
+		return nil, fmt.Errorf("%w: secret passphrase must be at least 16 characters", ErrInvalidVaultKey)
+	}
+	return DeriveVaultKey(trimmed), nil
+}
+
+func parseEncoded32ByteKey(trimmed string) ([]byte, bool) {
 	if len(trimmed) == 64 {
 		if b, err := hex.DecodeString(trimmed); err == nil && len(b) == 32 {
-			return b, nil
+			return b, true
 		}
 	}
 	for _, enc := range []*base64.Encoding{
@@ -111,16 +124,10 @@ func ParseOrDeriveVaultKey(raw string) ([]byte, error) {
 		base64.RawURLEncoding.Strict(),
 	} {
 		if b, err := enc.DecodeString(trimmed); err == nil && len(b) == 32 {
-			return b, nil
+			return b, true
 		}
 	}
-	if len(trimmed) == 32 {
-		return []byte(trimmed), nil
-	}
-	if len(trimmed) < 16 {
-		return nil, fmt.Errorf("%w: secret passphrase must be at least 16 characters", ErrInvalidVaultKey)
-	}
-	return DeriveVaultKey(trimmed), nil
+	return nil, false
 }
 
 // EncryptedTokenVault implements TokenVault and MetadataTokenVault using AES-256-GCM bound to principal, connector, and data region AAD.
@@ -209,34 +216,40 @@ func ParseKeyringSpec(raw string) (string, map[string][]byte, error) {
 		return "", nil, ErrInvalidVaultKey
 	}
 	parts := strings.Split(trimmed, ",")
-	if len(parts) == 1 && !strings.Contains(parts[0], "=") {
-		key, err := ParseOrDeriveVaultKey(parts[0])
-		if err != nil {
-			return "", nil, err
+	if len(parts) == 1 {
+		if key, ok := parseEncoded32ByteKey(trimmed); ok {
+			return "v1", map[string][]byte{"v1": key}, nil
 		}
-		return "v1", map[string][]byte{"v1": key}, nil
+		if !strings.Contains(trimmed, "=") {
+			key, err := ParseOrDeriveVaultKey(trimmed)
+			if err != nil {
+				return "", nil, err
+			}
+			return "v1", map[string][]byte{"v1": key}, nil
+		}
 	}
 	var activeID string
 	keys := make(map[string][]byte, len(parts))
-	for _, part := range parts {
+	for i, part := range parts {
+		pos := i + 1
 		entry := strings.TrimSpace(part)
 		if entry == "" {
-			return "", nil, errors.New("auth: empty entry in keyring spec")
+			return "", nil, fmt.Errorf("auth: empty entry #%d in keyring spec", pos)
 		}
 		id, secret, ok := strings.Cut(entry, "=")
 		if !ok {
-			return "", nil, fmt.Errorf("auth: invalid keyring entry %q (expected keyID=secret)", entry)
+			return "", nil, fmt.Errorf("auth: invalid keyring entry #%d (expected keyID=secret)", pos)
 		}
 		id = strings.TrimSpace(id)
 		if id == "" || len(id) > 255 || strings.ContainsRune(id, '\x00') {
-			return "", nil, fmt.Errorf("auth: invalid keyring key id %q", id)
+			return "", nil, fmt.Errorf("auth: invalid keyring key id at entry #%d", pos)
 		}
 		if _, dup := keys[id]; dup {
-			return "", nil, fmt.Errorf("auth: duplicate keyring key id %q", id)
+			return "", nil, fmt.Errorf("auth: duplicate keyring key id at entry #%d", pos)
 		}
 		key, err := ParseOrDeriveVaultKey(secret)
 		if err != nil {
-			return "", nil, fmt.Errorf("auth: parse key %q: %w", id, err)
+			return "", nil, fmt.Errorf("auth: parse keyring entry #%d: %w", pos, err)
 		}
 		if activeID == "" {
 			activeID = id

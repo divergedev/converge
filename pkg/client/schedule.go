@@ -23,6 +23,12 @@ type ScheduleClient interface {
 	Create(ctx context.Context, options sdkclient.ScheduleOptions) (sdkclient.ScheduleHandle, error)
 }
 
+// ScheduleHandleGetter is optionally implemented by ScheduleClient values (including Temporal SDK's
+// ScheduleClient) so EnsureJanitorSchedule can reconcile Spec/Action on already-existing schedules.
+type ScheduleHandleGetter interface {
+	GetHandle(ctx context.Context, scheduleID string) sdkclient.ScheduleHandle
+}
+
 // JanitorScheduleConfig configures the recurring Temporal schedule for JanitorWorkflow.
 type JanitorScheduleConfig struct {
 	ScheduleID string
@@ -31,8 +37,9 @@ type JanitorScheduleConfig struct {
 	Input      workflows.JanitorInput
 }
 
-// EnsureJanitorSchedule registers a recurring Temporal schedule for JanitorWorkflow and
-// treats an already-existing schedule as idempotent success.
+// EnsureJanitorSchedule registers a recurring Temporal schedule for JanitorWorkflow and,
+// when the schedule already exists and sc implements ScheduleHandleGetter, updates its
+// interval, task queue, overlap policy, and JanitorInput payload in place.
 func EnsureJanitorSchedule(ctx context.Context, sc ScheduleClient, cfg JanitorScheduleConfig) error {
 	if sc == nil {
 		return errors.New("schedule client is required")
@@ -50,27 +57,49 @@ func EnsureJanitorSchedule(ctx context.Context, sc ScheduleClient, cfg JanitorSc
 		tq = defaultTaskQueue
 	}
 
+	spec := sdkclient.ScheduleSpec{
+		Intervals: []sdkclient.ScheduleIntervalSpec{
+			{Every: interval},
+		},
+	}
+	action := &sdkclient.ScheduleWorkflowAction{
+		ID:        id + "-run",
+		Workflow:  workflows.JanitorWorkflow,
+		Args:      []any{cfg.Input},
+		TaskQueue: tq,
+	}
+
 	_, err := sc.Create(ctx, sdkclient.ScheduleOptions{
-		ID: id,
-		Spec: sdkclient.ScheduleSpec{
-			Intervals: []sdkclient.ScheduleIntervalSpec{
-				{Every: interval},
-			},
-		},
-		Action: &sdkclient.ScheduleWorkflowAction{
-			ID:        id + "-run",
-			Workflow:  workflows.JanitorWorkflow,
-			Args:      []any{cfg.Input},
-			TaskQueue: tq,
-		},
+		ID:      id,
+		Spec:    spec,
+		Action:  action,
 		Overlap: enums.SCHEDULE_OVERLAP_POLICY_SKIP,
 	})
-	if err == nil || errors.Is(err, temporal.ErrScheduleAlreadyRunning) {
+	if err == nil {
 		return nil
 	}
 	var alreadyExists *serviceerror.AlreadyExists
-	if errors.As(err, &alreadyExists) {
+	if !errors.Is(err, temporal.ErrScheduleAlreadyRunning) && !errors.As(err, &alreadyExists) {
+		return err
+	}
+	getter, ok := sc.(ScheduleHandleGetter)
+	if !ok {
 		return nil
 	}
-	return err
+	handle := getter.GetHandle(ctx, id)
+	if handle == nil {
+		return nil
+	}
+	return handle.Update(ctx, sdkclient.ScheduleUpdateOptions{
+		DoUpdate: func(in sdkclient.ScheduleUpdateInput) (*sdkclient.ScheduleUpdate, error) {
+			sched := in.Description.Schedule
+			sched.Spec = &spec
+			sched.Action = action
+			if sched.Policy == nil {
+				sched.Policy = &sdkclient.SchedulePolicies{}
+			}
+			sched.Policy.Overlap = enums.SCHEDULE_OVERLAP_POLICY_SKIP
+			return &sdkclient.ScheduleUpdate{Schedule: &sched}, nil
+		},
+	})
 }
