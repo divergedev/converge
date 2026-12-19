@@ -44,6 +44,11 @@ type PreviewSweeper interface {
 	SweepStalePreviews(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error)
 }
 
+// AuditManifestEmitter seals completed UTC day WORM audit objects into a daily chained _manifest.json.
+type AuditManifestEmitter interface {
+	EmitDailyAuditManifest(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error)
+}
+
 func (a *Activities) requireJanitor(op string) (JanitorSweeper, error) {
 	if a.Janitor == nil {
 		return nil, temporal.NewNonRetryableApplicationError(
@@ -155,4 +160,17 @@ func (a *Activities) SweepExpiredContent(ctx context.Context, req JanitorSweepRe
 		return JanitorSweepResult{}, err
 	}
 	return res, nil
+}
+
+// SweepDailyAuditManifest seals completed UTC day WORM audit objects into a daily chained _manifest.json
+// when AuditManifestEmitter is configured. It is a no-op when unset.
+func (a *Activities) SweepDailyAuditManifest(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error) {
+	if a.AuditManifestEmitter == nil {
+		res := JanitorSweepResult{}
+		a.recordJanitorSweep("daily_audit_manifest", res, nil)
+		return res, nil
+	}
+	res, err := a.AuditManifestEmitter.EmitDailyAuditManifest(ctx, req)
+	a.recordJanitorSweep("daily_audit_manifest", res, err)
+	return res, err
 }

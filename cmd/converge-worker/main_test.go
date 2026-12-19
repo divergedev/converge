@@ -8,6 +8,7 @@ import (
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/audit"
+	"github.com/divergedev/converge/pkg/auth"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/index"
 )
@@ -472,5 +473,27 @@ func TestInitTokenVault_FromEnv(t *testing.T) {
 	vault, err = initTokenVault(WorkerConfig{TokenVaultKeyEnv: "TEST_CONVERGE_VAULT_KEY"}, idx)
 	if err != nil || vault == nil {
 		t.Fatalf("expected initialized vault from env, got vault=%v err=%v", vault, err)
+	}
+
+	ctx := context.Background()
+	if err := vault.PutConnectorToken(ctx, "alice", "eu", "issue_tracker", auth.OAuthToken{AccessToken: "tok-v1"}); err != nil {
+		t.Fatalf("PutConnectorToken v1: %v", err)
+	}
+
+	// Rotate to keyring k2 active + v1 retained; v1 remains readable and new writes use k2.
+	t.Setenv("TEST_CONVERGE_VAULT_KEY", "k2=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210,v1=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	rotated, err := initTokenVault(WorkerConfig{TokenVaultKeyEnv: "TEST_CONVERGE_VAULT_KEY"}, idx)
+	if err != nil || rotated == nil {
+		t.Fatalf("expected rotated keyring vault, got vault=%v err=%v", rotated, err)
+	}
+	if got, err := rotated.GetConnectorToken(ctx, "alice", "eu", "issue_tracker"); err != nil || got.AccessToken != "tok-v1" {
+		t.Fatalf("expected legacy v1 token decryptable after rotation, got %+v err=%v", got, err)
+	}
+	if err := rotated.PutConnectorToken(ctx, "alice", "eu", "wiki_doc", auth.OAuthToken{AccessToken: "tok-k2"}); err != nil {
+		t.Fatalf("PutConnectorToken k2: %v", err)
+	}
+	k2Blob, err := idx.GetTokenBlob(ctx, "alice", "eu", "wiki_doc")
+	if err != nil || len(k2Blob.EncryptedBlob) < 4 || k2Blob.EncryptedBlob[0] != 2 || string(k2Blob.EncryptedBlob[2:4]) != "k2" {
+		t.Fatalf("expected v2 envelope sealed with k2, got err=%v blob=%x", err, k2Blob.EncryptedBlob)
 	}
 }

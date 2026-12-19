@@ -232,3 +232,46 @@ func TestJanitorWorkflow_ExpiredContentPurge(t *testing.T) {
 		}
 	})
 }
+
+func TestJanitorWorkflow_DailyAuditManifest(t *testing.T) {
+	t.Run("runs SweepDailyAuditManifest when enabled", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.OnActivity(acts.SweepDailyAuditManifest, mock.Anything, mock.Anything).Return(
+			activities.JanitorSweepResult{Scanned: 2, Cleaned: 1, Targets: []string{"audit/2026/12/18/_manifest.json"}}, nil,
+		)
+		env.ExecuteWorkflow(JanitorWorkflow, JanitorInput{
+			EnableDailyAuditManifest: true,
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatalf("unexpected workflow error: %v", err)
+		}
+		var res JanitorResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.DailyAuditManifest.Cleaned != 1 || res.DailyAuditManifest.Scanned != 2 {
+			t.Fatalf("unexpected DailyAuditManifest result: %+v", res.DailyAuditManifest)
+		}
+	})
+
+	t.Run("legacy DefaultVersion skips daily_audit_manifest on replay", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		env.OnGetVersion("janitor-daily-audit-manifest", workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
+		env.ExecuteWorkflow(JanitorWorkflow, JanitorInput{
+			EnableDailyAuditManifest: true,
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatalf("unexpected workflow error: %v", err)
+		}
+		var res JanitorResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.DailyAuditManifest.Cleaned != 0 || res.DailyAuditManifest.Scanned != 0 {
+			t.Fatalf("expected daily_audit_manifest skipped on DefaultVersion replay, got %+v", res.DailyAuditManifest)
+		}
+	})
+}

@@ -21,18 +21,20 @@ type JanitorInput struct {
 	EnableStalePreviews       bool          `json:"enableStalePreviews,omitempty"`
 	PreviewMaxAge             time.Duration `json:"previewMaxAge,omitempty"`
 	EnableExpiredContentPurge bool          `json:"enableExpiredContentPurge,omitempty"`
+	EnableDailyAuditManifest  bool          `json:"enableDailyAuditManifest,omitempty"`
 }
 
 // JanitorResult aggregates sweep counts and per-pass non-fatal errors across janitor passes.
 type JanitorResult struct {
-	OrphanDrafts     activities.JanitorSweepResult `json:"orphanDrafts"`
-	OrphanSandboxes  activities.JanitorSweepResult `json:"orphanSandboxes"`
-	AbandonedChanges activities.JanitorSweepResult `json:"abandonedChanges"`
-	ResolvedDigests  activities.JanitorSweepResult `json:"resolvedDigests"`
-	HealthAudit      activities.JanitorSweepResult `json:"healthAudit"`
-	StalePreviews    activities.JanitorSweepResult `json:"stalePreviews"`
-	ExpiredContent   activities.JanitorSweepResult `json:"expiredContent"`
-	PassErrors       map[string]string             `json:"passErrors,omitempty"`
+	OrphanDrafts       activities.JanitorSweepResult `json:"orphanDrafts"`
+	OrphanSandboxes    activities.JanitorSweepResult `json:"orphanSandboxes"`
+	AbandonedChanges   activities.JanitorSweepResult `json:"abandonedChanges"`
+	ResolvedDigests    activities.JanitorSweepResult `json:"resolvedDigests"`
+	HealthAudit        activities.JanitorSweepResult `json:"healthAudit"`
+	StalePreviews      activities.JanitorSweepResult `json:"stalePreviews"`
+	ExpiredContent     activities.JanitorSweepResult `json:"expiredContent"`
+	DailyAuditManifest activities.JanitorSweepResult `json:"dailyAuditManifest"`
+	PassErrors         map[string]string             `json:"passErrors,omitempty"`
 }
 
 // JanitorWorkflow executes enabled cleanup passes independently so a failure in one subsystem
@@ -69,6 +71,7 @@ func JanitorWorkflow(ctx workflow.Context, in JanitorInput) (JanitorResult, erro
 
 	previewVer := workflow.GetVersion(ctx, "janitor-stale-previews", workflow.DefaultVersion, 1)
 	expiredContentVer := workflow.GetVersion(ctx, "janitor-purge-expired-content", workflow.DefaultVersion, 1)
+	dailyManifestVer := workflow.GetVersion(ctx, "janitor-daily-audit-manifest", workflow.DefaultVersion, 1)
 	previewMaxAge := in.PreviewMaxAge
 	if previewMaxAge <= 0 {
 		previewMaxAge = 4 * time.Hour
@@ -135,6 +138,13 @@ func JanitorWorkflow(ctx workflow.Context, in JanitorInput) (JanitorResult, erro
 			fn:      acts.SweepExpiredContent,
 			req:     req,
 			target:  &res.ExpiredContent,
+		},
+		{
+			name:    "daily_audit_manifest",
+			enabled: dailyManifestVer != workflow.DefaultVersion && in.EnableDailyAuditManifest,
+			fn:      acts.SweepDailyAuditManifest,
+			req:     req,
+			target:  &res.DailyAuditManifest,
 		},
 	}
 

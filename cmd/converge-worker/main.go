@@ -654,11 +654,11 @@ func initTokenVault(cfg WorkerConfig, runIdx index.RunIndex) (auth.TokenVault, e
 	if !ok {
 		return nil, fmt.Errorf("run index %T does not implement TokenBlobStore", runIdx)
 	}
-	key, err := auth.ParseOrDeriveVaultKey(rawKey)
+	activeKeyID, keys, err := auth.ParseKeyringSpec(rawKey)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", envName, err)
 	}
-	vault, err := auth.NewEncryptedTokenVault(key, blobStore)
+	vault, err := auth.NewKeyringTokenVault(activeKeyID, keys, blobStore)
 	if err != nil {
 		return nil, fmt.Errorf("init encrypted token vault: %w", err)
 	}

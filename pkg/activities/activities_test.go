@@ -649,4 +649,35 @@ func TestActivities_ObservabilityCallbacksAndPhaseHeartbeats(t *testing.T) {
 			t.Fatalf("expected ContentRedacted=true after sweep, got %+v err=%v", got, err)
 		}
 	})
+
+	t.Run("SweepDailyAuditManifest no-ops when unset and delegates when wired", func(t *testing.T) {
+		ctx := t.Context()
+		emptyActs := &Activities{}
+		if r, err := emptyActs.SweepDailyAuditManifest(ctx, JanitorSweepRequest{}); err != nil || r.Cleaned != 0 {
+			t.Fatalf("expected nil AuditManifestEmitter no-op, got %+v err=%v", r, err)
+		}
+
+		var recordedSweep string
+		acts := &Activities{
+			AuditManifestEmitter: stubManifestEmitter{
+				res: JanitorSweepResult{Scanned: 4, Cleaned: 1, Targets: []string{"audit/2026/12/18/_manifest.json"}},
+			},
+			OnJanitorSweep: func(sweep string, _ JanitorSweepResult, _ error) {
+				recordedSweep = sweep
+			},
+		}
+		r, err := acts.SweepDailyAuditManifest(ctx, JanitorSweepRequest{})
+		if err != nil || r.Scanned != 4 || r.Cleaned != 1 || recordedSweep != "daily_audit_manifest" {
+			t.Fatalf("unexpected SweepDailyAuditManifest result=%+v sweep=%q err=%v", r, recordedSweep, err)
+		}
+	})
+}
+
+type stubManifestEmitter struct {
+	res JanitorSweepResult
+	err error
+}
+
+func (s stubManifestEmitter) EmitDailyAuditManifest(context.Context, JanitorSweepRequest) (JanitorSweepResult, error) {
+	return s.res, s.err
 }

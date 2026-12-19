@@ -157,6 +157,7 @@ type Activities struct {
 	ProofCollector           ProofCollector
 	TraceSink                converge.TraceSink
 	Janitor                  JanitorSweeper
+	AuditManifestEmitter     AuditManifestEmitter
 	Residency                *residency.Config
 	RunIndex                 index.RunIndex
 	Stream                   index.StreamBroker
