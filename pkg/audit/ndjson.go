@@ -32,6 +32,15 @@ type ChainRecord struct {
 	Record       activities.AuditRecord `json:"record"`
 }
 
+// rawChainRecord preserves the exact serialized record JSON bytes so hashing does not
+// drift across schema evolution or drop unknown injected fields during re-marshaling.
+type rawChainRecord struct {
+	Index        uint64          `json:"index"`
+	PrevSHA256   string          `json:"prevSha256"`
+	RecordSHA256 string          `json:"recordSha256"`
+	Record       json.RawMessage `json:"record"`
+}
+
 // NDJSONArchiver implements activities.AuditArchiver by writing append-only hash-chained
 // NDJSON lines.
 type NDJSONArchiver struct {
@@ -106,15 +115,16 @@ func (a *NDJSONArchiver) Archive(ctx context.Context, rec activities.AuditRecord
 		a.prevHash = genesisHash
 	}
 
-	recHash, err := computeRecordHash(a.index, a.prevHash, rec)
+	canonical, err := json.Marshal(rec)
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal canonical audit record: %w", err)
 	}
-	entry := ChainRecord{
+	recHash := computeRawRecordHash(a.index, a.prevHash, canonical)
+	entry := rawChainRecord{
 		Index:        a.index,
 		PrevSHA256:   a.prevHash,
 		RecordSHA256: recHash,
-		Record:       rec,
+		Record:       json.RawMessage(canonical),
 	}
 	line, err := json.Marshal(entry)
 	if err != nil {
@@ -152,7 +162,7 @@ func verifyChainTail(r io.Reader) (int, string, error) {
 		if len(line) == 0 {
 			continue
 		}
-		var entry ChainRecord
+		var entry rawChainRecord
 		if err := json.Unmarshal(line, &entry); err != nil {
 			return count, "", fmt.Errorf("%w: line %d decode: %v", ErrChainBroken, lineNo, err)
 		}
@@ -162,11 +172,15 @@ func verifyChainTail(r io.Reader) (int, string, error) {
 		if entry.PrevSHA256 != expectedPrev {
 			return count, "", fmt.Errorf("%w: line %d prevSha256 mismatch (got %q, want %q)", ErrChainBroken, lineNo, entry.PrevSHA256, expectedPrev)
 		}
-		entry.Record.Timestamp = entry.Record.Timestamp.UTC()
-		wantHash, err := computeRecordHash(entry.Index, entry.PrevSHA256, entry.Record)
-		if err != nil {
-			return count, "", fmt.Errorf("%w: line %d compute hash: %v", ErrChainBroken, lineNo, err)
+		rawRec := bytes.TrimSpace(entry.Record)
+		if len(rawRec) == 0 || rawRec[0] != '{' {
+			return count, "", fmt.Errorf("%w: line %d missing or non-object record", ErrChainBroken, lineNo)
 		}
+		var typed activities.AuditRecord
+		if err := json.Unmarshal(rawRec, &typed); err != nil {
+			return count, "", fmt.Errorf("%w: line %d decode record: %v", ErrChainBroken, lineNo, err)
+		}
+		wantHash := computeRawRecordHash(entry.Index, entry.PrevSHA256, rawRec)
 		if entry.RecordSHA256 != wantHash {
 			return count, "", fmt.Errorf("%w: line %d recordSha256 mismatch", ErrChainBroken, lineNo)
 		}
@@ -181,13 +195,9 @@ func verifyChainTail(r io.Reader) (int, string, error) {
 	return count, expectedPrev, nil
 }
 
-func computeRecordHash(index uint64, prevHash string, rec activities.AuditRecord) (string, error) {
-	canonical, err := json.Marshal(rec)
-	if err != nil {
-		return "", fmt.Errorf("marshal canonical audit record: %w", err)
-	}
+func computeRawRecordHash(index uint64, prevHash string, rawRecord []byte) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%d|%s|", index, prevHash)
-	_, _ = h.Write(canonical)
-	return hex.EncodeToString(h.Sum(nil)), nil
+	_, _ = h.Write(rawRecord)
+	return hex.EncodeToString(h.Sum(nil))
 }
