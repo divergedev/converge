@@ -2,6 +2,7 @@ package vcs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -304,6 +305,11 @@ func (g *GitLabProvider) AuditHealth(ctx context.Context, req activities.Janitor
 			AlertStatus string `json:"alert_status"`
 		}
 		if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &hooks); err != nil {
+			var apiErr *APIError
+			if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusForbidden || apiErr.StatusCode == http.StatusNotFound) {
+				out.Skipped++
+				continue
+			}
 			return out, err
 		}
 		for _, h := range hooks {

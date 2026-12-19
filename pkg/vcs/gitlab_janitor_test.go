@@ -135,3 +135,65 @@ func TestGitLabJanitor_SweepsAndHealthAudit(t *testing.T) {
 		t.Fatalf("unexpected health audit: %+v err=%v", health, err)
 	}
 }
+
+func TestGitLabJanitor_AuditHealth_SkipsForbiddenHooksAndFailsOnUnauthorized(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	newServer := func(statusByGroup map[string]int) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v4/groups/grp-forbidden/hooks":
+				w.WriteHeader(statusByGroup["grp-forbidden"])
+			case "/api/v4/groups/grp-missing/hooks":
+				w.WriteHeader(statusByGroup["grp-missing"])
+			case "/api/v4/personal_access_tokens/self":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"id":         1,
+					"name":       "bot-publisher",
+					"expires_at": now.Add(5 * 24 * time.Hour).Format("2006-01-02"),
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	}
+
+	// 403 and 404 on group hooks are skipped so bot-token expiration check still runs.
+	srv := newServer(map[string]int{"grp-forbidden": http.StatusForbidden, "grp-missing": http.StatusNotFound})
+	defer srv.Close()
+	gl, err := NewGitLabProvider(GitLabConfig{
+		BaseURL: srv.URL,
+		Token:   "gl-tok",
+		Groups:  []string{"grp-forbidden", "grp-missing"},
+		Now:     func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := gl.AuditHealth(t.Context(), activities.JanitorSweepRequest{})
+	if err != nil {
+		t.Fatalf("expected 403/404 group hooks skipped cleanly, got err=%v", err)
+	}
+	if res.Skipped < 2 || res.Cleaned != 1 || len(res.Targets) != 1 || !strings.HasPrefix(res.Targets[0], "token:bot-publisher:") {
+		t.Fatalf("unexpected least-privilege AuditHealth result: %+v", res)
+	}
+
+	// 401 and 500 on group hooks still fail closed.
+	for _, code := range []int{http.StatusUnauthorized, http.StatusInternalServerError} {
+		errSrv := newServer(map[string]int{"grp-forbidden": code, "grp-missing": http.StatusNotFound})
+		glErr, err := NewGitLabProvider(GitLabConfig{
+			BaseURL: errSrv.URL,
+			Token:   "gl-tok",
+			Groups:  []string{"grp-forbidden"},
+			Now:     func() time.Time { return now },
+		})
+		if err != nil {
+			errSrv.Close()
+			t.Fatal(err)
+		}
+		_, auditErr := glErr.AuditHealth(t.Context(), activities.JanitorSweepRequest{})
+		errSrv.Close()
+		if auditErr == nil {
+			t.Fatalf("expected AuditHealth to fail closed on HTTP %d", code)
+		}
+	}
+}
