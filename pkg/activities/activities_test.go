@@ -692,3 +692,52 @@ type stubManifestEmitter struct {
 func (s stubManifestEmitter) EmitDailyAuditManifest(context.Context, JanitorSweepRequest) (JanitorSweepResult, error) {
 	return s.res, s.err
 }
+
+type stubCodeGraph struct {
+	res converge.GraphQueryResult
+	err error
+}
+
+func (s stubCodeGraph) ResolveDependencies(context.Context, []string) ([]converge.RepoDependency, error) {
+	return nil, s.err
+}
+
+func (s stubCodeGraph) Query(context.Context, converge.GraphQuery) (converge.GraphQueryResult, error) {
+	return s.res, s.err
+}
+
+func TestActivities_PrepareWorkspaceGraphProvenance(t *testing.T) {
+	ctx := t.Context()
+	genAt := time.Date(2026, 12, 20, 11, 30, 0, 0, time.UTC)
+
+	acts := &Activities{
+		VCS:   &fakeVCS{mainSHA: "abc123"},
+		Store: fakeStore{},
+		CodeGraph: stubCodeGraph{
+			res: converge.GraphQueryResult{
+				Provenance: map[string]string{
+					"sha256":       "deadbeef",
+					"generated_at": genAt.Format(time.RFC3339),
+					"stale":        "true",
+				},
+			},
+		},
+	}
+	res, err := acts.PrepareWorkspace(ctx, PrepareWorkspaceRequest{RunID: "r1", RepoPath: "team/app"})
+	if err != nil {
+		t.Fatalf("PrepareWorkspace: %v", err)
+	}
+	if res.GraphSHA256 != "deadbeef" || !res.GraphGeneratedAt.Equal(genAt) || !res.GraphStale {
+		t.Fatalf("unexpected graph provenance: %+v", res)
+	}
+
+	// CodeGraph errors must fail open so workspace preparation still succeeds.
+	acts.CodeGraph = stubCodeGraph{err: errors.New("graph unavailable")}
+	res, err = acts.PrepareWorkspace(ctx, PrepareWorkspaceRequest{RunID: "r2", RepoPath: "team/app"})
+	if err != nil {
+		t.Fatalf("expected fail-open PrepareWorkspace, got err: %v", err)
+	}
+	if res.MainBaseSHA != "abc123" || res.GraphSHA256 != "" || !res.GraphGeneratedAt.IsZero() || res.GraphStale {
+		t.Fatalf("unexpected fail-open result: %+v", res)
+	}
+}

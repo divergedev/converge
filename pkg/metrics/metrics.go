@@ -30,11 +30,12 @@ type Registry struct {
 	janitorCleaned         map[string]int64
 	janitorLastSuccess     map[string]float64
 	previewActions         map[string]int64
-	graphCacheAgeSeconds   float64
-	graphCacheAgeSet       bool
-	graphCacheRefresh      map[string]int64
-	graphSliceTruncated    int64
-	graphContextMissing    map[string]int64
+	graphCacheAgeSeconds     float64
+	graphCacheAgeSet         bool
+	graphSnapshotGeneratedAt time.Time
+	graphCacheRefresh        map[string]int64
+	graphSliceTruncated      int64
+	graphContextMissing      map[string]int64
 }
 
 // NewRegistry creates an initialized Prometheus metrics Registry.
@@ -160,6 +161,19 @@ func (r *Registry) SetGraphCacheAge(seconds float64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.graphCacheAgeSeconds = seconds
+	r.graphSnapshotGeneratedAt = time.Time{}
+	r.graphCacheAgeSet = true
+}
+
+// SetGraphSnapshotGeneratedAt records the snapshot generation timestamp so
+// converge_graph_cache_age_seconds advances dynamically on every scrape.
+func (r *Registry) SetGraphSnapshotGeneratedAt(ts time.Time) {
+	if ts.IsZero() {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.graphSnapshotGeneratedAt = ts.UTC()
 	r.graphCacheAgeSet = true
 }
 
@@ -202,6 +216,7 @@ func (r *Registry) Render() string {
 	previewActionSnap := copyMap(r.previewActions)
 	graphAge := r.graphCacheAgeSeconds
 	graphAgeSet := r.graphCacheAgeSet
+	graphGeneratedAt := r.graphSnapshotGeneratedAt
 	graphRefreshSnap := copyMap(r.graphCacheRefresh)
 	graphTruncated := r.graphSliceTruncated
 	graphMissingSnap := copyMap(r.graphContextMissing)
@@ -222,7 +237,14 @@ func (r *Registry) Render() string {
 	b.WriteString("# HELP converge_graph_cache_age_seconds Age of the cached code knowledge graph snapshot in seconds.\n")
 	b.WriteString("# TYPE converge_graph_cache_age_seconds gauge\n")
 	if graphAgeSet {
-		fmt.Fprintf(&b, "converge_graph_cache_age_seconds %s\n", strconv.FormatFloat(graphAge, 'f', -1, 64))
+		age := graphAge
+		if !graphGeneratedAt.IsZero() {
+			age = r.currentTime().UTC().Sub(graphGeneratedAt).Seconds()
+			if age < 0 {
+				age = 0
+			}
+		}
+		fmt.Fprintf(&b, "converge_graph_cache_age_seconds %s\n", strconv.FormatFloat(age, 'f', -1, 64))
 	}
 	writeCounterSingleLabel(&b, "converge_graph_cache_refresh_total", "Code graph cache refresh outcomes.", "result", graphRefreshSnap)
 	b.WriteString("# HELP converge_graph_slice_truncated_total Total number of truncated repository graph slices.\n")

@@ -181,10 +181,10 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	}
 
 	var (
-		dispatchSeq            int
-		pendingSteers          []string
-		appliedSteers          []string
-		nextBuildIsPreempt     bool
+		dispatchSeq        int
+		pendingSteers      []string
+		appliedSteers      []string
+		nextBuildIsPreempt bool
 	)
 
 	updPauseCh := workflow.NewBufferedChannel(ctx, 16)
@@ -291,11 +291,14 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	}
 
 	var (
-		budgetCreated  bool
-		heldLeaseEpoch uint64
-		heldLease      bool
-		stateVersion   int64
-		proof          = converge.ProofBundle{
+		budgetCreated        bool
+		heldLeaseEpoch       uint64
+		heldLease            bool
+		stateVersion         int64
+		lastGraphSHA256      string
+		lastGraphGeneratedAt time.Time
+		lastGraphStale       bool
+		proof                = converge.ProofBundle{
 			RepoPath:              in.RepoPath,
 			CodemodOnly:           in.CodemodOnly,
 			TouchedProtectedPaths: strings.TrimSpace(in.ExistingChangeID) != "",
@@ -417,13 +420,16 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		}
 		if res.Outcome != "" {
 			_ = workflow.ExecuteActivity(cleanCtx, actRef.RecordAudit, activities.AuditRecord{
-				Timestamp:  workflow.Now(ctx),
-				Order:      in.Order,
-				Proof:      proof,
-				Outcome:    res.Outcome,
-				ChangeID:   snap.ChangeID,
-				Reason:     res.Reason,
-				DataRegion: in.Order.DataRegion,
+				Timestamp:        workflow.Now(ctx),
+				Order:            in.Order,
+				Proof:            proof,
+				Outcome:          res.Outcome,
+				ChangeID:         snap.ChangeID,
+				Reason:           res.Reason,
+				DataRegion:       in.Order.DataRegion,
+				GraphSHA256:      lastGraphSHA256,
+				GraphGeneratedAt: lastGraphGeneratedAt,
+				GraphStale:       lastGraphStale,
 			}).Get(cleanCtx, nil)
 			projectIndex(cleanCtx, "FinishRun", snap.State, res.Attempts, res.Reason)
 		}
@@ -1056,6 +1062,11 @@ taskLoop:
 				proof.BaseSHA = ws.BaseSHA
 				if prepReq.BaseSHA == "" {
 					proof.MainBaseSHA = ws.MainBaseSHA
+				}
+				if ws.GraphSHA256 != "" || !ws.GraphGeneratedAt.IsZero() {
+					lastGraphSHA256 = ws.GraphSHA256
+					lastGraphGeneratedAt = ws.GraphGeneratedAt
+					lastGraphStale = ws.GraphStale
 				}
 
 				flushPendingSteers()

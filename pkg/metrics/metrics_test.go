@@ -97,3 +97,50 @@ func TestRegistry_SandboxJanitorAndPreviewMetrics(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistry_GraphMetricsAndDynamicAge(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	now := t0.Add(-5 * time.Second)
+	reg := NewRegistry()
+	reg.Now = func() time.Time { return now }
+
+	// Zero timestamp is a no-op.
+	reg.SetGraphSnapshotGeneratedAt(time.Time{})
+	if body := reg.Render(); strings.Contains(body, "\nconverge_graph_cache_age_seconds ") {
+		t.Fatalf("expected no age sample for zero timestamp, got:\n%s", body)
+	}
+
+	// Negative clock skew clamps to 0.
+	reg.SetGraphSnapshotGeneratedAt(t0)
+	if body := reg.Render(); !strings.Contains(body, "converge_graph_cache_age_seconds 0\n") {
+		t.Fatalf("expected clamped age 0, got:\n%s", body)
+	}
+
+	// Advances dynamically as clock advances.
+	now = t0.Add(2 * time.Minute)
+	if body := reg.Render(); !strings.Contains(body, "converge_graph_cache_age_seconds 120\n") {
+		t.Fatalf("expected dynamic age 120, got:\n%s", body)
+	}
+	now = t0.Add(62 * time.Minute)
+	if body := reg.Render(); !strings.Contains(body, "converge_graph_cache_age_seconds 3720\n") {
+		t.Fatalf("expected dynamic age 3720, got:\n%s", body)
+	}
+
+	// Explicit static age override clears dynamic timestamp.
+	reg.SetGraphCacheAge(42)
+	now = t0.Add(2 * time.Hour)
+	reg.IncGraphCacheRefresh("updated")
+	reg.IncGraphSliceTruncated()
+	reg.IncGraphContextMissing("graph_slice")
+	body := reg.Render()
+	for _, want := range []string{
+		"converge_graph_cache_age_seconds 42\n",
+		`converge_graph_cache_refresh_total{result="updated"} 1`,
+		`converge_graph_slice_truncated_total 1`,
+		`converge_graph_context_missing_total{source="graph_slice"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing line %q in metrics output:\n%s", want, body)
+		}
+	}
+}

@@ -1396,3 +1396,78 @@ func TestRepoTaskWorkflow_PropagatesPatchSHA256ToInspectDiffAndPush(t *testing.T
 		t.Fatalf("InspectDiffAndPush ExpectedPatchSHA256 = %q, want %q", gotExpectedSHA, wantSHA)
 	}
 }
+
+func TestRepoTaskWorkflow_PropagatesGraphProvenanceToAudit(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	acts := &activities.Activities{}
+	genAt := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+
+	env.RegisterActivity(acts)
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:       "team-a/payments-api",
+		AllowAutoMerge: true,
+		MinConfidence:  5,
+	}, nil)
+	env.OnActivity(acts.CreateTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.DeleteTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+		MainBaseSHA:      "main1",
+		BaseSHA:          "main1",
+		TarballURL:       "https://storage.example/tarball",
+		UploadPatchURL:   "https://storage.example/patch",
+		UploadMetaURL:    "https://storage.example/meta",
+		GraphSHA256:      "abc123graph",
+		GraphGeneratedAt: genAt,
+		GraphStale:       true,
+	}, nil)
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+		ExitCode: 0,
+		PatchURI: "https://storage.example/patch",
+		MetaURI:  "https://storage.example/meta",
+	}, nil)
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(activities.DiffInspectAndPushResult{
+		HeadSHA:           "head2",
+		ChangedFilesCount: 1,
+	}, nil)
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{ChangeID: "42"}, nil)
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "head2",
+		CISourceSHA:     "head2",
+		LiveMainHeadSHA: "main1",
+	}, nil)
+	env.OnActivity(acts.AtomicMerge, mock.Anything, mock.Anything).Return(nil)
+
+	var gotAudit activities.AuditRecord
+	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(func(_ context.Context, rec activities.AuditRecord) error {
+		gotAudit = rec
+		return nil
+	})
+	wireLeaseGrantCallbacks(env)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{
+			HeadSHA:   "head2",
+			SourceSHA: "head2",
+			Passed:    true,
+		})
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head2",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "reviewer-bot",
+				MergeConfidence: 5,
+			},
+		})
+	}, 2*time.Second)
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, baseTier0Order())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if gotAudit.GraphSHA256 != "abc123graph" || !gotAudit.GraphGeneratedAt.Equal(genAt) || !gotAudit.GraphStale {
+		t.Fatalf("expected graph provenance on AuditRecord, got %+v", gotAudit)
+	}
+}

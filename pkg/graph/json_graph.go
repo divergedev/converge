@@ -274,6 +274,7 @@ type SnapshotStats struct {
 	SourceKey           string
 	Version             string
 	SHA256              string
+	GeneratedAt         time.Time
 	Nodes               int
 	Links               int
 	DAGLoaded           bool
@@ -548,10 +549,15 @@ func (g *JSONStoreGraph) refresh(ctx context.Context, current *Snapshot, now tim
 	g.snap.Store(snap)
 
 	if g.onLoad != nil {
+		genAt := snap.GeneratedAt
+		if genAt.IsZero() {
+			genAt = snap.LoadedAt
+		}
 		g.onLoad(SnapshotStats{
 			SourceKey:           sourceKey,
 			Version:             manifest.Version,
 			SHA256:              actualSHA,
+			GeneratedAt:         genAt,
 			Nodes:               len(snap.Nodes),
 			Links:               len(snap.Links),
 			DAGLoaded:           dag != nil,
