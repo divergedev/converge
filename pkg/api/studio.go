@@ -1172,10 +1172,11 @@ func (s *Server) CommentOnChange(ctx context.Context, req *connect.Request[conve
 	zeroDataMode := s.cfg.Residency != nil && s.cfg.Residency.Mode == residency.ModeSovereignCell && s.cfg.Residency.VCS.RequireZeroDataMRBody
 	postedToVCS := false
 	message := "Review comment recorded in Converge Studio."
+	cleanChangeID := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(runRec.ChangeID), "#"), "!")
 	if zeroDataMode {
 		message = "Review comment recorded in Converge Studio only (external VCS body suppressed by zero-data residency policy)."
-	} else if s.cfg.ChangeCommenter != nil && runRec.RepoPath != "" && runRec.ChangeID != "" {
-		if err := s.cfg.ChangeCommenter.PostChangeComment(ctx, runRec.RepoPath, runRec.ChangeID, formattedNote); err != nil {
+	} else if s.cfg.ChangeCommenter != nil && runRec.RepoPath != "" && cleanChangeID != "" {
+		if err := s.cfg.ChangeCommenter.PostChangeComment(ctx, runRec.RepoPath, cleanChangeID, formattedNote); err != nil {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("post review comment to VCS: %w", err))
 		}
 		postedToVCS = true
