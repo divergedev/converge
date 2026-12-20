@@ -160,6 +160,7 @@ type Config struct {
 	UseTemporalUpdates            bool
 	ReadBroker          *ingest.ReadBroker
 	SpecPlanner         planner.SpecPlanner
+	CodeGraph           converge.CodeGraph
 	MergeExecutor       MergeExecutor
 	DAGPlanner          DAGPlanner
 	RuleProposer        RuleProposer
@@ -235,6 +236,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.Handle("/api/v1/oauth/callback", s.OAuthCallbackHandler())
 	mux.Handle("/api/v1/workorders", s.LegacyWorkOrderHandler())
 	mux.Handle("/internal/v1/sandbox-progress/", s.SandboxProgressHandler())
+	mux.Handle(codeGraphAPIRoute, s.CodeGraphHandler())
 }
 
 func (s *Server) withHTTPContext(next http.Handler) http.Handler {

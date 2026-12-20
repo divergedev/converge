@@ -30,6 +30,11 @@ type Registry struct {
 	janitorCleaned         map[string]int64
 	janitorLastSuccess     map[string]float64
 	previewActions         map[string]int64
+	graphCacheAgeSeconds   float64
+	graphCacheAgeSet       bool
+	graphCacheRefresh      map[string]int64
+	graphSliceTruncated    int64
+	graphContextMissing    map[string]int64
 }
 
 // NewRegistry creates an initialized Prometheus metrics Registry.
@@ -46,6 +51,8 @@ func NewRegistry() *Registry {
 		janitorCleaned:         make(map[string]int64),
 		janitorLastSuccess:     make(map[string]float64),
 		previewActions:         make(map[string]int64),
+		graphCacheRefresh:      make(map[string]int64),
+		graphContextMissing:    make(map[string]int64),
 	}
 }
 
@@ -145,6 +152,38 @@ func (r *Registry) IncPreviewAction(action, outcome string) {
 	r.previewActions[key]++
 }
 
+// SetGraphCacheAge records the current code graph snapshot age in seconds.
+func (r *Registry) SetGraphCacheAge(seconds float64) {
+	if seconds < 0 {
+		seconds = 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.graphCacheAgeSeconds = seconds
+	r.graphCacheAgeSet = true
+}
+
+// IncGraphCacheRefresh increments converge_graph_cache_refresh_total{result="..."}.
+func (r *Registry) IncGraphCacheRefresh(result string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.graphCacheRefresh[result]++
+}
+
+// IncGraphSliceTruncated increments converge_graph_slice_truncated_total.
+func (r *Registry) IncGraphSliceTruncated() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.graphSliceTruncated++
+}
+
+// IncGraphContextMissing increments converge_graph_context_missing_total{source="..."}.
+func (r *Registry) IncGraphContextMissing(source string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.graphContextMissing[source]++
+}
+
 // Render returns deterministic Prometheus text exposition output for all recorded metrics.
 func (r *Registry) Render() string {
 	r.mu.Lock()
@@ -161,6 +200,11 @@ func (r *Registry) Render() string {
 	janitorCleanedSnap := copyMap(r.janitorCleaned)
 	janitorLastSuccessSnap := copyFloatMap(r.janitorLastSuccess)
 	previewActionSnap := copyMap(r.previewActions)
+	graphAge := r.graphCacheAgeSeconds
+	graphAgeSet := r.graphCacheAgeSet
+	graphRefreshSnap := copyMap(r.graphCacheRefresh)
+	graphTruncated := r.graphSliceTruncated
+	graphMissingSnap := copyMap(r.graphContextMissing)
 	r.mu.Unlock()
 
 	var b strings.Builder
@@ -175,6 +219,16 @@ func (r *Registry) Render() string {
 	writeCounterSingleLabel(&b, "converge_janitor_cleaned_total", "Items cleaned by janitor sweeps partitioned by sweep.", "sweep", janitorCleanedSnap)
 	writeGaugeSingleLabel(&b, "converge_janitor_last_success_timestamp_seconds", "Unix timestamp of last successful janitor sweep partitioned by sweep.", "sweep", janitorLastSuccessSnap)
 	writeCounterTwoLabels(&b, "converge_preview_actions_total", "Ephemeral preview actions partitioned by action and outcome.", "action", "outcome", previewActionSnap)
+	b.WriteString("# HELP converge_graph_cache_age_seconds Age of the cached code knowledge graph snapshot in seconds.\n")
+	b.WriteString("# TYPE converge_graph_cache_age_seconds gauge\n")
+	if graphAgeSet {
+		fmt.Fprintf(&b, "converge_graph_cache_age_seconds %s\n", strconv.FormatFloat(graphAge, 'f', -1, 64))
+	}
+	writeCounterSingleLabel(&b, "converge_graph_cache_refresh_total", "Code graph cache refresh outcomes.", "result", graphRefreshSnap)
+	b.WriteString("# HELP converge_graph_slice_truncated_total Total number of truncated repository graph slices.\n")
+	b.WriteString("# TYPE converge_graph_slice_truncated_total counter\n")
+	fmt.Fprintf(&b, "converge_graph_slice_truncated_total %d\n", graphTruncated)
+	writeCounterSingleLabel(&b, "converge_graph_context_missing_total", "Missing context artifacts during staging or planning.", "source", graphMissingSnap)
 	return b.String()
 }
 

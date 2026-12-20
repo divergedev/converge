@@ -56,10 +56,12 @@ type RepoTaskInput struct {
 	NotProvenNotes     []string                  `json:"notProvenNotes,omitempty"`
 	DependsOnChanges   []string                  `json:"dependsOnChanges,omitempty"`
 	ExtraPromptContext string                    `json:"extraPromptContext,omitempty"`
+	ContextDir                     string                    `json:"contextDir,omitempty"`
+	ContextPreamble                string                    `json:"contextPreamble,omitempty"`
 	AdditionalProofs               []converge.CriterionProof `json:"additionalProofs,omitempty"`
 	TaskQueues                     TaskQueues                `json:"taskQueues,omitempty"`
 	AllowHighAssuranceAutoEscalate bool                      `json:"allowHighAssuranceAutoEscalate,omitempty"`
-	EscalationRungs                []driver.EscalationRung  `json:"escalationRungs,omitempty"`
+	EscalationRungs                []driver.EscalationRung   `json:"escalationRungs,omitempty"`
 }
 
 // RepoTaskResult captures the terminal outcome of RepoTaskWorkflow.
@@ -78,6 +80,18 @@ type RepoTaskResult struct {
 // RepoTaskWorkflow executes the proof-carrying loop for one repository, matching the
 // state transitions and safety fences proven in specs/tla/FactoryControlPlane.tla.
 func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResult, retErr error) {
+	if workflow.GetVersion(ctx, "converge-context-preamble-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+		if !in.CodemodOnly && strings.TrimSpace(in.ContextPreamble) != "" &&
+			!strings.Contains(in.ExtraPromptContext, strings.TrimSpace(in.ContextPreamble)) &&
+			!strings.Contains(in.Command, strings.TrimSpace(in.ContextPreamble)) {
+			if strings.TrimSpace(in.ExtraPromptContext) == "" {
+				in.ExtraPromptContext = strings.TrimSpace(in.ContextPreamble)
+			} else {
+				in.ExtraPromptContext = strings.TrimSpace(in.ContextPreamble) + "\n\n" + in.ExtraPromptContext
+			}
+		}
+	}
+
 	actRef := &activities.Activities{}
 
 	shortOpts := workflow.ActivityOptions{

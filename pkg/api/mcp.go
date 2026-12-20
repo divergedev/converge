@@ -284,6 +284,7 @@ func (s *Server) RegisterMCP(registry mcpruntime.Registry, authToken string, opt
 		return
 	}
 	convergev1.RegisterConvergeServiceMCP(registry, s.MCPHandler(authToken), opts...)
+	s.registerCodeGraphMCPTool(registry, authToken)
 }
 
 // MCPHTTPHandler returns an authenticated fail-closed JSON-RPC 2.0 HTTP handler serving

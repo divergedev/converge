@@ -162,6 +162,9 @@ type PatchInspector struct {
 	Fetcher             PatchFetcher
 	Pusher              BranchPusher
 	ExtraProtectedPaths []string
+	// ImmutablePrefixes blocks any modification, addition, or deletion of files
+	// beneath the specified relative directory prefixes at arbitrary nesting depth.
+	ImmutablePrefixes   []string
 	DiffRules           []converge.DiffContentRule
 	BlockOnDiffRuleHits bool
 	MaxPatchBytes       int64
@@ -231,12 +234,19 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 	}
 
 	files := ExtractChangedFiles(patch)
-	protectedHits := converge.CheckProtectedPaths(files, p.ExtraProtectedPaths)
+	normImmutable := normalizeImmutablePrefixes(p.ImmutablePrefixes)
+	extraProtected := append([]string(nil), p.ExtraProtectedPaths...)
+	extraProtected = append(extraProtected, normImmutable...)
+	protectedHits := converge.CheckProtectedPaths(files, extraProtected)
 	diffHits := converge.CheckDiffContent(patch, p.DiffRules)
 
 	ruleHits := make([]string, 0, len(diffHits))
 	for _, h := range diffHits {
 		ruleHits = append(ruleHits, h.Rule+":"+h.File)
+	}
+	immutableHits := checkImmutablePrefixes(files, normImmutable)
+	for _, hit := range immutableHits {
+		ruleHits = append(ruleHits, "immutable_prefix:"+hit)
 	}
 
 	res := activities.DiffInspectAndPushResult{
@@ -246,7 +256,7 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 		ChangedFilesCount:     len(files),
 	}
 
-	if p.BlockOnDiffRuleHits && len(ruleHits) > 0 {
+	if len(immutableHits) > 0 || (p.BlockOnDiffRuleHits && len(ruleHits) > 0) {
 		return res, temporal.NewNonRetryableApplicationError(
 			fmt.Sprintf("patch blocked by diff content policy rules: %s", strings.Join(ruleHits, ", ")),
 			"ERR_POLICY",
@@ -385,4 +395,38 @@ func gitEnv(authorName, authorEmail, httpAuthHeader string) []string {
 		)
 	}
 	return env
+}
+
+func normalizeImmutablePrefixes(prefixes []string) []string {
+	var out []string
+	for _, raw := range prefixes {
+		p := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
+		if p == "" {
+			continue
+		}
+		if !strings.HasSuffix(p, "/") {
+			p += "/"
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func checkImmutablePrefixes(changedFiles, prefixes []string) []string {
+	if len(changedFiles) == 0 || len(prefixes) == 0 {
+		return nil
+	}
+	var hits []string
+	for _, raw := range changedFiles {
+		clean := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
+		lower := strings.ToLower(clean)
+		for _, pref := range prefixes {
+			lowerPref := strings.ToLower(pref)
+			if strings.HasPrefix(lower, lowerPref) || lower == strings.TrimSuffix(lowerPref, "/") {
+				hits = append(hits, clean)
+				break
+			}
+		}
+	}
+	return hits
 }

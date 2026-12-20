@@ -15,6 +15,7 @@ import (
 	convergeclient "github.com/divergedev/converge/pkg/client"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/eval"
+	"github.com/divergedev/converge/pkg/graph"
 	"github.com/divergedev/converge/pkg/inspector"
 	"github.com/divergedev/converge/pkg/judge"
 	"github.com/divergedev/converge/pkg/workflows"
@@ -68,7 +69,7 @@ func println(w io.Writer, args ...interface{}) {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|verify-audit|judge|eval|submit|status|pause|resume|steer|abort|abort-change|schedule-janitor|version> [args]")
+		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|graph|verify-audit|judge|eval|submit|status|pause|resume|steer|abort|abort-change|schedule-janitor|version> [args]")
 		return 2
 	}
 
@@ -82,6 +83,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runCheckGuard(args[1:], stdout, stderr)
 	case "check-dag":
 		return runCheckDAG(args[1:], stdout, stderr)
+	case "graph":
+		return runGraph(args[1:], stdout, stderr)
 	case "verify-audit":
 		return runVerifyAudit(args[1:], stdout, stderr)
 	case "judge":
@@ -207,19 +210,56 @@ func runCheckGuard(args []string, stdout, stderr io.Writer) int {
 }
 
 func runCheckDAG(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
-		println(stderr, "usage: converge-cli check-dag <plan.json>")
+	fs := flag.NewFlagSet("check-dag", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	graphLoc := fs.String("graph", "", "Optional code graph file path, directory, or HTTP(S) URL")
+	reposCSV := fs.String("repos", "", "Comma-separated repositories to order using --graph")
+	manifestKey := fs.String("manifest-key", graph.DefaultManifestKey, "Manifest key when --graph is a directory or base URL")
+	graphKey := fs.String("graph-key", graph.DefaultGlobalGraphKey, "Graph key when --graph is a directory or base URL")
+	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	data, err := os.ReadFile(args[0])
-	if err != nil {
-		printf(stderr, "read plan %q: %v\n", args[0], err)
-		return 1
-	}
+
 	var steps []converge.RepoStep
-	if err := json.Unmarshal(data, &steps); err != nil {
-		printf(stderr, "decode plan: %v\n", err)
-		return 1
+	if strings.TrimSpace(*graphLoc) != "" && strings.TrimSpace(*reposCSV) != "" {
+		g, err := openCLIGraph(*graphLoc, *manifestKey, *graphKey)
+		if err != nil {
+			printf(stderr, "open graph %q: %v\n", *graphLoc, err)
+			return 1
+		}
+		var repos []string
+		for _, r := range strings.Split(*reposCSV, ",") {
+			if tr := strings.TrimSpace(r); tr != "" {
+				repos = append(repos, tr)
+			}
+		}
+		deps, err := g.ResolveDependencies(context.Background(), repos)
+		if err != nil {
+			printf(stderr, "resolve graph dependencies: %v\n", err)
+			return 1
+		}
+		depMap := make(map[string][]string, len(repos))
+		for _, d := range deps {
+			depMap[d.Repo] = append(depMap[d.Repo], d.DependsOn)
+		}
+		for _, r := range repos {
+			steps = append(steps, converge.RepoStep{RepoPath: r, DependsOn: depMap[r]})
+		}
+	} else {
+		planArgs := fs.Args()
+		if len(planArgs) != 1 || strings.TrimSpace(planArgs[0]) == "" {
+			println(stderr, "usage: converge-cli check-dag <plan.json> | --graph <path|url> --repos <r1,r2,...>")
+			return 2
+		}
+		data, err := os.ReadFile(planArgs[0])
+		if err != nil {
+			printf(stderr, "read plan %q: %v\n", planArgs[0], err)
+			return 1
+		}
+		if err := json.Unmarshal(data, &steps); err != nil {
+			printf(stderr, "decode plan: %v\n", err)
+			return 1
+		}
 	}
 	levels, err := converge.ValidateAndSortDAG(steps)
 	if err != nil {
@@ -230,6 +270,106 @@ func runCheckDAG(args []string, stdout, stderr io.Writer) int {
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(levels)
 	return 0
+}
+
+func openCLIGraph(location, manifestKey, graphKey string) (*graph.JSONStoreGraph, error) {
+	store, resolvedKey, err := graph.OpenStoreFromLocation(location, graphKey)
+	if err != nil {
+		return nil, err
+	}
+	return graph.NewJSONStoreGraph(graph.Config{
+		Store:          store,
+		ManifestKey:    manifestKey,
+		GlobalGraphKey: resolvedKey,
+	}), nil
+}
+
+func runGraph(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		println(stderr, "usage: converge-cli graph <inspect|impact> [flags]")
+		return 2
+	}
+	sub := args[0]
+	fs := flag.NewFlagSet("graph "+sub, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	graphLoc := fs.String("graph", "", "Code graph file path, directory, or HTTP(S) URL")
+	repo := fs.String("repo", "", "Repository path or slug")
+	hops := fs.Int("hops", graph.DefaultMaxImpactHops, "Max reverse-dependency hops (impact)")
+	query := fs.String("query", "", "Optional query for task-seeded slicing (inspect)")
+	manifestKey := fs.String("manifest-key", graph.DefaultManifestKey, "Manifest key when --graph is a directory or base URL")
+	graphKey := fs.String("graph-key", graph.DefaultGlobalGraphKey, "Graph key when --graph is a directory or base URL")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*graphLoc) == "" {
+		println(stderr, "--graph is required")
+		return 2
+	}
+	g, err := openCLIGraph(*graphLoc, *manifestKey, *graphKey)
+	if err != nil {
+		printf(stderr, "open graph %q: %v\n", *graphLoc, err)
+		return 1
+	}
+	ctx := context.Background()
+	switch sub {
+	case "inspect":
+		if strings.TrimSpace(*repo) == "" {
+			meta, err := g.Metadata(ctx)
+			if err != nil {
+				printf(stderr, "load graph metadata: %v\n", err)
+				return 1
+			}
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(meta)
+			return 0
+		}
+		if strings.TrimSpace(*query) != "" {
+			res, err := g.SliceRepo(ctx, graph.SliceRequest{
+				RepoPath: *repo,
+				Query:    *query,
+			})
+			if err != nil {
+				printf(stderr, "summarize repo %q: %v\n", *repo, err)
+				return 1
+			}
+			println(stdout, res.SummaryMarkdown)
+			return 0
+		}
+		summary := g.SummaryMarkdown(ctx, *repo, "", 0)
+		if summary == "" {
+			printf(stderr, "summarize repo %q: no graph data loaded\n", *repo)
+			return 1
+		}
+		println(stdout, summary)
+		return 0
+	case "impact":
+		if strings.TrimSpace(*repo) == "" {
+			println(stderr, "--repo is required for impact")
+			return 2
+		}
+		res, err := g.Query(ctx, converge.GraphQuery{
+			Kind:    converge.GraphQueryImpact,
+			Repo:    *repo,
+			MaxHops: *hops,
+		})
+		if err != nil {
+			printf(stderr, "compute impact for %q: %v\n", *repo, err)
+			return 1
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(map[string]any{
+			"repo":     *repo,
+			"maxHops":  *hops,
+			"impacted": res.ImpactedRepos,
+			"warnings": res.Warnings,
+		})
+		return 0
+	default:
+		printf(stderr, "unknown graph subcommand %q (expected inspect|impact)\n", sub)
+		return 2
+	}
 }
 
 func runVerifyAudit(args []string, stdout, stderr io.Writer) int {

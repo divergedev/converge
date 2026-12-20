@@ -207,6 +207,7 @@ type StatelessProxyConfig struct {
 	MinDispatchSeq      func(taskID string) int
 	IsRunPaused         func(ctx context.Context, taskID string) bool
 	PausedCacheTTL      time.Duration
+	ContextHandler      http.Handler
 	OnRequest           func(status string)
 	Now                 func() time.Time
 	Transport           http.RoundTripper
@@ -358,7 +359,8 @@ func NewStatelessProxy(cfg StatelessProxyConfig) (http.Handler, error) {
 			}
 		}
 
-		if !isPathAllowed(r.URL.Path, r.URL.EscapedPath(), cleanPrefixes) {
+		isContextRoute := cfg.ContextHandler != nil && isPathAllowed(r.URL.Path, r.URL.EscapedPath(), []string{"/context/"})
+		if !isContextRoute && !isPathAllowed(r.URL.Path, r.URL.EscapedPath(), cleanPrefixes) {
 			record("403")
 			http.Error(w, "disallowed egress path", http.StatusForbidden)
 			return
@@ -393,6 +395,10 @@ func NewStatelessProxy(cfg StatelessProxyConfig) (http.Handler, error) {
 
 		record("200")
 		ctx := context.WithValue(r.Context(), jobIDContextKey{}, taskID)
+		if isContextRoute {
+			cfg.ContextHandler.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
 		rp.ServeHTTP(w, r.WithContext(ctx))
 	}), nil
 }

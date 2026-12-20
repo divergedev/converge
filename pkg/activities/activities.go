@@ -115,6 +115,9 @@ type AuditRecord struct {
 	DataRegion          string               `json:"dataRegion,omitempty"`
 	AuthMode            string               `json:"authMode,omitempty"`
 	Actor               string               `json:"actor,omitempty"`
+	GraphSHA256         string               `json:"graphSha256,omitempty"`
+	GraphGeneratedAt    time.Time            `json:"graphGeneratedAt,omitempty"`
+	GraphStale          bool                 `json:"graphStale,omitempty"`
 }
 
 // AuditArchiver writes immutable zero-snippet provenance records.
@@ -245,11 +248,14 @@ type PrepareWorkspaceRequest struct {
 
 // PrepareWorkspaceResult returns short-lived signed object URLs and live main HEAD SHA.
 type PrepareWorkspaceResult struct {
-	MainBaseSHA    string `json:"mainBaseSha"`
-	BaseSHA        string `json:"baseSha"`
-	TarballURL     string `json:"tarballUrl"`
-	UploadPatchURL string `json:"uploadPatchUrl"`
-	UploadMetaURL  string `json:"uploadMetaUrl"`
+	MainBaseSHA      string    `json:"mainBaseSha"`
+	BaseSHA          string    `json:"baseSha"`
+	TarballURL       string    `json:"tarballUrl"`
+	UploadPatchURL   string    `json:"uploadPatchUrl"`
+	UploadMetaURL    string    `json:"uploadMetaUrl"`
+	GraphSHA256      string    `json:"graphSha256,omitempty"`
+	GraphGeneratedAt time.Time `json:"graphGeneratedAt,omitempty"`
+	GraphStale       bool      `json:"graphStale,omitempty"`
 }
 
 // PrepareWorkspace resolves live default-branch HEAD and mints signed tarball/artifact URLs.
