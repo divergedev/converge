@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -701,5 +702,77 @@ func TestDefaultPolicy_ControlWaveGuardrails(t *testing.T) {
 	})
 	if err != nil || !d.Allowed {
 		t.Fatalf("expected fresh WEB_INTERACTIVE fleet:control_wave allowed, got %+v err=%v", d, err)
+	}
+}
+
+func TestPolicyEngine_SeparationOfDutiesMatchesEmailAndExternalIDs(t *testing.T) {
+	eng, err := NewPolicyEngine(DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	alice := Principal{
+		ID:          "alice",
+		Email:       "alice@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		AuthTime:    now,
+		ScopedRoles: map[string]string{"team:platform": "lead"},
+		ExternalIDs: map[string]string{"vcs": "alice-vcs"},
+	}
+	bob := Principal{
+		ID:          "bob",
+		Email:       "bob@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		AuthTime:    now,
+		ScopedRoles: map[string]string{"team:platform": "lead"},
+		ExternalIDs: map[string]string{"vcs": "bob-vcs"},
+	}
+
+	for _, actor := range []string{"alice", "ALICE@EXAMPLE.COM", " alice-vcs "} {
+		t.Run("deny_self_merge_"+strings.TrimSpace(actor), func(t *testing.T) {
+			d, err := eng.Authorize(t.Context(), AuthzRequest{
+				Principal:   alice,
+				Action:      ActionChangeMerge,
+				Team:        "platform",
+				Tier:        converge.AutonomyTier1Scoped,
+				AuthorActor: actor,
+			})
+			if err != nil || d.Allowed || d.Code != "SEPARATION_OF_DUTIES" {
+				t.Fatalf("expected SEPARATION_OF_DUTIES for author %q, got %+v err=%v", actor, d, err)
+			}
+		})
+		t.Run("deny_self_plan_approve_"+strings.TrimSpace(actor), func(t *testing.T) {
+			d, err := eng.Authorize(t.Context(), AuthzRequest{
+				Principal:     alice,
+				Action:        ActionPlanApprove,
+				Team:          "platform",
+				Tier:          converge.AutonomyTier3HighAssurance,
+				ProposerActor: actor,
+			})
+			if err != nil || d.Allowed || d.Code != "SEPARATION_OF_DUTIES" {
+				t.Fatalf("expected SEPARATION_OF_DUTIES for proposer %q, got %+v err=%v", actor, d, err)
+			}
+		})
+	}
+
+	if d, err := eng.Authorize(t.Context(), AuthzRequest{
+		Principal:   bob,
+		Action:      ActionChangeMerge,
+		Team:        "platform",
+		Tier:        converge.AutonomyTier1Scoped,
+		AuthorActor: "alice@example.com",
+	}); err != nil || !d.Allowed {
+		t.Fatalf("expected distinct peer bob allowed to merge alice's change, got %+v err=%v", d, err)
+	}
+	if d, err := eng.Authorize(t.Context(), AuthzRequest{
+		Principal:     bob,
+		Action:        ActionPlanApprove,
+		Team:          "platform",
+		Tier:          converge.AutonomyTier3HighAssurance,
+		ProposerActor: "alice-vcs",
+	}); err != nil || !d.Allowed {
+		t.Fatalf("expected distinct peer bob allowed to approve alice's Tier 3 plan, got %+v err=%v", d, err)
 	}
 }

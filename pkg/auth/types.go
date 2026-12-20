@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/divergedev/converge/pkg/converge"
@@ -72,6 +73,27 @@ type Principal struct {
 	AllowedRegions    []string          `json:"allowedRegions,omitempty"`
 	ExternalIDs       map[string]string `json:"externalIds,omitempty"`
 	SessionRefreshURL string            `json:"sessionRefreshUrl,omitempty"`
+}
+
+// MatchesActor reports whether actor matches this principal's canonical ID,
+// email address, or any mapped external identity (case-insensitively).
+func (p Principal) MatchesActor(actor string) bool {
+	a := strings.TrimSpace(actor)
+	if a == "" {
+		return false
+	}
+	if id := strings.TrimSpace(p.ID); id != "" && strings.EqualFold(a, id) {
+		return true
+	}
+	if email := strings.TrimSpace(p.Email); email != "" && strings.EqualFold(a, email) {
+		return true
+	}
+	for _, ext := range p.ExternalIDs {
+		if trimmed := strings.TrimSpace(ext); trimmed != "" && strings.EqualFold(a, trimmed) {
+			return true
+		}
+	}
+	return false
 }
 
 // AuthzRequest carries the caller principal, normalized action, and resource

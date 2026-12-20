@@ -803,7 +803,7 @@ func (s *Server) ApprovePlan(ctx context.Context, req *connect.Request[convergev
 	if cerr := s.checkMissionMutation(ctx, p, auth.ActionPlanApprove, m, effectiveTier, authorActor); cerr != nil {
 		return nil, cerr
 	}
-	if (m.Lane == "HIGH_ASSURANCE" || effectiveTier >= converge.AutonomyTier3HighAssurance) && isAnyMissionAuthor(m, specs, p.ID) {
+	if (m.Lane == "HIGH_ASSURANCE" || effectiveTier >= converge.AutonomyTier3HighAssurance) && isAnyMissionAuthor(m, specs, p) {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("SELF_APPROVAL_FORBIDDEN: proposer cannot self-approve HIGH_ASSURANCE plan"))
 	}
 
@@ -1180,7 +1180,7 @@ func (s *Server) ApproveAndMerge(ctx context.Context, req *connect.Request[conve
 	if cerr := s.checkMissionMutation(ctx, p, auth.ActionChangeMerge, m, effectiveTier, authorActor); cerr != nil {
 		return nil, cerr
 	}
-	if isAnyMissionAuthor(m, specs, p.ID) {
+	if isAnyMissionAuthor(m, specs, p) {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("SELF_APPROVAL_FORBIDDEN: mission author cannot self-approve merge"))
 	}
 	expectedHeadSHA := strings.TrimSpace(req.Msg.GetExpectedHeadSha())
@@ -1244,15 +1244,12 @@ func (s *Server) ApproveAndMerge(ctx context.Context, req *connect.Request[conve
 	}), nil
 }
 
-func isAnyMissionAuthor(m index.MissionRecord, specs []index.MissionSpecVersionRecord, actor string) bool {
-	if strings.TrimSpace(actor) == "" {
-		return false
-	}
-	if strings.TrimSpace(m.CreatedBy) != "" && strings.EqualFold(strings.TrimSpace(m.CreatedBy), actor) {
+func isAnyMissionAuthor(m index.MissionRecord, specs []index.MissionSpecVersionRecord, p auth.Principal) bool {
+	if p.MatchesActor(m.CreatedBy) {
 		return true
 	}
 	for _, sp := range specs {
-		if strings.TrimSpace(sp.AuthorActor) != "" && strings.EqualFold(strings.TrimSpace(sp.AuthorActor), actor) {
+		if p.MatchesActor(sp.AuthorActor) {
 			return true
 		}
 	}

@@ -1282,7 +1282,7 @@ func (s *Server) approveAndMergeStandaloneRun(ctx context.Context, p auth.Princi
 		s.recordAuthzAudit(ctx, p, auth.ActionChangeMerge, wfID, fail)
 		return nil, connect.NewError(fail.connectCode, fail.err)
 	}
-	if authorActor != "" && strings.EqualFold(authorActor, p.ID) {
+	if p.MatchesActor(authorActor) {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("SELF_APPROVAL_FORBIDDEN: run author cannot self-approve merge"))
 	}
 

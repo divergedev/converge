@@ -452,7 +452,7 @@ func (e *PolicyEngine) Explain(_ context.Context, req AuthzRequest) (ExplainResu
 		trace = append(trace, fmt.Sprintf("fresh auth check passed (window=%dm)", maxMins))
 	}
 
-	if g.SeparationOfDuties.NoSelfMerge && req.Action == ActionChangeMerge && req.AuthorActor != "" && strings.EqualFold(req.AuthorActor, p.ID) {
+	if g.SeparationOfDuties.NoSelfMerge && req.Action == ActionChangeMerge && p.MatchesActor(req.AuthorActor) {
 		return deny(Decision{
 			Code:        "SEPARATION_OF_DUTIES",
 			Reason:      "author cannot approve/merge their own change",
@@ -461,7 +461,7 @@ func (e *PolicyEngine) Explain(_ context.Context, req AuthzRequest) (ExplainResu
 	}
 	if req.Action == ActionPlanApprove && g.SeparationOfDuties.NoSelfPlanAckMinTier != "" {
 		minTier := parseAutonomyTier(g.SeparationOfDuties.NoSelfPlanAckMinTier)
-		if req.Tier >= minTier && req.ProposerActor != "" && strings.EqualFold(req.ProposerActor, p.ID) {
+		if req.Tier >= minTier && p.MatchesActor(req.ProposerActor) {
 			return deny(Decision{
 				Code:        "SEPARATION_OF_DUTIES",
 				Reason:      fmt.Sprintf("proposer cannot self-approve plan at tier >= %s", g.SeparationOfDuties.NoSelfPlanAckMinTier),
