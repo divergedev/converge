@@ -1,0 +1,9 @@
+{
+  "name": "Converge",
+  "short_name": "Converge",
+  "start_url": "/ui/inbox",
+  "scope": "/ui/",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0f172a"
+}
