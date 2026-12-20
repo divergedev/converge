@@ -18,7 +18,7 @@ export interface SessionState {
   addOrUpdateCell: (cell: CellConfig, queryClient: QueryClient, activate?: boolean) => void;
   removeCell: (apiBaseUrl: string, queryClient: QueryClient) => void;
   switchCell: (apiBaseUrl: string, queryClient: QueryClient) => void;
-  setPrincipalId: (principalId: string | null) => void;
+  setPrincipalId: (principalId: string | null, expectedCellUrl?: string | null, expectedEpoch?: number) => void;
   signOut: (queryClient: QueryClient) => void;
   setPrivacyVeilVisible: (visible: boolean) => void;
   setBiometricLocked: (locked: boolean) => void;
@@ -91,8 +91,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }));
   },
 
-  setPrincipalId(principalId) {
-    const prev = get().principalId;
+  setPrincipalId(principalId, expectedCellUrl, expectedEpoch) {
+    const state = get();
+    if (expectedCellUrl !== undefined && state.activeCellUrl !== expectedCellUrl) {
+      return;
+    }
+    if (expectedEpoch !== undefined && state.sessionEpoch !== expectedEpoch) {
+      return;
+    }
+    const prev = state.principalId;
     if (prev !== null && prev !== principalId) {
       useUIStore.getState().resetTransientState();
       set((s) => ({ principalId, sessionEpoch: s.sessionEpoch + 1 }));

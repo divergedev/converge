@@ -28,6 +28,7 @@ import {
   useSteerTask,
 } from '@/src/api/queries';
 import { SaveRuleDialog } from '@/src/components/SaveRuleDialog';
+import { SessionErrorBanner } from '@/src/components/SessionErrorBanner';
 import { SlideToConfirm } from '@/src/components/SlideToConfirm';
 import {
   MissionLane,
@@ -147,6 +148,7 @@ export default function MissionWorkspaceScreen() {
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
+      <SessionErrorBanner />
       <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <View style={styles.row}>
           <View style={{ flex: 1, minWidth: 200, gap: 2 }}>
@@ -744,7 +746,7 @@ export default function MissionWorkspaceScreen() {
               style={[styles.input, { borderColor: theme.border, color: theme.text }]}
             />
             <View style={styles.chipRow}>
-              {(['pause', 'resume', 'rollback'] as const).map((action) => (
+              {(['pause', 'resume', 'abort'] as const).map((action) => (
                 <Pressable
                   key={action}
                   accessibilityRole="button"
@@ -759,15 +761,15 @@ export default function MissionWorkspaceScreen() {
                     setStatusNote(`Sent rollout action: ${action}.`);
                   }}
                   style={[
-                    action === 'rollback' ? styles.dangerBtn : styles.secondaryBtn,
+                    action === 'abort' ? styles.dangerBtn : styles.secondaryBtn,
                     {
-                      borderColor: action === 'rollback' ? theme.danger : theme.border,
+                      borderColor: action === 'abort' ? theme.danger : theme.border,
                       opacity: canControlRollout ? 1 : 0.5,
                     },
                   ]}
                 >
-                  <Text style={{ color: action === 'rollback' ? theme.danger : theme.text, fontWeight: '600', fontSize: 13 }}>
-                    {action.charAt(0).toUpperCase() + action.slice(1)} Wave
+                  <Text style={{ color: action === 'abort' ? theme.danger : theme.text, fontWeight: '600', fontSize: 13 }}>
+                    {action === 'abort' ? 'Abort Mission' : `${action.charAt(0).toUpperCase() + action.slice(1)} Wave`}
                   </Text>
                 </Pressable>
               ))}
@@ -797,14 +799,18 @@ export default function MissionWorkspaceScreen() {
       <SaveRuleDialog
         open={ruleOpen}
         missionId={missionId}
-        workflowId={defaultWfId}
+        workflowId={activeRun?.workflowId || ''}
         defaultRepo={defaultRepo}
         loading={proposeRule.isPending}
         onCancel={() => setRuleOpen(false)}
         onSubmit={async (input) => {
-          setRuleOpen(false);
-          const res = await proposeRule.mutateAsync(input);
-          setRuleResult(res);
+          try {
+            const res = await proposeRule.mutateAsync(input);
+            setRuleResult(res);
+            setRuleOpen(false);
+          } catch {
+            // Keep dialog open; error is surfaced via SessionErrorBanner.
+          }
         }}
       />
     </ScrollView>

@@ -8,11 +8,10 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Slot, usePathname, useRouter } from 'expo-router';
-import { authAdapter } from '@/src/api/auth';
 import { useCallerIdentity } from '@/src/api/queries';
 import { CellSwitcher } from '@/src/components/CellSwitcher';
-import { ConnectionBanner } from '@/src/components/ConnectionBanner';
 import { QrPairModal } from '@/src/components/QrPairModal';
+import { SessionErrorBanner } from '@/src/components/SessionErrorBanner';
 import { useSessionStore } from '@/src/stores/session-store';
 import { useTheme } from '@/src/theme/tokens';
 
@@ -36,43 +35,8 @@ export default function TabsLayout() {
   const isWide = width >= 768;
 
   const activeCell = useSessionStore((s) => s.getActiveCell());
-  const lastError = useSessionStore((s) => s.lastError);
-  const setLastError = useSessionStore((s) => s.setLastError);
-  const { data: identity, refetch: refetchIdentity } = useCallerIdentity();
+  const { data: identity } = useCallerIdentity();
   const [qrOpen, setQrOpen] = useState(false);
-
-  const handleBannerAction = async () => {
-    if (!lastError) {
-      return;
-    }
-    if (lastError.requiresStepUp && activeCell) {
-      try {
-        await authAdapter.stepUp(activeCell);
-        setLastError(null);
-        await refetchIdentity();
-      } catch {
-        // Keep alert visible on failed/canceled step-up.
-      }
-      return;
-    }
-    if (lastError.requiresStepUp && Platform.OS === 'web') {
-      void authAdapter.stepUp({
-        id: 'web',
-        apiBaseUrl: typeof window !== 'undefined' ? window.location.origin : '',
-        webBaseUrl: lastError.confirmationUrl ?? identity?.sessionRefreshUrl ?? '',
-        universalLinkHost: '',
-        issuer: '',
-        mobileClientId: '',
-        scopes: [],
-        redirectUri: '',
-        cellRegion: identity?.cellRegion ?? '',
-        displayName: '',
-      });
-      return;
-    }
-    setLastError(null);
-    await refetchIdentity();
-  };
 
   return (
     <View style={[styles.shell, { backgroundColor: theme.bg }]}>
@@ -155,11 +119,7 @@ export default function TabsLayout() {
 
         <View style={styles.content}>
           <View style={styles.bannerWrap}>
-            <ConnectionBanner
-              error={lastError}
-              onAction={() => void handleBannerAction()}
-              onDismiss={() => setLastError(null)}
-            />
+            <SessionErrorBanner />
           </View>
           <Slot />
         </View>

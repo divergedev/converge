@@ -81,6 +81,7 @@ export default function MissionsScreen() {
     setTitle('');
     setPrompt('');
     setRepos('');
+    setLane(MissionLane.SPEC);
     const newId = res.detail?.summary?.missionId;
     if (newId) {
       router.push(`/missions/${encodeURIComponent(newId)}` as never);
@@ -250,7 +251,11 @@ export default function MissionsScreen() {
             <View style={styles.btnRow}>
               <Pressable
                 accessibilityRole="button"
-                onPress={() => setShowCreate(false)}
+                onPress={() => {
+                  setShowCreate(false);
+                  setTemplateId('');
+                  setLane(MissionLane.SPEC);
+                }}
                 style={[styles.secondaryBtn, { borderColor: theme.border }]}
               >
                 <Text style={{ color: theme.text }}>Cancel</Text>

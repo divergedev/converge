@@ -13,9 +13,14 @@ import {
 import { bytesToBase64, isSafeHttpUrl } from '@/src/api/errors';
 import type { RunArtifact } from '@/src/gen/converge/v1/studio_pb';
 import { useTheme } from '@/src/theme/tokens';
-import { clampPercent, formatAnchorRef } from '@/src/utils/coordinates';
+import {
+  clampPercent,
+  computeContainedImageRect,
+  formatAnchorRef,
+  mapTapToContainedImagePercent,
+} from '@/src/utils/coordinates';
 
-export { clampPercent, formatAnchorRef };
+export { clampPercent, formatAnchorRef, mapTapToContainedImagePercent };
 
 export interface AnnotateScreenshotInput {
   missionId: string;
@@ -62,6 +67,8 @@ export function VisualComparator({
   const [noteBody, setNoteBody] = useState('');
   const [alsoSteer, setAlsoSteer] = useState(false);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const [previewNatural, setPreviewNatural] = useState({ width: 0, height: 0 });
+  const [splitFrameWidth, setSplitFrameWidth] = useState(0);
 
   const hasDesign = isRasterArtifact(designSpecArtifact);
   const hasPreview = isRasterArtifact(previewArtifact);
@@ -83,12 +90,35 @@ export function VisualComparator({
     if (stageSize.width <= 0 || stageSize.height <= 0) {
       return;
     }
-    const x = clampPercent((e.nativeEvent.locationX / stageSize.width) * 100);
-    const y = clampPercent((e.nativeEvent.locationY / stageSize.height) * 100);
+    const { x, y } = mapTapToContainedImagePercent(
+      e.nativeEvent.locationX,
+      e.nativeEvent.locationY,
+      stageSize.width,
+      stageSize.height,
+      previewNatural.width,
+      previewNatural.height,
+    );
     setPinX(x);
     setPinY(y);
     setPinPlaced(true);
   };
+
+  const containedRect = computeContainedImageRect(
+    stageSize.width,
+    stageSize.height,
+    previewNatural.width,
+    previewNatural.height,
+  );
+  const pinStyle =
+    containedRect.width > 0 && containedRect.height > 0
+      ? {
+          left: containedRect.left + (pinX / 100) * containedRect.width,
+          top: containedRect.top + (pinY / 100) * containedRect.height,
+        }
+      : {
+          left: `${pinX}%` as const,
+          top: `${pinY}%` as const,
+        };
 
   const handleSubmit = async () => {
     const trimmed = noteBody.trim();
@@ -202,7 +232,10 @@ export function VisualComparator({
               </Pressable>
             </View>
           </View>
-          <View style={[styles.splitFrame, { borderColor: theme.border }]}>
+          <View
+            onLayout={(e) => setSplitFrameWidth(e.nativeEvent.layout.width)}
+            style={[styles.splitFrame, { borderColor: theme.border }]}
+          >
             <Image
               source={{ uri: previewSrc }}
               resizeMode="contain"
@@ -214,7 +247,7 @@ export function VisualComparator({
                 source={{ uri: designSrc }}
                 resizeMode="contain"
                 accessibilityLabel={`${designSpecArtifact.name || designSpecArtifact.artifactId} pinned design spec`}
-                style={styles.splitImage}
+                style={[styles.splitImage, splitFrameWidth > 0 ? { width: splitFrameWidth } : undefined]}
               />
             </View>
           </View>
@@ -256,6 +289,12 @@ export function VisualComparator({
                   <Image
                     source={{ uri: previewSrc }}
                     resizeMode="contain"
+                    onLoad={(e) => {
+                      const src = e.nativeEvent.source;
+                      if (src?.width > 0 && src?.height > 0) {
+                        setPreviewNatural({ width: src.width, height: src.height });
+                      }
+                    }}
                     accessibilityLabel={`${previewArtifact.name || previewArtifact.artifactId} screenshot for run ${workflowId}`}
                     style={styles.artifactImg}
                   />
@@ -263,9 +302,8 @@ export function VisualComparator({
                     <View
                       style={[
                         styles.pin,
+                        pinStyle,
                         {
-                          left: `${pinX}%`,
-                          top: `${pinY}%`,
                           backgroundColor: theme.danger,
                           borderColor: '#ffffff',
                         },

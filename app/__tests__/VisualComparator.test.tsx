@@ -6,6 +6,7 @@ import {
   clampPercent,
   formatAnchorRef,
   isRasterArtifact,
+  mapTapToContainedImagePercent,
 } from '@/src/components/VisualComparator';
 import { RunArtifactSchema } from '@/src/gen/converge/v1/studio_pb';
 
@@ -36,6 +37,16 @@ describe('VisualComparator', () => {
       expect(formatAnchorRef('shot-1', input, input)).toBe(`shot-1@x=${want},y=${want}`);
     }
     expect(formatAnchorRef('  ', 42, 73)).toBe('preview@x=42,y=73');
+  });
+
+  it('maps taps relative to letterboxed resizeMode=contain image rect', () => {
+    // Square 1000x1000 image inside 400x220 stage renders at x=[90..310], y=[0..220].
+    expect(mapTapToContainedImagePercent(145, 110, 400, 220, 1000, 1000)).toEqual({ x: 25, y: 50 });
+    // Taps in letterbox margin clamp cleanly to [0, 100].
+    expect(mapTapToContainedImagePercent(10, 0, 400, 220, 1000, 1000)).toEqual({ x: 0, y: 0 });
+    expect(mapTapToContainedImagePercent(390, 220, 400, 220, 1000, 1000)).toEqual({ x: 100, y: 100 });
+    // Unknown natural image dimensions fall back to stage bounds.
+    expect(mapTapToContainedImagePercent(100, 55, 400, 220, 0, 0)).toEqual({ x: 25, y: 25 });
   });
 
   it('renders PNG/WebP comparison, toggles Split mode, and submits annotation with optional steer', async () => {

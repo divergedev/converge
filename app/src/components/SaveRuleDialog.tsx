@@ -63,7 +63,7 @@ export function SaveRuleDialog({
   };
 
   return (
-    <Modal visible={open} transparent animationType="fade" onRequestClose={onCancel}>
+    <Modal visible={open} transparent animationType="fade" accessibilityLabel="Save as Factory Rule" onRequestClose={onCancel}>
       <View style={styles.backdrop}>
         <Pressable
           accessibilityRole="button"

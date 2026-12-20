@@ -64,19 +64,24 @@ export function SlideToConfirm({
     void onConfirm(submitted);
   };
 
+  const latestRef = useRef({ isBlocked, maxSlide, fireConfirm });
+  latestRef.current = { isBlocked, maxSlide, fireConfirm };
+
   const panResponder = useRef(
     PanResponder.create({
-      onStartShouldSetPanResponder: () => !isBlocked,
-      onMoveShouldSetPanResponder: (_, gs) => !isBlocked && Math.abs(gs.dx) > 4,
+      onStartShouldSetPanResponder: () => !latestRef.current.isBlocked,
+      onMoveShouldSetPanResponder: (_, gs) => !latestRef.current.isBlocked && Math.abs(gs.dx) > 4,
       onPanResponderMove: (_, gs) => {
-        if (isBlocked) {
+        const cur = latestRef.current;
+        if (cur.isBlocked) {
           return;
         }
-        setOffsetX(Math.max(0, Math.min(gs.dx, maxSlide)));
+        setOffsetX(Math.max(0, Math.min(gs.dx, cur.maxSlide)));
       },
       onPanResponderRelease: (_, gs) => {
-        if (!isBlocked && gs.dx >= maxSlide * 0.8) {
-          fireConfirm();
+        const cur = latestRef.current;
+        if (!cur.isBlocked && gs.dx >= cur.maxSlide * 0.8) {
+          cur.fireConfirm();
         } else {
           setOffsetX(0);
         }

@@ -31,6 +31,7 @@ import {
 import { DiffViewer } from '@/src/components/DiffViewer';
 import { EscalateRunDialog } from '@/src/components/EscalateRunDialog';
 import { SaveRuleDialog } from '@/src/components/SaveRuleDialog';
+import { SessionErrorBanner } from '@/src/components/SessionErrorBanner';
 import { SlideToConfirm } from '@/src/components/SlideToConfirm';
 import { VisualComparator, isRasterArtifact } from '@/src/components/VisualComparator';
 import type {
@@ -74,7 +75,7 @@ export default function RunWorkbenchScreen() {
   const { data: identity } = useCallerIdentity();
   const { data: detail, isLoading } = useRunDetail(workflowId);
   const { data: diff } = useRunDiff(workflowId, loadFullDiff);
-  const { events, connected, reconnect } = useRunEventStream(workflowId);
+  const { events, connected, reconnect, clearEvents } = useRunEventStream(workflowId);
 
   const abortTask = useAbortTask();
   const redactContent = useRedactMissionContent();
@@ -205,6 +206,7 @@ export default function RunWorkbenchScreen() {
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
+      <SessionErrorBanner />
       <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <Text accessibilityRole="header" style={[styles.heading, { color: theme.text }]}>
           Run Workbench: {workflowId}
@@ -309,6 +311,7 @@ export default function RunWorkbenchScreen() {
           busy={redactContent.isPending}
           onConfirm={async (reason) => {
             await redactContent.mutateAsync({ targetId: workflowId, reason: reason || 'operator_redaction' });
+            clearEvents();
           }}
         />
         {!canRedact && redactHint ? <Text style={[styles.meta, { color: theme.textMuted }]}>{redactHint}</Text> : null}
@@ -546,7 +549,9 @@ export default function RunWorkbenchScreen() {
                 <Text style={{ color: theme.text, fontWeight: '700', fontSize: 12 }}>
                   #{ev.seq.toString()} [{ev.eventType}] ({formatTimestamp(ev.createdAt)})
                 </Text>
-                {ev.payloadJson ? (
+                {summary?.contentRedacted ? (
+                  <Text style={[styles.mono, { color: theme.textMuted }]}>[REDACTED]</Text>
+                ) : ev.payloadJson ? (
                   <Text style={[styles.mono, { color: theme.textMuted }]}>{ev.payloadJson}</Text>
                 ) : null}
               </View>
@@ -638,24 +643,34 @@ export default function RunWorkbenchScreen() {
               previewArtifact={previewArtifact}
               canSteerTask={canSteer}
               loading={createReviewThread.isPending || steerTask.isPending}
-              onAnnotateScreenshot={async (input) => {
-                await createReviewThread.mutateAsync({
-                  missionId: input.missionId,
-                  workflowId: input.workflowId,
-                  anchorKind: 'screenshot',
-                  anchorRef: input.anchorRef,
-                  body: input.body,
-                });
-                if (input.alsoSteer && canSteer) {
-                  await steerTask.mutateAsync({
-                    missionId: input.missionId,
-                    workflowId: input.workflowId,
-                    expectedHeadSha: input.expectedHeadSha,
-                    instructions: `${input.anchorRef}: ${input.body}`,
-                  });
-                }
-                setAnnotationStatus(`Saved screenshot annotation at ${input.anchorRef}.`);
-              }}
+              onAnnotateScreenshot={
+                summary?.missionId
+                  ? async (input) => {
+                      await createReviewThread.mutateAsync({
+                        missionId: input.missionId,
+                        workflowId: input.workflowId,
+                        anchorKind: 'screenshot',
+                        anchorRef: input.anchorRef,
+                        body: input.body,
+                      });
+                      if (input.alsoSteer && canSteer) {
+                        try {
+                          await steerTask.mutateAsync({
+                            missionId: input.missionId,
+                            workflowId: input.workflowId,
+                            expectedHeadSha: input.expectedHeadSha,
+                            instructions: `${input.anchorRef}: ${input.body}`,
+                          });
+                          setAnnotationStatus(`Saved screenshot annotation and steered task at ${input.anchorRef}.`);
+                        } catch {
+                          setAnnotationStatus(`Saved screenshot annotation at ${input.anchorRef}, but task steering failed.`);
+                        }
+                        return;
+                      }
+                      setAnnotationStatus(`Saved screenshot annotation at ${input.anchorRef}.`);
+                    }
+                  : undefined
+              }
             />
           ) : null}
         </View>
@@ -669,9 +684,13 @@ export default function RunWorkbenchScreen() {
         loading={proposeRule.isPending}
         onCancel={() => setRuleDlgOpen(false)}
         onSubmit={async (input) => {
-          setRuleDlgOpen(false);
-          const res = await proposeRule.mutateAsync(input);
-          setRuleResult(res);
+          try {
+            const res = await proposeRule.mutateAsync(input);
+            setRuleResult(res);
+            setRuleDlgOpen(false);
+          } catch {
+            // Keep dialog open; error is surfaced via SessionErrorBanner.
+          }
         }}
       />
 
@@ -681,9 +700,13 @@ export default function RunWorkbenchScreen() {
         loading={escalateRun.isPending}
         onCancel={() => setEscalateDlgOpen(false)}
         onSubmit={async (input) => {
-          setEscalateDlgOpen(false);
-          const res = await escalateRun.mutateAsync(input);
-          setEscalateResult(res);
+          try {
+            const res = await escalateRun.mutateAsync(input);
+            setEscalateResult(res);
+            setEscalateDlgOpen(false);
+          } catch {
+            // Keep dialog open; error is surfaced via SessionErrorBanner.
+          }
         }}
       />
     </ScrollView>

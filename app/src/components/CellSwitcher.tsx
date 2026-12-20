@@ -31,6 +31,7 @@ export function CellSwitcher({
   const [open, setOpen] = useState(false);
   const menuId = useId();
   const wrapperRef = useRef<View | null>(null);
+  const triggerRef = useRef<View | null>(null);
 
   const validCells = filterValidStudioCells(cells);
   const displayLabel = currentDisplayName || currentRegion || activeCell?.displayName || 'single-cell';
@@ -44,6 +45,8 @@ export function CellSwitcher({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpen(false);
+        const trig = triggerRef.current as unknown as HTMLElement | null;
+        trig?.focus?.();
       }
     };
     const onMouseDown = (e: MouseEvent) => {
@@ -92,6 +95,7 @@ export function CellSwitcher({
   return (
     <View ref={wrapperRef} style={styles.wrapper}>
       <Pressable
+        ref={triggerRef}
         accessibilityRole="button"
         accessibilityLabel={`Region: ${displayLabel}. Switch cell.`}
         onPress={() => setOpen((prev) => !prev)}

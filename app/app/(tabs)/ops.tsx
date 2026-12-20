@@ -37,7 +37,13 @@ export default function OpsScreen() {
   const { data: identity } = useCallerIdentity();
   const { data: flags } = useControlFlags();
   const { data: summary } = useFactorySummary();
-  const { data: oauthData, refetch: refetchOAuth } = useConnectedOAuth();
+  const {
+    data: oauthData,
+    isLoading: oauthLoading,
+    isError: oauthError,
+    error: oauthErr,
+    refetch: refetchOAuth,
+  } = useConnectedOAuth();
 
   const setFlags = useSetControlFlags();
   const resetCanary = useResetCanaryCircuit();
@@ -484,7 +490,22 @@ export default function OpsScreen() {
             <Text style={{ color: theme.text, fontWeight: '600', fontSize: 12 }}>Refresh OAuth</Text>
           </Pressable>
         </View>
-        {oauthAccounts.length === 0 ? (
+        {oauthLoading ? (
+          <Text style={{ color: theme.textMuted, fontSize: 13 }}>Loading connected OAuth accounts...</Text>
+        ) : oauthError ? (
+          <View
+            accessibilityRole="alert"
+            style={[
+              styles.oauthCard,
+              { borderColor: theme.danger, backgroundColor: theme.dangerBg },
+            ]}
+          >
+            <Text style={{ color: theme.dangerText, fontSize: 13 }}>
+              Failed to load connected OAuth accounts:{' '}
+              {oauthErr instanceof Error ? oauthErr.message : String(oauthErr)}
+            </Text>
+          </View>
+        ) : oauthAccounts.length === 0 ? (
           <Text style={{ color: theme.textMuted, fontSize: 13 }}>
             No delegated OAuth connectors active in this cell.
           </Text>

@@ -78,13 +78,21 @@ export function useCallerIdentity() {
     queryKey: ['identity', ...prefix],
     enabled: Boolean(client),
     queryFn: async () => {
+      const expectedCellUrl = useSessionStore.getState().activeCellUrl;
+      const expectedEpoch = useSessionStore.getState().sessionEpoch;
       try {
         const res = await client!.getCallerIdentity({});
-        setPrincipalId(res.identity?.id ?? null);
-        setLastError(null);
+        const cur = useSessionStore.getState();
+        if (cur.activeCellUrl === expectedCellUrl && cur.sessionEpoch === expectedEpoch) {
+          setPrincipalId(res.identity?.id ?? null, expectedCellUrl, expectedEpoch);
+          setLastError(null);
+        }
         return res.identity ?? null;
       } catch (err) {
-        setLastError(parseConvergeError(err));
+        const cur = useSessionStore.getState();
+        if (cur.activeCellUrl === expectedCellUrl && cur.sessionEpoch === expectedEpoch) {
+          setLastError(parseConvergeError(err));
+        }
         throw err;
       }
     },
@@ -549,7 +557,7 @@ export function useCreateMission() {
         targetRepos: input.targetRepos,
         team: input.team ?? '',
         lane: input.lane ?? MissionLane.SPEC,
-        tier: input.tier ?? AutonomyTier.AUTONOMY_TIER_1_SCOPED,
+        tier: input.tier ?? AutonomyTier.AUTONOMY_TIER_UNSPECIFIED,
         priority: input.priority ?? Priority.P2_PRODUCT,
         tenantId: input.tenantId ?? '',
         dataRegion: input.dataRegion ?? '',
@@ -845,6 +853,10 @@ export function useRunEventStream(workflowId: string, initialAfterSeq = 0n) {
     setEpoch((n) => n + 1);
   }, []);
 
+  const clearEvents = useCallback(() => {
+    setEvents([]);
+  }, []);
+
   useEffect(() => {
     setEvents([]);
     lastSeqRef.current = initialAfterSeq;
@@ -913,7 +925,7 @@ export function useRunEventStream(workflowId: string, initialAfterSeq = 0n) {
     };
   }, [client, workflowId, epoch]);
 
-  return { events, connected, reconnect };
+  return { events, connected, reconnect, clearEvents };
 }
 
 /**

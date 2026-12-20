@@ -5,7 +5,7 @@ import * as gs from '@hegeldev/hegel/generators';
 import { encode } from 'uqr';
 import { resolveOriginFirstDeepLink } from '../src/api/deeplink.ts';
 import { parsePairingInput } from '../src/api/pairing.ts';
-import { clampPercent, formatAnchorRef } from '../src/utils/coordinates.ts';
+import { clampPercent, formatAnchorRef, mapTapToContainedImagePercent } from '../src/utils/coordinates.ts';
 
 const PAIRED_CELL = {
   id: 'https://api.example.com',
@@ -72,6 +72,23 @@ test('Hegel property: resolveOriginFirstDeepLink rejects traversal and double-sl
       }
     },
     { testCases: 80 },
+  );
+});
+
+test('Hegel property: mapTapToContainedImagePercent always yields [0, 100] coords', () => {
+  hegel.test(
+    (tc) => {
+      const stageW = tc.draw(gs.integers({ minValue: 1, maxValue: 2000 }));
+      const stageH = tc.draw(gs.integers({ minValue: 1, maxValue: 2000 }));
+      const imgW = tc.draw(gs.integers({ minValue: 0, maxValue: 4000 }));
+      const imgH = tc.draw(gs.integers({ minValue: 0, maxValue: 4000 }));
+      const tapX = tc.draw(gs.integers({ minValue: -500, maxValue: 2500 }));
+      const tapY = tc.draw(gs.integers({ minValue: -500, maxValue: 2500 }));
+      const mapped = mapTapToContainedImagePercent(tapX, tapY, stageW, stageH, imgW, imgH);
+      assert.ok(mapped.x >= 0 && mapped.x <= 100, `mapped.x=${mapped.x} out of range`);
+      assert.ok(mapped.y >= 0 && mapped.y <= 100, `mapped.y=${mapped.y} out of range`);
+    },
+    { testCases: 100 },
   );
 });
 
