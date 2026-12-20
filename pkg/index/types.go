@@ -93,6 +93,7 @@ type ActionInboxItem struct {
 type FactorySummary struct {
 	ActiveRuns          int       `json:"activeRuns"`
 	QueuedRuns          int       `json:"queuedRuns"`
+	PausedRuns          int       `json:"pausedRuns"`
 	EscalatedRuns       int       `json:"escalatedRuns"`
 	WaitingApprovalRuns int       `json:"waitingApprovalRuns"`
 	MergedRuns          int       `json:"mergedRuns"`

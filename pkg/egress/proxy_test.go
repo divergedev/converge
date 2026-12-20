@@ -200,3 +200,36 @@ func TestProxy_GoogApiKeyAndHeaderSanitization(t *testing.T) {
 		t.Fatalf("expected spoofable headers stripped, got googKey=%q job=%q region=%q", seenGoogKey, seenBillingJob, seenBillingRegion)
 	}
 }
+
+func TestNonceBudgetStore_RefreshTaskBudgetRotatesNonceAndPreservesSpend(t *testing.T) {
+	store := NewNonceBudgetStore()
+	oldNonce, err := store.MintTaskNonce(t.Context(), "run-refresh", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ValidateAndCharge(oldNonce, 20); err != nil {
+		t.Fatalf("initial charge failed: %v", err)
+	}
+
+	if err := store.RefreshTaskBudget(t.Context(), "run-refresh", 50); err != nil {
+		t.Fatalf("RefreshTaskBudget failed: %v", err)
+	}
+	newNonce, ok := store.NonceForRun("run-refresh")
+	if !ok || newNonce == "" || newNonce == oldNonce {
+		t.Fatalf("expected rotated nonce, old=%q new=%q ok=%v", oldNonce, newNonce, ok)
+	}
+
+	// Dying prior-generation pod nonce must be rejected immediately.
+	if _, err := store.ValidateAndCharge(oldNonce, 1); !errors.Is(err, ErrUnknownNonce) {
+		t.Fatalf("expected ErrUnknownNonce for old nonce, got %v", err)
+	}
+
+	// Cumulative spend of 20 cents must be preserved across refresh.
+	entry, err := store.ValidateAndCharge(newNonce, 25)
+	if err != nil || entry.SpentCents != 45 || entry.BudgetCents != 50 {
+		t.Fatalf("unexpected entry after refresh charge: entry=%+v err=%v", entry, err)
+	}
+	if _, err := store.ValidateAndCharge(newNonce, 10); !errors.Is(err, ErrBudgetExhausted) {
+		t.Fatalf("expected ErrBudgetExhausted (45+10 > 50), got %v", err)
+	}
+}

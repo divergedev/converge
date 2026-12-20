@@ -5,7 +5,7 @@
 
 import type { BinaryReadOptions, FieldList, JsonReadOptions, JsonValue, PartialMessage, PlainMessage } from "@bufbuild/protobuf";
 import { Message, proto3, protoInt64, Timestamp } from "@bufbuild/protobuf";
-import { AcceptanceCriterion, AutonomyTier, FactoryRunSpec, Priority } from "./converge_pb.js";
+import { AcceptanceCriterion, AutonomyTier, FactoryRunSpec, Priority, TaskStateSnapshot } from "./converge_pb.js";
 import { RunSummary } from "./studio_pb.js";
 
 /**
@@ -2286,6 +2286,16 @@ export class SteerTaskRequest extends Message<SteerTaskRequest> {
    */
   instructions = "";
 
+  /**
+   * @generated from field: bool preempt_current = 5;
+   */
+  preemptCurrent = false;
+
+  /**
+   * @generated from field: bool preserve_checkpoint = 6;
+   */
+  preserveCheckpoint = false;
+
   constructor(data?: PartialMessage<SteerTaskRequest>) {
     super();
     proto3.util.initPartial(data, this);
@@ -2298,6 +2308,8 @@ export class SteerTaskRequest extends Message<SteerTaskRequest> {
     { no: 2, name: "workflow_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 3, name: "expected_head_sha", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 4, name: "instructions", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 5, name: "preempt_current", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 6, name: "preserve_checkpoint", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): SteerTaskRequest {
@@ -2361,6 +2373,118 @@ export class SteerTaskResponse extends Message<SteerTaskResponse> {
 }
 
 /**
+ * @generated from message converge.v1.ControlTaskRequest
+ */
+export class ControlTaskRequest extends Message<ControlTaskRequest> {
+  /**
+   * @generated from field: string mission_id = 1;
+   */
+  missionId = "";
+
+  /**
+   * @generated from field: string workflow_id = 2;
+   */
+  workflowId = "";
+
+  /**
+   * pause | resume
+   *
+   * @generated from field: string action = 3;
+   */
+  action = "";
+
+  /**
+   * @generated from field: string reason = 4;
+   */
+  reason = "";
+
+  /**
+   * @generated from field: string instructions = 5;
+   */
+  instructions = "";
+
+  /**
+   * @generated from field: string expected_head_sha = 6;
+   */
+  expectedHeadSha = "";
+
+  constructor(data?: PartialMessage<ControlTaskRequest>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.ControlTaskRequest";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "mission_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "workflow_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "action", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 4, name: "reason", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 5, name: "instructions", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 6, name: "expected_head_sha", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): ControlTaskRequest {
+    return new ControlTaskRequest().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): ControlTaskRequest {
+    return new ControlTaskRequest().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): ControlTaskRequest {
+    return new ControlTaskRequest().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: ControlTaskRequest | PlainMessage<ControlTaskRequest> | undefined, b: ControlTaskRequest | PlainMessage<ControlTaskRequest> | undefined): boolean {
+    return proto3.util.equals(ControlTaskRequest, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.ControlTaskResponse
+ */
+export class ControlTaskResponse extends Message<ControlTaskResponse> {
+  /**
+   * @generated from field: bool applied = 1;
+   */
+  applied = false;
+
+  /**
+   * @generated from field: converge.v1.TaskStateSnapshot snapshot = 2;
+   */
+  snapshot?: TaskStateSnapshot;
+
+  constructor(data?: PartialMessage<ControlTaskResponse>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.ControlTaskResponse";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "applied", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 2, name: "snapshot", kind: "message", T: TaskStateSnapshot },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): ControlTaskResponse {
+    return new ControlTaskResponse().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): ControlTaskResponse {
+    return new ControlTaskResponse().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): ControlTaskResponse {
+    return new ControlTaskResponse().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: ControlTaskResponse | PlainMessage<ControlTaskResponse> | undefined, b: ControlTaskResponse | PlainMessage<ControlTaskResponse> | undefined): boolean {
+    return proto3.util.equals(ControlTaskResponse, a, b);
+  }
+}
+
+/**
  * @generated from message converge.v1.ControlRolloutRequest
  */
 export class ControlRolloutRequest extends Message<ControlRolloutRequest> {
@@ -2386,6 +2510,13 @@ export class ControlRolloutRequest extends Message<ControlRolloutRequest> {
    */
   reason = "";
 
+  /**
+   * "" | drain_and_hold | freeze_all
+   *
+   * @generated from field: string mode = 5;
+   */
+  mode = "";
+
   constructor(data?: PartialMessage<ControlRolloutRequest>) {
     super();
     proto3.util.initPartial(data, this);
@@ -2398,6 +2529,7 @@ export class ControlRolloutRequest extends Message<ControlRolloutRequest> {
     { no: 2, name: "workflow_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 3, name: "action", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 4, name: "reason", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 5, name: "mode", kind: "scalar", T: 9 /* ScalarType.STRING */ },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): ControlRolloutRequest {

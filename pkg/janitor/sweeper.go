@@ -10,7 +10,43 @@ import (
 	"time"
 
 	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/auth"
+	"github.com/divergedev/converge/pkg/index"
 )
+
+// NewRunIndexActiveChecker returns a predicate suitable for janitor sweepers that treats
+// active and PAUSED runs in idx as non-orphan (never swept).
+func NewRunIndexActiveChecker(idx index.RunIndex) func(ctx context.Context, runID string) (bool, error) {
+	if idx == nil {
+		return nil
+	}
+	return func(ctx context.Context, runID string) (bool, error) {
+		id := strings.TrimSpace(runID)
+		if id == "" {
+			return false, nil
+		}
+		rec, err := idx.GetRun(ctx, auth.ReadScope{GlobalRead: true}, "converge-task-"+id)
+		if err != nil {
+			if errors.Is(err, index.ErrNotFound) {
+				rec, err = idx.GetRun(ctx, auth.ReadScope{GlobalRead: true}, id)
+				if err != nil {
+					if errors.Is(err, index.ErrNotFound) {
+						return false, nil
+					}
+					return false, err
+				}
+			} else {
+				return false, err
+			}
+		}
+		switch strings.ToUpper(strings.TrimSpace(rec.State)) {
+		case "MERGED", "CANCELLED", "FAILED", "COMPLETED", "DONE", "ABORTED":
+			return false, nil
+		default:
+			return true, nil
+		}
+	}
+}
 
 // SweepFunc executes one custom cleanup pass.
 type SweepFunc func(ctx context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error)
@@ -20,6 +56,7 @@ type SweepFunc func(ctx context.Context, req activities.JanitorSweepRequest) (ac
 type CompositeSweeper struct {
 	StorageRootDir     string
 	Now                func() time.Time
+	IsRunActive        func(ctx context.Context, runID string) (bool, error)
 	DraftsFn           SweepFunc
 	SandboxesFn        SweepFunc
 	AbandonedChangesFn SweepFunc
@@ -69,6 +106,13 @@ func (s *CompositeSweeper) SweepOrphanDrafts(ctx context.Context, req activities
 			if !latestMod.Before(cutoff) {
 				out.Skipped++
 				continue
+			}
+			if s.IsRunActive != nil {
+				active, activeErr := s.IsRunActive(ctx, entry.Name())
+				if activeErr != nil || active {
+					out.Skipped++
+					continue
+				}
 			}
 			out.Cleaned++
 			out.Targets = append(out.Targets, bucket+"/"+entry.Name())

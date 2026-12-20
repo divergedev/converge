@@ -313,6 +313,8 @@ message SteerTaskRequest {
   string workflow_id = 2;
   string expected_head_sha = 3;
   string instructions = 4;
+  bool preempt_current = 5;
+  bool preserve_checkpoint = 6;
 }
 
 message SteerTaskResponse {
@@ -320,11 +322,26 @@ message SteerTaskResponse {
   string run_id = 2;
 }
 
+message ControlTaskRequest {
+  string mission_id = 1;
+  string workflow_id = 2;
+  string action = 3; // pause | resume
+  string reason = 4;
+  string instructions = 5;
+  string expected_head_sha = 6;
+}
+
+message ControlTaskResponse {
+  bool applied = 1;
+  TaskStateSnapshot snapshot = 2;
+}
+
 message ControlRolloutRequest {
   string mission_id = 1;
   string workflow_id = 2;
   string action = 3; // pause | resume | abort
   string reason = 4;
+  string mode = 5; // "" | drain_and_hold | freeze_all
 }
 
 message ControlRolloutResponse {

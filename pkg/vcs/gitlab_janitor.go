@@ -154,6 +154,15 @@ func (g *GitLabProvider) SweepAbandonedChanges(ctx context.Context, req activiti
 				continue
 			}
 			changeID := strconv.FormatInt(mr.IID, 10)
+			if g.isRunActive != nil {
+				if runID := runIDFromBranch(mr.SourceBranch); runID != "" {
+					active, err := g.isRunActive(ctx, runID)
+					if err != nil || active {
+						out.Skipped++
+						continue
+					}
+				}
+			}
 			if updatedAt.Before(closeCutoff) {
 				if !req.DryRun {
 					if err := g.CloseChange(ctx, repoPath, changeID, mr.SourceBranch, "abandoned_21d"); err != nil {

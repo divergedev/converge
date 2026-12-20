@@ -10,6 +10,8 @@ import (
 	sdkclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 
+	"github.com/divergedev/converge/pkg/auth"
+	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/workflows"
 )
 
@@ -79,11 +81,18 @@ var _ TemporalWorkflowLister = (sdkclient.Client)(nil)
 type TemporalWorkflowResolver struct {
 	cache     *MemoryWorkflowResolver
 	lister    TemporalWorkflowLister
+	runIndex  index.RunIndex
 	namespace string
 }
 
 // NewTemporalWorkflowResolver constructs a multi-replica resolver backed by Temporal Visibility.
 func NewTemporalWorkflowResolver(lister TemporalWorkflowLister, namespace string) *TemporalWorkflowResolver {
+	return NewTemporalWorkflowResolverWithIndex(lister, namespace, nil)
+}
+
+// NewTemporalWorkflowResolverWithIndex constructs a multi-replica resolver that checks RunIndex
+// before falling back to Temporal Visibility listing.
+func NewTemporalWorkflowResolverWithIndex(lister TemporalWorkflowLister, namespace string, idx index.RunIndex) *TemporalWorkflowResolver {
 	ns := strings.TrimSpace(namespace)
 	if ns == "" {
 		ns = sdkclient.DefaultNamespace
@@ -91,8 +100,17 @@ func NewTemporalWorkflowResolver(lister TemporalWorkflowLister, namespace string
 	return &TemporalWorkflowResolver{
 		cache:     NewMemoryWorkflowResolver(),
 		lister:    lister,
+		runIndex:  idx,
 		namespace: ns,
 	}
+}
+
+// SetRunIndex configures an optional RunIndex for O(1) indexed webhook resolution.
+func (r *TemporalWorkflowResolver) SetRunIndex(idx index.RunIndex) {
+	if r == nil {
+		return
+	}
+	r.runIndex = idx
 }
 
 // Bind stores a local (repoPath, changeID) -> workflowID mapping in the warm cache.
@@ -120,6 +138,23 @@ func (r *TemporalWorkflowResolver) ResolveWorkflowID(ctx context.Context, repoPa
 	if wfID, err := r.cache.ResolveWorkflowID(ctx, repoPath, changeID); err == nil {
 		return wfID, nil
 	}
+	wantRepo := strings.TrimSpace(repoPath)
+	wantChange := strings.TrimSpace(changeID)
+	if r.runIndex != nil && wantRepo != "" && wantChange != "" {
+		page, err := r.runIndex.ListRuns(ctx, auth.ReadScope{GlobalRead: true}, index.ListRunsFilter{
+			RepoPath: wantRepo,
+			PageSize: 200,
+		})
+		if err == nil {
+			for _, rec := range page.Runs {
+				if strings.TrimSpace(rec.ChangeID) == wantChange && strings.TrimSpace(rec.WorkflowID) != "" {
+					wfID := strings.TrimSpace(rec.WorkflowID)
+					r.cache.Bind(wantRepo, wantChange, wfID)
+					return wfID, nil
+				}
+			}
+		}
+	}
 	if r.lister == nil {
 		return "", fmt.Errorf("workflow binding not found for %q #%q", repoPath, changeID)
 	}
@@ -133,8 +168,6 @@ func (r *TemporalWorkflowResolver) ResolveWorkflowID(ctx context.Context, repoPa
 		return "", fmt.Errorf("list running workflows: %w", err)
 	}
 
-	wantRepo := strings.TrimSpace(repoPath)
-	wantChange := strings.TrimSpace(changeID)
 	matchedWFID := ""
 
 	for _, info := range resp.GetExecutions() {

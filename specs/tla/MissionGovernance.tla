@@ -14,10 +14,11 @@ InteractiveChannels == {"WEB_INTERACTIVE", "MOBILE_INTERACTIVE"}
 Kinds == {"HUMAN", "SERVICE"}
 States == {
   "DRAFT", "CLARIFYING", "READY_FOR_BUILD", "PLAN_REVIEW",
-  "EXECUTING", "REVIEWING", "CONVERGED", "ABORTED"
+  "EXECUTING", "PAUSED", "REVIEWING", "CONVERGED", "ABORTED"
 }
 TerminalStates == {"CONVERGED", "ABORTED"}
 MaxSpecRev == 2
+MaxPauses == 2
 
 VARIABLES
   missionState,
@@ -35,12 +36,13 @@ VARIABLES
   callerKind,
   callerChannel,
   childOutcome,
-  lastActor
+  lastActor,
+  pauseCount
 
 vars == <<missionState, missionLane, missionTier, missionRegion, cellRegion,
           missionTenant, callerTenants, specFrozen, specSha, proposerActor,
           planApproverActor, mergeApproverActor, callerKind, callerChannel,
-          childOutcome, lastActor>>
+          childOutcome, lastActor, pauseCount>>
 
 TenantHasAccess(actor) ==
   missionTenant = "NONE" \/ missionTenant \in callerTenants[actor]
@@ -64,6 +66,7 @@ Init ==
   /\ callerChannel \in Channels
   /\ childOutcome = "NONE"
   /\ lastActor = "NONE"
+  /\ pauseCount = 0
 
 DraftToClarifying(actor) ==
   /\ missionState = "DRAFT"
@@ -74,7 +77,7 @@ DraftToClarifying(actor) ==
   /\ lastActor' = actor
   /\ UNCHANGED <<missionLane, missionTier, missionRegion, cellRegion, missionTenant,
                callerTenants, specFrozen, specSha, planApproverActor,
-               mergeApproverActor, callerKind, callerChannel, childOutcome>>
+               mergeApproverActor, callerKind, callerChannel, childOutcome, pauseCount>>
 
 ClarifyToReady(actor) ==
   /\ missionState \in {"DRAFT", "CLARIFYING"}
@@ -87,7 +90,7 @@ ClarifyToReady(actor) ==
   /\ lastActor' = actor
   /\ UNCHANGED <<missionLane, missionTier, missionRegion, cellRegion, missionTenant,
                callerTenants, planApproverActor, mergeApproverActor, callerKind,
-               callerChannel, childOutcome>>
+               callerChannel, childOutcome, pauseCount>>
 
 ReadyToPlanReview(actor) ==
   /\ missionState = "READY_FOR_BUILD"
@@ -100,7 +103,7 @@ ReadyToPlanReview(actor) ==
   /\ UNCHANGED <<missionLane, missionTier, missionRegion, cellRegion, missionTenant,
                callerTenants, specFrozen, specSha, proposerActor,
                planApproverActor, mergeApproverActor, callerKind, callerChannel,
-               childOutcome>>
+               childOutcome, pauseCount>>
 
 ReviseToClarifying(actor) ==
   /\ missionState \in {"READY_FOR_BUILD", "PLAN_REVIEW"}
@@ -113,7 +116,7 @@ ReviseToClarifying(actor) ==
   /\ lastActor' = actor
   /\ UNCHANGED <<missionLane, missionTier, missionRegion, cellRegion, missionTenant,
                callerTenants, proposerActor, mergeApproverActor, callerKind,
-               callerChannel, childOutcome>>
+               callerChannel, childOutcome, pauseCount>>
 
 ApprovePlanAndExecute(actor, kind, ch) ==
   /\ missionState = "PLAN_REVIEW"
@@ -131,7 +134,37 @@ ApprovePlanAndExecute(actor, kind, ch) ==
   /\ lastActor' = actor
   /\ UNCHANGED <<missionLane, missionTier, missionRegion, cellRegion, missionTenant,
                callerTenants, specFrozen, specSha, proposerActor,
-               mergeApproverActor, childOutcome>>
+               mergeApproverActor, childOutcome, pauseCount>>
+
+PauseMission(actor, kind, ch) ==
+  /\ missionState = "EXECUTING"
+  /\ missionRegion = cellRegion
+  /\ TenantHasAccess(actor)
+  /\ kind = "HUMAN"
+  /\ ch \in InteractiveChannels
+  /\ pauseCount < MaxPauses
+  /\ pauseCount' = pauseCount + 1
+  /\ missionState' = "PAUSED"
+  /\ callerKind' = kind
+  /\ callerChannel' = ch
+  /\ lastActor' = actor
+  /\ UNCHANGED <<missionLane, missionTier, missionRegion, cellRegion, missionTenant,
+               callerTenants, specFrozen, specSha, proposerActor,
+               planApproverActor, mergeApproverActor, childOutcome>>
+
+ResumeMission(actor, kind, ch) ==
+  /\ missionState = "PAUSED"
+  /\ missionRegion = cellRegion
+  /\ TenantHasAccess(actor)
+  /\ kind = "HUMAN"
+  /\ ch \in InteractiveChannels
+  /\ missionState' = "EXECUTING"
+  /\ callerKind' = kind
+  /\ callerChannel' = ch
+  /\ lastActor' = actor
+  /\ UNCHANGED <<missionLane, missionTier, missionRegion, cellRegion, missionTenant,
+               callerTenants, specFrozen, specSha, proposerActor,
+               planApproverActor, mergeApproverActor, childOutcome, pauseCount>>
 
 ChildFinish(outcome) ==
   /\ missionState = "EXECUTING"
@@ -141,7 +174,7 @@ ChildFinish(outcome) ==
   /\ UNCHANGED <<missionLane, missionTier, missionRegion, cellRegion, missionTenant,
                callerTenants, specFrozen, specSha, proposerActor,
                planApproverActor, mergeApproverActor, callerKind, callerChannel,
-               lastActor>>
+               lastActor, pauseCount>>
 
 HumanApproveMerge(actor, kind, ch) ==
   /\ missionState = "REVIEWING"
@@ -157,7 +190,7 @@ HumanApproveMerge(actor, kind, ch) ==
   /\ lastActor' = actor
   /\ UNCHANGED <<missionLane, missionTier, missionRegion, cellRegion, missionTenant,
                callerTenants, specFrozen, specSha, proposerActor,
-               planApproverActor, childOutcome>>
+               planApproverActor, childOutcome, pauseCount>>
 
 AbortMission(actor, kind, ch) ==
   /\ ~Terminal
@@ -171,7 +204,7 @@ AbortMission(actor, kind, ch) ==
   /\ lastActor' = actor
   /\ UNCHANGED <<missionLane, missionTier, missionRegion, cellRegion, missionTenant,
                callerTenants, specFrozen, specSha, proposerActor,
-               planApproverActor, mergeApproverActor, childOutcome>>
+               planApproverActor, mergeApproverActor, childOutcome, pauseCount>>
 
 Done == Terminal /\ UNCHANGED vars
 
@@ -181,6 +214,8 @@ Next ==
   \/ \E a \in Actors : ReadyToPlanReview(a)
   \/ \E a \in Actors : ReviseToClarifying(a)
   \/ \E a \in Actors, k \in Kinds, c \in Channels : ApprovePlanAndExecute(a, k, c)
+  \/ \E a \in Actors, k \in Kinds, c \in Channels : PauseMission(a, k, c)
+  \/ \E a \in Actors, k \in Kinds, c \in Channels : ResumeMission(a, k, c)
   \/ \E o \in {"MERGED", "ESCALATED", "FAILED"} : ChildFinish(o)
   \/ \E a \in Actors, k \in Kinds, c \in Channels : HumanApproveMerge(a, k, c)
   \/ \E a \in Actors, k \in Kinds, c \in Channels : AbortMission(a, k, c)
@@ -202,6 +237,7 @@ TypeOK ==
   /\ mergeApproverActor \in Actors \cup {"NONE"}
   /\ callerKind \in Kinds
   /\ callerChannel \in Channels
+  /\ pauseCount \in 0..MaxPauses
 
 RegionPinned ==
   missionState # "DRAFT" => missionRegion = cellRegion
@@ -210,7 +246,7 @@ TenantScopedAccess ==
   lastActor # "NONE" => (missionTenant = "NONE" \/ missionTenant \in callerTenants[lastActor])
 
 SpecFrozenBeforeExecute ==
-  missionState \in {"EXECUTING", "REVIEWING", "CONVERGED"} => (specFrozen = TRUE /\ specSha # 0)
+  missionState \in {"EXECUTING", "PAUSED", "REVIEWING", "CONVERGED"} => (specFrozen = TRUE /\ specSha # 0)
 
 InteractiveWebSessionForGates ==
   ((missionState = "EXECUTING" /\ planApproverActor # "NONE") \/

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -989,18 +990,12 @@ func (s *Server) CreateReviewThread(ctx context.Context, req *connect.Request[co
 	}), nil
 }
 
-// SteerTask sends head-SHA-pinned follow-up fix instructions to an executing or reviewing mission task.
+// SteerTask sends head-SHA-pinned follow-up fix instructions to an executing or reviewing task.
+// When mission_id is omitted and workflow_id is provided, it operates on a standalone indexed run.
 func (s *Server) SteerTask(ctx context.Context, req *connect.Request[convergev1.SteerTaskRequest]) (*connect.Response[convergev1.SteerTaskResponse], error) {
 	p, err := s.authenticateConnect(ctx, req.Header())
 	if err != nil {
 		return nil, err
-	}
-	m, scope, cerr := s.loadScopedMission(ctx, p, auth.ActionMissionRead, req.Msg.GetMissionId())
-	if cerr != nil {
-		return nil, cerr
-	}
-	if cerr := s.checkMissionMutation(ctx, p, auth.ActionTaskSteer, m, parseMissionTierString(m.Tier), m.CreatedBy); cerr != nil {
-		return nil, cerr
 	}
 	instr := strings.TrimSpace(req.Msg.GetInstructions())
 	if instr == "" {
@@ -1008,6 +1003,41 @@ func (s *Server) SteerTask(ctx context.Context, req *connect.Request[convergev1.
 	}
 	if dlpHits := dlp.CheckText(instr); len(dlpHits) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("instructions rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
+	}
+	preemptCurrent := req.Msg.GetPreemptCurrent()
+	preserveCheckpoint := req.Msg.GetPreserveCheckpoint()
+	if p.Channel == auth.ChannelAgentOBO && preemptCurrent {
+		fail := &authFailure{
+			httpStatus:  http.StatusForbidden,
+			connectCode: connect.CodePermissionDenied,
+			code:        "AGENT_OBO_DENIED",
+			err:         errors.New("AGENT_OBO_DENIED: preempt_current steer is forbidden for AGENT_OBO callers"),
+		}
+		s.recordAuthzAudit(ctx, p, auth.ActionTaskSteer, "run:"+strings.TrimSpace(req.Msg.GetWorkflowId()), fail)
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+
+	if strings.TrimSpace(req.Msg.GetMissionId()) == "" && strings.TrimSpace(req.Msg.GetWorkflowId()) != "" {
+		return s.steerStandaloneTask(ctx, p, req.Msg, instr, preemptCurrent, preserveCheckpoint)
+	}
+
+	m, scope, cerr := s.loadScopedMission(ctx, p, auth.ActionMissionRead, req.Msg.GetMissionId())
+	if cerr != nil {
+		return nil, cerr
+	}
+	tier := parseMissionTierString(m.Tier)
+	if p.Channel == auth.ChannelAgentOBO && tier > converge.AutonomyTier1Scoped {
+		fail := &authFailure{
+			httpStatus:  http.StatusForbidden,
+			connectCode: connect.CodePermissionDenied,
+			code:        "AGENT_OBO_DENIED",
+			err:         errors.New("AGENT_OBO_DENIED: AGENT_OBO steering is limited to Tier <= 1 draft runs"),
+		}
+		s.recordAuthzAudit(ctx, p, auth.ActionTaskSteer, "mission:"+m.MissionID, fail)
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+	if cerr := s.checkMissionMutation(ctx, p, auth.ActionTaskSteer, m, tier, m.CreatedBy); cerr != nil {
+		return nil, cerr
 	}
 	wfID := strings.TrimSpace(req.Msg.GetWorkflowId())
 	var repoPath string
@@ -1032,27 +1062,282 @@ func (s *Server) SteerTask(ctx context.Context, req *connect.Request[convergev1.
 	}
 	if s.cfg.MissionController != nil && m.WorkflowID != "" {
 		if err := s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionSteerTask, workflows.MissionSteerTaskSignal{
-			RepoPath:         repoPath,
-			TargetWorkflowID: wfID,
-			Instructions:     instr,
-			ExpectedHeadSHA:  strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
-			Actor:            p.ID,
+			RepoPath:           repoPath,
+			TargetWorkflowID:   wfID,
+			Instructions:       instr,
+			ExpectedHeadSHA:    strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+			Actor:              p.ID,
+			PreemptCurrent:     preemptCurrent,
+			PreserveCheckpoint: preserveCheckpoint,
 		}); err != nil {
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
 	}
+	s.recordAuthzAudit(ctx, p, auth.ActionTaskSteer, "mission:"+m.MissionID, nil)
 	return connect.NewResponse(&convergev1.SteerTaskResponse{
 		WorkflowId: wfID,
 		RunId:      m.MissionID + "-steer",
 	}), nil
 }
 
-// ControlRollout enforces WEB_INTERACTIVE + fresh-auth + CSRF to pause, resume, or abort a mission rollout.
+func (s *Server) steerStandaloneTask(ctx context.Context, p auth.Principal, msg *convergev1.SteerTaskRequest, instr string, preemptCurrent, preserveCheckpoint bool) (*connect.Response[convergev1.SteerTaskResponse], error) {
+	wfID := strings.TrimSpace(msg.GetWorkflowId())
+	if s.cfg.RunIndex == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("run index is not configured"))
+	}
+	scope, err := s.scopedReadScope(ctx, p)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	rec, err := s.cfg.RunIndex.GetRun(ctx, scope, wfID)
+	if err != nil {
+		if errors.Is(err, index.ErrNotFound) {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
+		}
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	tier := parseMissionTierString(rec.Tier)
+	if p.Channel == auth.ChannelAgentOBO && tier > converge.AutonomyTier1Scoped {
+		fail := &authFailure{
+			httpStatus:  http.StatusForbidden,
+			connectCode: connect.CodePermissionDenied,
+			code:        "AGENT_OBO_DENIED",
+			err:         errors.New("AGENT_OBO_DENIED: AGENT_OBO steering is limited to Tier <= 1 draft runs"),
+		}
+		s.recordAuthzAudit(ctx, p, auth.ActionTaskSteer, "run:"+wfID, fail)
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+	if fail := s.authorizeStrict(ctx, p, auth.AuthzRequest{
+		Action:      auth.ActionTaskSteer,
+		ResourceID:  wfID,
+		Team:        rec.Team,
+		TenantID:    rec.TenantID,
+		Environment: rec.Environment,
+		DataRegion:  rec.DataRegion,
+		RepoPath:    rec.RepoPath,
+		Tier:        tier,
+		Visibility:  rec.Visibility,
+	}); fail != nil {
+		s.recordAuthzAudit(ctx, p, auth.ActionTaskSteer, "run:"+wfID, fail)
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+	tc, ok := s.cfg.Controller.(TaskController)
+	if !ok || tc == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task controller does not support live steering"))
+	}
+	if err := tc.SteerTask(ctx, wfID, workflows.TaskSteerSignal{
+		Instructions:       instr,
+		ExpectedHeadSHA:    strings.TrimSpace(msg.GetExpectedHeadSha()),
+		Actor:              p.ID,
+		PreemptCurrent:     preemptCurrent,
+		PreserveCheckpoint: preserveCheckpoint,
+	}); err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	s.recordAuthzAudit(ctx, p, auth.ActionTaskSteer, "run:"+wfID, nil)
+	return connect.NewResponse(&convergev1.SteerTaskResponse{
+		WorkflowId: wfID,
+		RunId:      rec.RunID,
+	}), nil
+}
+
+// ControlTask pauses or resumes a mission-scoped or standalone RepoTaskWorkflow.
+func (s *Server) ControlTask(ctx context.Context, req *connect.Request[convergev1.ControlTaskRequest]) (*connect.Response[convergev1.ControlTaskResponse], error) {
+	p, err := s.authenticateConnect(ctx, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	act := strings.ToLower(strings.TrimSpace(req.Msg.GetAction()))
+	var authAction auth.Action
+	switch act {
+	case "pause":
+		authAction = auth.ActionTaskPause
+	case "resume":
+		authAction = auth.ActionTaskSteer
+	default:
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("action must be pause or resume"))
+	}
+	reason := strings.TrimSpace(req.Msg.GetReason())
+	if reason != "" {
+		if dlpHits := dlp.CheckText(reason); len(dlpHits) > 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("reason rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
+		}
+	}
+	instr := strings.TrimSpace(req.Msg.GetInstructions())
+	if instr != "" {
+		if dlpHits := dlp.CheckText(instr); len(dlpHits) > 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("instructions rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
+		}
+	}
+
+	wfID := strings.TrimSpace(req.Msg.GetWorkflowId())
+	missionID := strings.TrimSpace(req.Msg.GetMissionId())
+	if missionID == "" && wfID == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("mission_id or workflow_id is required"))
+	}
+
+	if missionID != "" {
+		m, scope, cerr := s.loadScopedMission(ctx, p, auth.ActionMissionRead, missionID)
+		if cerr != nil {
+			return nil, cerr
+		}
+		if cerr := s.checkMissionMutation(ctx, p, authAction, m, parseMissionTierString(m.Tier), m.CreatedBy); cerr != nil {
+			return nil, cerr
+		}
+		if wfID != "" && wfID != m.WorkflowID && s.cfg.RunIndex != nil {
+			runRec, runErr := s.cfg.RunIndex.GetRun(ctx, scope, wfID)
+			if runErr != nil {
+				if errors.Is(runErr, index.ErrNotFound) {
+					return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
+				}
+				return nil, connect.NewError(connect.CodeInternal, runErr)
+			}
+			if runRec.MissionID != m.MissionID {
+				return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
+			}
+			if tc, ok := s.cfg.Controller.(TaskController); ok && tc != nil {
+				if act == "pause" {
+					err = tc.PauseTask(ctx, wfID, reason, p.ID)
+				} else {
+					err = tc.ResumeTask(ctx, wfID, workflows.ResumeSignal{
+						Reason:          reason,
+						Actor:           p.ID,
+						Instructions:    instr,
+						ExpectedHeadSHA: strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+					})
+				}
+				if err != nil {
+					return nil, connect.NewError(connect.CodeInternal, err)
+				}
+				s.recordAuthzAudit(ctx, p, authAction, "run:"+wfID, nil)
+				var pbSnap *convergev1.TaskStateSnapshot
+				if snap, qErr := s.cfg.Controller.QueryTaskState(ctx, wfID); qErr == nil {
+					pbSnap = TaskStateSnapshotToProto(snap)
+				}
+				return connect.NewResponse(&convergev1.ControlTaskResponse{Applied: true, Snapshot: pbSnap}), nil
+			}
+		}
+		if s.cfg.MissionController != nil && m.WorkflowID != "" {
+			sigName := workflows.SignalMissionPause
+			if act == "resume" {
+				sigName = workflows.SignalMissionResume
+			}
+			if err := s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, sigName, workflows.MissionControlSignal{
+				Reason:        reason,
+				Actor:         p.ID,
+				CallerKind:    string(p.Kind),
+				CallerChannel: string(p.Channel),
+			}); err != nil {
+				return nil, connect.NewError(connect.CodeInternal, err)
+			}
+		}
+		s.recordAuthzAudit(ctx, p, authAction, "mission:"+m.MissionID, nil)
+		return connect.NewResponse(&convergev1.ControlTaskResponse{Applied: true}), nil
+	}
+
+	// Standalone workflow_id path.
+	if s.cfg.RunIndex == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("run index is not configured"))
+	}
+	scope, err := s.scopedReadScope(ctx, p)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	rec, err := s.cfg.RunIndex.GetRun(ctx, scope, wfID)
+	if err != nil {
+		if errors.Is(err, index.ErrNotFound) {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
+		}
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	if fail := s.authorizeStrict(ctx, p, auth.AuthzRequest{
+		Action:      authAction,
+		ResourceID:  wfID,
+		Team:        rec.Team,
+		TenantID:    rec.TenantID,
+		Environment: rec.Environment,
+		DataRegion:  rec.DataRegion,
+		RepoPath:    rec.RepoPath,
+		Tier:        parseMissionTierString(rec.Tier),
+		Visibility:  rec.Visibility,
+	}); fail != nil {
+		s.recordAuthzAudit(ctx, p, authAction, "run:"+wfID, fail)
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+	tc, ok := s.cfg.Controller.(TaskController)
+	if !ok || tc == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task controller does not support pause/resume"))
+	}
+	if act == "pause" {
+		err = tc.PauseTask(ctx, wfID, reason, p.ID)
+	} else {
+		err = tc.ResumeTask(ctx, wfID, workflows.ResumeSignal{
+			Reason:          reason,
+			Actor:           p.ID,
+			Instructions:    instr,
+			ExpectedHeadSHA: strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+		})
+	}
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	s.recordAuthzAudit(ctx, p, authAction, "run:"+wfID, nil)
+	var pbSnap *convergev1.TaskStateSnapshot
+	if snap, qErr := s.cfg.Controller.QueryTaskState(ctx, wfID); qErr == nil {
+		pbSnap = TaskStateSnapshotToProto(snap)
+	}
+	return connect.NewResponse(&convergev1.ControlTaskResponse{Applied: true, Snapshot: pbSnap}), nil
+}
+
+// ControlRollout enforces WEB_INTERACTIVE + fresh-auth + CSRF to pause, resume, or abort a mission or standalone rollout.
 func (s *Server) ControlRollout(ctx context.Context, req *connect.Request[convergev1.ControlRolloutRequest]) (*connect.Response[convergev1.ControlRolloutResponse], error) {
 	p, err := s.authenticateConnect(ctx, req.Header())
 	if err != nil {
 		return nil, err
 	}
+	act := strings.ToLower(strings.TrimSpace(req.Msg.GetAction()))
+	switch act {
+	case "pause", "resume", "abort":
+	default:
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("action must be pause, resume, or abort"))
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Msg.GetMode()))
+	switch mode {
+	case "", "drain_and_hold", "freeze_all":
+	default:
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("mode must be drain_and_hold or freeze_all"))
+	}
+	reason := strings.TrimSpace(req.Msg.GetReason())
+	if reason != "" {
+		if dlpHits := dlp.CheckText(reason); len(dlpHits) > 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("reason rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
+		}
+	}
+
+	if strings.TrimSpace(req.Msg.GetMissionId()) == "" && strings.TrimSpace(req.Msg.GetWorkflowId()) != "" {
+		wfID := strings.TrimSpace(req.Msg.GetWorkflowId())
+		if fail := s.authorizeStrict(ctx, p, auth.AuthzRequest{
+			Action:     auth.ActionFleetControlWave,
+			ResourceID: wfID,
+		}); fail != nil {
+			s.recordAuthzAudit(ctx, p, auth.ActionFleetControlWave, "rollout:"+wfID, fail)
+			return nil, connect.NewError(fail.connectCode, fail.err)
+		}
+		rc, ok := s.cfg.Controller.(RolloutController)
+		if !ok || rc == nil {
+			return nil, connect.NewError(connect.CodeUnimplemented, errors.New("rollout controller does not support live control"))
+		}
+		if err := rc.ControlRollout(ctx, wfID, act, workflows.RolloutControlSignal{
+			Mode:   mode,
+			Reason: reason,
+			Actor:  p.ID,
+		}); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
+		s.recordAuthzAudit(ctx, p, auth.ActionFleetControlWave, "rollout:"+wfID, nil)
+		return connect.NewResponse(&convergev1.ControlRolloutResponse{Applied: true}), nil
+	}
+
 	m, _, cerr := s.loadScopedMission(ctx, p, auth.ActionMissionRead, req.Msg.GetMissionId())
 	if cerr != nil {
 		return nil, cerr
@@ -1060,7 +1345,43 @@ func (s *Server) ControlRollout(ctx context.Context, req *connect.Request[conver
 	if cerr := s.checkMissionMutation(ctx, p, auth.ActionFleetControlWave, m, parseMissionTierString(m.Tier), m.CreatedBy); cerr != nil {
 		return nil, cerr
 	}
-	act := strings.ToLower(strings.TrimSpace(req.Msg.GetAction()))
+
+	if s.cfg.MissionController != nil && m.WorkflowID != "" {
+		switch act {
+		case "pause":
+			err = s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionPause, workflows.MissionControlSignal{
+				Mode:          mode,
+				Reason:        reason,
+				Actor:         p.ID,
+				CallerKind:    string(p.Kind),
+				CallerChannel: string(p.Channel),
+			})
+		case "resume":
+			err = s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionResume, workflows.MissionControlSignal{
+				Reason:        reason,
+				Actor:         p.ID,
+				CallerKind:    string(p.Kind),
+				CallerChannel: string(p.Channel),
+			})
+		case "abort":
+			err = s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionAbort, workflows.MissionAbortSignal{
+				Reason:        reason,
+				Actor:         p.ID,
+				CallerKind:    string(p.Kind),
+				CallerChannel: string(p.Channel),
+			})
+		}
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
+		s.recordAuthzAudit(ctx, p, auth.ActionFleetControlWave, "mission:"+m.MissionID, nil)
+		return connect.NewResponse(&convergev1.ControlRolloutResponse{
+			Applied: true,
+			Summary: missionRecordToProto(m),
+		}), nil
+	}
+
+	// Fallback for non-Temporal/unstarted missions without a MissionController workflow.
 	switch act {
 	case "pause":
 		m.WaitingOn = "rollout_paused"
@@ -1070,23 +1391,12 @@ func (s *Server) ControlRollout(ctx context.Context, req *connect.Request[conver
 	case "abort":
 		m.WaitingOn = ""
 		m.State = workflows.MissionStateAborted
-		if s.cfg.MissionController != nil && m.WorkflowID != "" {
-			if err := s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionAbort, workflows.MissionAbortSignal{
-				Reason:        req.Msg.GetReason(),
-				Actor:         p.ID,
-				CallerKind:    string(p.Kind),
-				CallerChannel: string(p.Channel),
-			}); err != nil {
-				return nil, connect.NewError(connect.CodeInternal, err)
-			}
-		}
-	default:
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("action must be pause, resume, or abort"))
 	}
 	m.UpdatedAt = time.Now().UTC()
 	if err := s.cfg.MissionIndex.UpsertMission(ctx, m); err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
+	s.recordAuthzAudit(ctx, p, auth.ActionFleetControlWave, "mission:"+m.MissionID, nil)
 	return connect.NewResponse(&convergev1.ControlRolloutResponse{
 		Applied: true,
 		Summary: missionRecordToProto(m),

@@ -29,6 +29,7 @@ tla:
 	trap 'rm -rf "$$tmpdir"' EXIT; \
 	for cfg in \
 		$(TLA_DIR)/FactoryControlPlane_retry.cfg \
+		$(TLA_DIR)/FactoryControlPlane_pause_steer.cfg \
 		$(TLA_DIR)/FactoryControlPlane_multi_safety.cfg \
 		$(TLA_DIR)/FactoryControlPlane_train_liveness.cfg; do \
 		echo "=== TLC: $$cfg ==="; \

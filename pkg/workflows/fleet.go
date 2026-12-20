@@ -93,10 +93,69 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 		return FleetRolloutResult{}, err
 	}
 
+	rolloutControlVer := workflow.GetVersion(ctx, "rollout-live-control-v1", workflow.DefaultVersion, 1)
+	liveControl := rolloutControlVer != workflow.DefaultVersion
+	var (
+		rolloutPauseCh  workflow.ReceiveChannel
+		rolloutResumeCh workflow.ReceiveChannel
+		rolloutAbortCh  workflow.ReceiveChannel
+		rolloutAborted  bool
+		rolloutFrozen   bool
+	)
+	if liveControl {
+		rolloutPauseCh = workflow.GetSignalChannel(ctx, SignalRolloutPause)
+		rolloutResumeCh = workflow.GetSignalChannel(ctx, SignalRolloutResume)
+		rolloutAbortCh = workflow.GetSignalChannel(ctx, SignalRolloutAbort)
+	}
+
+	waitIfRolloutPaused := func() {
+		if !liveControl || !snap.Paused || rolloutAborted {
+			return
+		}
+		for snap.Paused && !rolloutAborted {
+			sel := workflow.NewSelector(ctx)
+			sel.AddReceive(rolloutResumeCh, func(c workflow.ReceiveChannel, _ bool) {
+				var sig RolloutControlSignal
+				c.Receive(ctx, &sig)
+				snap.Paused = false
+			})
+			sel.AddReceive(rolloutAbortCh, func(c workflow.ReceiveChannel, _ bool) {
+				var sig RolloutControlSignal
+				c.Receive(ctx, &sig)
+				rolloutAborted = true
+				snap.Paused = false
+				snap.HaltedReason = "operator_abort"
+			})
+			sel.AddReceive(rolloutPauseCh, func(c workflow.ReceiveChannel, _ bool) {
+				var sig RolloutControlSignal
+				c.Receive(ctx, &sig)
+				snap.Paused = true
+			})
+			sel.Select(ctx)
+		}
+	}
+
 	waves := PartitionCanaryWavesByGroup(repos, nil)
 	out := FleetRolloutResult{}
 
 	for waveIdx, waveRepos := range waves {
+		if liveControl {
+			var sigAbort RolloutControlSignal
+			if rolloutAbortCh.ReceiveAsync(&sigAbort) {
+				rolloutAborted = true
+				snap.HaltedReason = "operator_abort"
+				break
+			}
+			var sigPause RolloutControlSignal
+			if rolloutPauseCh.ReceiveAsync(&sigPause) {
+				snap.Paused = true
+			}
+			waitIfRolloutPaused()
+			if rolloutAborted {
+				break
+			}
+		}
+
 		var flags activities.ControlFlags
 		if err := workflow.ExecuteActivity(shortCtx, actRef.CheckControlFlags).Get(ctx, &flags); err != nil {
 			return out, err
@@ -117,7 +176,15 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 			}
 		}
 
-		waveResults, waveFailures := runWaveBatch(ctx, in, waveRepos, concurrency)
+		var (
+			waveResults  []RepoTaskResult
+			waveFailures []activities.WaveFailureItem
+		)
+		if !liveControl {
+			waveResults, waveFailures = runWaveBatch(ctx, in, waveRepos, concurrency)
+		} else {
+			waveResults, waveFailures = runWaveBatchControlled(ctx, in, waveRepos, concurrency, &snap, &rolloutAborted, &rolloutFrozen, rolloutPauseCh, rolloutResumeCh, rolloutAbortCh)
+		}
 		for _, r := range waveResults {
 			snap.Completed++
 			switch r.Outcome {
@@ -134,6 +201,9 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 		}
 		out.Failures = append(out.Failures, waveFailures...)
 
+		if rolloutAborted {
+			break
+		}
 		if len(waveRepos) > 0 && (len(waveFailures)*100) > (len(waveRepos)*maxFailPct) && waveIdx < len(waves)-1 {
 			snap.HaltedReason = fmt.Sprintf("wave_%d_failure_threshold_exceeded:%d/%d", waveIdx+1, len(waveFailures), len(waveRepos))
 			break
@@ -215,6 +285,173 @@ func runWaveBatch(ctx workflow.Context, in FleetRolloutInput, waveRepos []string
 					Reason:   r.Reason,
 				})
 			}
+		}
+	}
+	return results, failures
+}
+
+func runWaveBatchControlled(
+	ctx workflow.Context,
+	in FleetRolloutInput,
+	waveRepos []string,
+	concurrency int,
+	snap *RolloutStateSnapshot,
+	rolloutAborted *bool,
+	rolloutFrozen *bool,
+	pauseCh, resumeCh, abortCh workflow.ReceiveChannel,
+) ([]RepoTaskResult, []activities.WaveFailureItem) {
+	results := make([]RepoTaskResult, 0, len(waveRepos))
+	var failures []activities.WaveFailureItem
+
+	for start := 0; start < len(waveRepos); start += concurrency {
+		for snap.Paused && !*rolloutAborted {
+			sel := workflow.NewSelector(ctx)
+			sel.AddReceive(resumeCh, func(c workflow.ReceiveChannel, _ bool) {
+				var sig RolloutControlSignal
+				c.Receive(ctx, &sig)
+				snap.Paused = false
+				*rolloutFrozen = false
+			})
+			sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
+				var sig RolloutControlSignal
+				c.Receive(ctx, &sig)
+				*rolloutAborted = true
+				snap.Paused = false
+				snap.HaltedReason = "operator_abort"
+			})
+			sel.Select(ctx)
+		}
+		if *rolloutAborted {
+			break
+		}
+
+		end := start + concurrency
+		if end > len(waveRepos) {
+			end = len(waveRepos)
+		}
+		chunk := waveRepos[start:end]
+
+		futures := make([]workflow.ChildWorkflowFuture, len(chunk))
+		subOrders := make([]converge.WorkOrder, len(chunk))
+		settled := make([]bool, len(chunk))
+		for i, repo := range chunk {
+			subOrder := in.Order
+			subOrder.RunID = fmt.Sprintf("%s/%d", in.Order.RunID, start+i)
+			subOrder.TargetRepos = []string{repo}
+			subOrders[i] = subOrder
+
+			cwo := workflow.ChildWorkflowOptions{
+				WorkflowID:        subOrder.RunID,
+				ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+			}
+			cCtx := workflow.WithChildOptions(ctx, cwo)
+			futures[i] = workflow.ExecuteChildWorkflow(cCtx, RepoTaskWorkflow, RepoTaskInput{
+				Order:         subOrder,
+				RepoPath:      repo,
+				EffectiveTier: converge.AutonomyTier0Automated,
+				CodemodOnly:   in.CodemodOnly,
+				Command:       in.Command,
+				Model:         in.Model,
+			})
+		}
+
+		remaining := len(chunk)
+		batchResults := make([]RepoTaskResult, len(chunk))
+		batchFailed := make([]bool, len(chunk))
+		batchFailReason := make([]string, len(chunk))
+		for remaining > 0 {
+			sel := workflow.NewSelector(ctx)
+			for i := range futures {
+				if settled[i] {
+					continue
+				}
+				idx := i
+				sel.AddFuture(futures[idx], func(f workflow.Future) {
+					settled[idx] = true
+					remaining--
+					var r RepoTaskResult
+					if err := f.Get(ctx, &r); err != nil {
+						batchFailed[idx] = true
+						batchFailReason[idx] = err.Error()
+						batchResults[idx] = RepoTaskResult{
+							RunID:    subOrders[idx].RunID,
+							RepoPath: chunk[idx],
+							Outcome:  "FAILED",
+							Reason:   err.Error(),
+						}
+						return
+					}
+					batchResults[idx] = r
+					if r.Outcome == "FAILED" {
+						batchFailed[idx] = true
+						batchFailReason[idx] = r.Reason
+					}
+				})
+			}
+			sel.AddReceive(pauseCh, func(c workflow.ReceiveChannel, _ bool) {
+				var sig RolloutControlSignal
+				c.Receive(ctx, &sig)
+				snap.Paused = true
+				if strings.EqualFold(strings.TrimSpace(sig.Mode), "freeze_all") {
+					*rolloutFrozen = true
+					for i := range futures {
+						if !settled[i] {
+							_ = workflow.SignalExternalWorkflow(ctx, subOrders[i].RunID, "", SignalTaskPause, PauseSignal{
+								Reason: sig.Reason,
+								Actor:  sig.Actor,
+							}).Get(ctx, nil)
+						}
+					}
+				}
+			})
+			sel.AddReceive(resumeCh, func(c workflow.ReceiveChannel, _ bool) {
+				var sig RolloutControlSignal
+				c.Receive(ctx, &sig)
+				snap.Paused = false
+				if *rolloutFrozen {
+					*rolloutFrozen = false
+					for i := range futures {
+						if !settled[i] {
+							_ = workflow.SignalExternalWorkflow(ctx, subOrders[i].RunID, "", SignalTaskResume, ResumeSignal{
+								Reason: sig.Reason,
+								Actor:  sig.Actor,
+							}).Get(ctx, nil)
+						}
+					}
+				}
+			})
+			sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
+				var sig RolloutControlSignal
+				c.Receive(ctx, &sig)
+				if !*rolloutAborted {
+					*rolloutAborted = true
+					snap.Paused = false
+					snap.HaltedReason = "operator_abort"
+					for i := range futures {
+						if !settled[i] {
+							_ = workflow.SignalExternalWorkflow(ctx, subOrders[i].RunID, "", SignalAbort, AbortSignal{
+								Reason: sig.Reason,
+								Actor:  sig.Actor,
+							}).Get(ctx, nil)
+						}
+					}
+				}
+			})
+			sel.Select(ctx)
+		}
+
+		for i := range chunk {
+			results = append(results, batchResults[i])
+			if batchFailed[i] {
+				failures = append(failures, activities.WaveFailureItem{
+					RepoPath: chunk[i],
+					RunID:    subOrders[i].RunID,
+					Reason:   batchFailReason[i],
+				})
+			}
+		}
+		if *rolloutAborted {
+			break
 		}
 	}
 	return results, failures
@@ -335,11 +572,67 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 
 	repoOutcome := make(map[string]string, len(in.Steps))
 	repoChangeRef := make(map[string]string, len(in.Steps))
+	repoHeadSHA := make(map[string]string, len(in.Steps))
 	var results []RepoTaskResult
 	batchVersion := workflow.GetVersion(ctx, "factory-run-concurrency-batching", workflow.DefaultVersion, 1)
 	draftTrainVersion := workflow.GetVersion(ctx, "factory-run-draft-train", workflow.DefaultVersion, 1)
+	rolloutControlVer := workflow.GetVersion(ctx, "rollout-live-control-v1", workflow.DefaultVersion, 1)
+	liveControl := rolloutControlVer != workflow.DefaultVersion
+	var (
+		rolloutPauseCh  workflow.ReceiveChannel
+		rolloutResumeCh workflow.ReceiveChannel
+		rolloutAbortCh  workflow.ReceiveChannel
+		rolloutAborted  bool
+		rolloutFrozen   bool
+	)
+	if liveControl {
+		rolloutPauseCh = workflow.GetSignalChannel(ctx, SignalRolloutPause)
+		rolloutResumeCh = workflow.GetSignalChannel(ctx, SignalRolloutResume)
+		rolloutAbortCh = workflow.GetSignalChannel(ctx, SignalRolloutAbort)
+	}
+
+	markStaleUpstream := func(repo string) {
+		for _, existing := range snap.StaleUpstreamRepos {
+			if existing == repo {
+				return
+			}
+		}
+		snap.StaleUpstreamRepos = append(snap.StaleUpstreamRepos, repo)
+		sort.Strings(snap.StaleUpstreamRepos)
+	}
+
+	waitIfFactoryPaused := func() {
+		if !liveControl || !snap.Paused || rolloutAborted {
+			return
+		}
+		for snap.Paused && !rolloutAborted {
+			sel := workflow.NewSelector(ctx)
+			sel.AddReceive(rolloutResumeCh, func(c workflow.ReceiveChannel, _ bool) {
+				var sig RolloutControlSignal
+				c.Receive(ctx, &sig)
+				snap.Paused = false
+				rolloutFrozen = false
+			})
+			sel.AddReceive(rolloutAbortCh, func(c workflow.ReceiveChannel, _ bool) {
+				var sig RolloutControlSignal
+				c.Receive(ctx, &sig)
+				rolloutAborted = true
+				snap.Paused = false
+				snap.HaltedReason = "operator_abort"
+			})
+			sel.AddReceive(rolloutPauseCh, func(c workflow.ReceiveChannel, _ bool) {
+				var sig RolloutControlSignal
+				c.Receive(ctx, &sig)
+				snap.Paused = true
+			})
+			sel.Select(ctx)
+		}
+	}
 
 	for _, level := range levels {
+		if rolloutAborted {
+			break
+		}
 		var runnable []converge.RepoStep
 		for _, step := range level {
 			blocked := false
@@ -396,6 +689,23 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 		}
 
 		for start := 0; start < len(runnable); start += maxConcurrent {
+			if liveControl {
+				var sigAbort RolloutControlSignal
+				if rolloutAbortCh.ReceiveAsync(&sigAbort) {
+					rolloutAborted = true
+					snap.HaltedReason = "operator_abort"
+					break
+				}
+				var sigPause RolloutControlSignal
+				if rolloutPauseCh.ReceiveAsync(&sigPause) {
+					snap.Paused = true
+				}
+				waitIfFactoryPaused()
+				if rolloutAborted {
+					break
+				}
+			}
+
 			end := start + maxConcurrent
 			if end > len(runnable) {
 				end = len(runnable)
@@ -404,11 +714,19 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 
 			futures := make([]workflow.ChildWorkflowFuture, len(batch))
 			subOrders := make([]converge.WorkOrder, len(batch))
+			upstreamSnapshot := make(map[string]map[string]string, len(batch))
 			for i, step := range batch {
 				subOrder := in.Order
 				subOrder.RunID = fmt.Sprintf("%s/%s", in.Order.RunID, step.RepoPath)
 				subOrder.TargetRepos = []string{step.RepoPath}
 				subOrders[i] = subOrder
+				if in.TrainMode == "draft_train" && len(step.DependsOn) > 0 {
+					depSHAs := make(map[string]string, len(step.DependsOn))
+					for _, dep := range step.DependsOn {
+						depSHAs[dep] = repoHeadSHA[dep]
+					}
+					upstreamSnapshot[step.RepoPath] = depSHAs
+				}
 
 				cwo := workflow.ChildWorkflowOptions{
 					WorkflowID:        subOrder.RunID,
@@ -434,22 +752,40 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 				})
 			}
 
-			for i, fut := range futures {
-				repo := batch[i].RepoPath
-				var r RepoTaskResult
-				if err := fut.Get(ctx, &r); err != nil {
+			recordChild := func(idx int, r RepoTaskResult, childErr error) {
+				repo := batch[idx].RepoPath
+				if childErr != nil {
 					repoOutcome[repo] = "FAILED"
 					snap.Completed++
 					snap.Failed++
 					results = append(results, RepoTaskResult{
-						RunID:    subOrders[i].RunID,
+						RunID:    subOrders[idx].RunID,
 						RepoPath: repo,
 						Outcome:  "FAILED",
-						Reason:   err.Error(),
+						Reason:   childErr.Error(),
 					})
-					continue
+					return
 				}
 				repoOutcome[repo] = r.Outcome
+				if prevSHA, had := repoHeadSHA[repo]; had && r.HeadSHA != "" && prevSHA != "" && prevSHA != r.HeadSHA {
+					for _, st := range in.Steps {
+						for _, dep := range st.DependsOn {
+							if dep == repo {
+								markStaleUpstream(st.RepoPath)
+							}
+						}
+					}
+				}
+				if r.HeadSHA != "" {
+					repoHeadSHA[repo] = r.HeadSHA
+				}
+				if depSHAs, ok := upstreamSnapshot[repo]; ok {
+					for dep, snapSHA := range depSHAs {
+						if liveSHA := repoHeadSHA[dep]; liveSHA != "" && snapSHA != "" && liveSHA != snapSHA {
+							markStaleUpstream(repo)
+						}
+					}
+				}
 				if changeID := strings.TrimSpace(r.ChangeID); changeID != "" {
 					if strings.Contains(changeID, "!") {
 						repoChangeRef[repo] = changeID
@@ -469,6 +805,93 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 					snap.Failed++
 				}
 				results = append(results, r)
+			}
+
+			if !liveControl {
+				for i, fut := range futures {
+					var r RepoTaskResult
+					childErr := fut.Get(ctx, &r)
+					recordChild(i, r, childErr)
+				}
+				continue
+			}
+
+			settled := make([]bool, len(batch))
+			batchResults := make([]RepoTaskResult, len(batch))
+			batchErrs := make([]error, len(batch))
+			remaining := len(batch)
+			for remaining > 0 {
+				sel := workflow.NewSelector(ctx)
+				for i := range futures {
+					if settled[i] {
+						continue
+					}
+					idx := i
+					sel.AddFuture(futures[idx], func(f workflow.Future) {
+						settled[idx] = true
+						remaining--
+						var r RepoTaskResult
+						err := f.Get(ctx, &r)
+						batchResults[idx] = r
+						batchErrs[idx] = err
+					})
+				}
+				sel.AddReceive(rolloutPauseCh, func(c workflow.ReceiveChannel, _ bool) {
+					var sig RolloutControlSignal
+					c.Receive(ctx, &sig)
+					snap.Paused = true
+					if strings.EqualFold(strings.TrimSpace(sig.Mode), "freeze_all") {
+						rolloutFrozen = true
+						for i := range futures {
+							if !settled[i] {
+								_ = workflow.SignalExternalWorkflow(ctx, subOrders[i].RunID, "", SignalTaskPause, PauseSignal{
+									Reason: sig.Reason,
+									Actor:  sig.Actor,
+								}).Get(ctx, nil)
+							}
+						}
+					}
+				})
+				sel.AddReceive(rolloutResumeCh, func(c workflow.ReceiveChannel, _ bool) {
+					var sig RolloutControlSignal
+					c.Receive(ctx, &sig)
+					snap.Paused = false
+					if rolloutFrozen {
+						rolloutFrozen = false
+						for i := range futures {
+							if !settled[i] {
+								_ = workflow.SignalExternalWorkflow(ctx, subOrders[i].RunID, "", SignalTaskResume, ResumeSignal{
+									Reason: sig.Reason,
+									Actor:  sig.Actor,
+								}).Get(ctx, nil)
+							}
+						}
+					}
+				})
+				sel.AddReceive(rolloutAbortCh, func(c workflow.ReceiveChannel, _ bool) {
+					var sig RolloutControlSignal
+					c.Receive(ctx, &sig)
+					if !rolloutAborted {
+						rolloutAborted = true
+						snap.Paused = false
+						snap.HaltedReason = "operator_abort"
+						for i := range futures {
+							if !settled[i] {
+								_ = workflow.SignalExternalWorkflow(ctx, subOrders[i].RunID, "", SignalAbort, AbortSignal{
+									Reason: sig.Reason,
+									Actor:  sig.Actor,
+								}).Get(ctx, nil)
+							}
+						}
+					}
+				})
+				sel.Select(ctx)
+			}
+			for i := range batch {
+				recordChild(i, batchResults[i], batchErrs[i])
+			}
+			if rolloutAborted {
+				break
 			}
 		}
 	}

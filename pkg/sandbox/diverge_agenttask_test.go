@@ -645,6 +645,24 @@ func TestAgentTaskName_AttemptIsolationAndMaxLength(t *testing.T) {
 	if len(gotBoundary) > 63 || !strings.HasSuffix(gotBoundary, "-a2") || strings.Contains(gotBoundary, "--") {
 		t.Fatalf("unexpected hyphen-boundary attempt 2 name: len=%d %q", len(gotBoundary), gotBoundary)
 	}
+
+	// DispatchSeq generation isolation preserves legacy names for seq <= 1 and appends -g<seq> for seq > 1.
+	if got := agentTaskNameForDispatch("Run_ABC/123", 1, 0); got != "converge-run-abc-123" {
+		t.Fatalf("seq 0 name = %q, want converge-run-abc-123", got)
+	}
+	if got := agentTaskNameForDispatch("Run_ABC/123", 1, 1); got != "converge-run-abc-123" {
+		t.Fatalf("seq 1 name = %q, want converge-run-abc-123", got)
+	}
+	if got := agentTaskNameForDispatch("Run_ABC/123", 1, 2); got != "converge-run-abc-123-g2" {
+		t.Fatalf("attempt 1 seq 2 name = %q, want converge-run-abc-123-g2", got)
+	}
+	if got := agentTaskNameForDispatch("Run_ABC/123", 2, 3); got != "converge-run-abc-123-a2-g3" {
+		t.Fatalf("attempt 2 seq 3 name = %q, want converge-run-abc-123-a2-g3", got)
+	}
+	longGen := agentTaskNameForDispatch(longID, 2, 3)
+	if len(longGen) != 63 || !strings.HasSuffix(longGen, "-a2-g3") {
+		t.Fatalf("expected long gen name len=63 with -a2-g3 suffix, got len=%d (%q)", len(longGen), longGen)
+	}
 }
 
 func TestDivergeAgentTaskExecutor_SequentialAttemptsIsolateCRAndKeepRunID(t *testing.T) {

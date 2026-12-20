@@ -951,6 +951,8 @@ type TaskStateSnapshot struct {
 	Environment   string                 `protobuf:"bytes,11,opt,name=environment,proto3" json:"environment,omitempty"`
 	TenantId      string                 `protobuf:"bytes,12,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	Visibility    string                 `protobuf:"bytes,13,opt,name=visibility,proto3" json:"visibility,omitempty"`
+	PausedFrom    string                 `protobuf:"bytes,14,opt,name=paused_from,json=pausedFrom,proto3" json:"paused_from,omitempty"`
+	PauseReason   string                 `protobuf:"bytes,15,opt,name=pause_reason,json=pauseReason,proto3" json:"pause_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1076,18 +1078,34 @@ func (x *TaskStateSnapshot) GetVisibility() string {
 	return ""
 }
 
+func (x *TaskStateSnapshot) GetPausedFrom() string {
+	if x != nil {
+		return x.PausedFrom
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetPauseReason() string {
+	if x != nil {
+		return x.PauseReason
+	}
+	return ""
+}
+
 type RolloutStateSnapshot struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	TotalRepos    int32                  `protobuf:"varint,2,opt,name=total_repos,json=totalRepos,proto3" json:"total_repos,omitempty"`
-	Completed     int32                  `protobuf:"varint,3,opt,name=completed,proto3" json:"completed,omitempty"`
-	Merged        int32                  `protobuf:"varint,4,opt,name=merged,proto3" json:"merged,omitempty"`
-	Escalated     int32                  `protobuf:"varint,5,opt,name=escalated,proto3" json:"escalated,omitempty"`
-	Failed        int32                  `protobuf:"varint,6,opt,name=failed,proto3" json:"failed,omitempty"`
-	Cancelled     int32                  `protobuf:"varint,7,opt,name=cancelled,proto3" json:"cancelled,omitempty"`
-	HaltedReason  string                 `protobuf:"bytes,8,opt,name=halted_reason,json=haltedReason,proto3" json:"halted_reason,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	RunId              string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	TotalRepos         int32                  `protobuf:"varint,2,opt,name=total_repos,json=totalRepos,proto3" json:"total_repos,omitempty"`
+	Completed          int32                  `protobuf:"varint,3,opt,name=completed,proto3" json:"completed,omitempty"`
+	Merged             int32                  `protobuf:"varint,4,opt,name=merged,proto3" json:"merged,omitempty"`
+	Escalated          int32                  `protobuf:"varint,5,opt,name=escalated,proto3" json:"escalated,omitempty"`
+	Failed             int32                  `protobuf:"varint,6,opt,name=failed,proto3" json:"failed,omitempty"`
+	Cancelled          int32                  `protobuf:"varint,7,opt,name=cancelled,proto3" json:"cancelled,omitempty"`
+	HaltedReason       string                 `protobuf:"bytes,8,opt,name=halted_reason,json=haltedReason,proto3" json:"halted_reason,omitempty"`
+	Paused             bool                   `protobuf:"varint,9,opt,name=paused,proto3" json:"paused,omitempty"`
+	StaleUpstreamRepos []string               `protobuf:"bytes,10,rep,name=stale_upstream_repos,json=staleUpstreamRepos,proto3" json:"stale_upstream_repos,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *RolloutStateSnapshot) Reset() {
@@ -1174,6 +1192,20 @@ func (x *RolloutStateSnapshot) GetHaltedReason() string {
 		return x.HaltedReason
 	}
 	return ""
+}
+
+func (x *RolloutStateSnapshot) GetPaused() bool {
+	if x != nil {
+		return x.Paused
+	}
+	return false
+}
+
+func (x *RolloutStateSnapshot) GetStaleUpstreamRepos() []string {
+	if x != nil {
+		return x.StaleUpstreamRepos
+	}
+	return nil
 }
 
 type RepoTaskSpec struct {
@@ -2963,7 +2995,7 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\x0etruncated_diff\x18\x06 \x01(\bR\rtruncatedDiff\"R\n" +
 	"\fControlFlags\x12\x16\n" +
 	"\x06paused\x18\x01 \x01(\bR\x06paused\x12*\n" +
-	"\x11auto_merge_paused\x18\x02 \x01(\bR\x0fautoMergePaused\"\x90\x03\n" +
+	"\x11auto_merge_paused\x18\x02 \x01(\bR\x0fautoMergePaused\"\xd4\x03\n" +
 	"\x11TaskStateSnapshot\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1b\n" +
 	"\trepo_path\x18\x02 \x01(\tR\brepoPath\x12\x14\n" +
@@ -2984,7 +3016,10 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\ttenant_id\x18\f \x01(\tR\btenantId\x12\x1e\n" +
 	"\n" +
 	"visibility\x18\r \x01(\tR\n" +
-	"visibility\"\xfd\x01\n" +
+	"visibility\x12\x1f\n" +
+	"\vpaused_from\x18\x0e \x01(\tR\n" +
+	"pausedFrom\x12!\n" +
+	"\fpause_reason\x18\x0f \x01(\tR\vpauseReason\"\xc7\x02\n" +
 	"\x14RolloutStateSnapshot\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1f\n" +
 	"\vtotal_repos\x18\x02 \x01(\x05R\n" +
@@ -2994,7 +3029,10 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\tescalated\x18\x05 \x01(\x05R\tescalated\x12\x16\n" +
 	"\x06failed\x18\x06 \x01(\x05R\x06failed\x12\x1c\n" +
 	"\tcancelled\x18\a \x01(\x05R\tcancelled\x12#\n" +
-	"\rhalted_reason\x18\b \x01(\tR\fhaltedReason\"\xa7\x06\n" +
+	"\rhalted_reason\x18\b \x01(\tR\fhaltedReason\x12\x16\n" +
+	"\x06paused\x18\t \x01(\bR\x06paused\x120\n" +
+	"\x14stale_upstream_repos\x18\n" +
+	" \x03(\tR\x12staleUpstreamRepos\"\xa7\x06\n" +
 	"\fRepoTaskSpec\x12,\n" +
 	"\x05order\x18\x01 \x01(\v2\x16.converge.v1.WorkOrderR\x05order\x12\x1b\n" +
 	"\trepo_path\x18\x02 \x01(\tR\brepoPath\x12@\n" +

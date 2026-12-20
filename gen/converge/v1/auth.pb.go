@@ -156,6 +156,7 @@ type Capabilities struct {
 	ElevationHints           map[string]string      `protobuf:"bytes,23,rep,name=elevation_hints,json=elevationHints,proto3" json:"elevation_hints,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	CanProposeRule           bool                   `protobuf:"varint,24,opt,name=can_propose_rule,json=canProposeRule,proto3" json:"can_propose_rule,omitempty"`
 	InteractiveMobileSession bool                   `protobuf:"varint,25,opt,name=interactive_mobile_session,json=interactiveMobileSession,proto3" json:"interactive_mobile_session,omitempty"`
+	CanPauseTask             bool                   `protobuf:"varint,26,opt,name=can_pause_task,json=canPauseTask,proto3" json:"can_pause_task,omitempty"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -361,6 +362,13 @@ func (x *Capabilities) GetCanProposeRule() bool {
 func (x *Capabilities) GetInteractiveMobileSession() bool {
 	if x != nil {
 		return x.InteractiveMobileSession
+	}
+	return false
+}
+
+func (x *Capabilities) GetCanPauseTask() bool {
+	if x != nil {
+		return x.CanPauseTask
 	}
 	return false
 }
@@ -1385,7 +1393,7 @@ var File_converge_v1_auth_proto protoreflect.FileDescriptor
 
 const file_converge_v1_auth_proto_rawDesc = "" +
 	"\n" +
-	"\x16converge/v1/auth.proto\x12\vconverge.v1\x1a\x1aconverge/v1/converge.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xaa\t\n" +
+	"\x16converge/v1/auth.proto\x12\vconverge.v1\x1a\x1aconverge/v1/converge.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xd0\t\n" +
 	"\fCapabilities\x12,\n" +
 	"\x12can_create_mission\x18\x01 \x01(\bR\x10canCreateMission\x12\x19\n" +
 	"\bcan_chat\x18\x02 \x01(\bR\acanChat\x12&\n" +
@@ -1412,7 +1420,8 @@ const file_converge_v1_auth_proto_rawDesc = "" +
 	"\x10writable_tenants\x18\x16 \x03(\tR\x0fwritableTenants\x12V\n" +
 	"\x0felevation_hints\x18\x17 \x03(\v2-.converge.v1.Capabilities.ElevationHintsEntryR\x0eelevationHints\x12(\n" +
 	"\x10can_propose_rule\x18\x18 \x01(\bR\x0ecanProposeRule\x12<\n" +
-	"\x1ainteractive_mobile_session\x18\x19 \x01(\bR\x18interactiveMobileSession\x1aA\n" +
+	"\x1ainteractive_mobile_session\x18\x19 \x01(\bR\x18interactiveMobileSession\x12$\n" +
+	"\x0ecan_pause_task\x18\x1a \x01(\bR\fcanPauseTask\x1aA\n" +
 	"\x13ElevationHintsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x84\x01\n" +

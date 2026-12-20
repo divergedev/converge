@@ -41,6 +41,7 @@ func RegisterControl(r sdkworker.Registry, acts *activities.Activities) {
 		acts.ResolveRepoPolicy,
 		acts.ResolveTeamRepos,
 		acts.CreateTaskBudget,
+		acts.RefreshTaskBudget,
 		acts.DeleteTaskBudget,
 		acts.PublishWaveDigest,
 		acts.RecordAudit,

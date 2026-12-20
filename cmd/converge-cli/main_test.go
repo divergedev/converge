@@ -460,3 +460,68 @@ func TestCLI_VerifyAuditProtoAndEvalAndAbortChange(t *testing.T) {
 		t.Fatalf("expected abort-change --input success, code=%d started=%v out=%q err=%q", code, ft.started, out.String(), errBuf.String())
 	}
 }
+
+func TestCLI_PauseResumeSteer(t *testing.T) {
+	ft := &fakeCLITemporal{}
+	origDial := dialClient
+	dialClient = func(address, namespace, taskQueue string) (*convergeclient.Client, func(), error) {
+		cc, err := convergeclient.New(ft, taskQueue)
+		return cc, func() {}, err
+	}
+	defer func() { dialClient = origDial }()
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"pause"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on missing --workflow-id for pause, got %d", code)
+	}
+	if code := run([]string{"resume"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on missing --workflow-id for resume, got %d", code)
+	}
+	if code := run([]string{"steer", "--workflow-id", "wf-1"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on missing --instructions for steer, got %d", code)
+	}
+
+	cases := []struct {
+		args       []string
+		wantOut    string
+		wantSignal string
+	}{
+		{
+			args:       []string{"pause", "--workflow-id", "wf-t1", "--reason", "operator_pause"},
+			wantOut:    "paused wf-t1",
+			wantSignal: "wf-t1:" + workflows.SignalTaskPause,
+		},
+		{
+			args:       []string{"pause", "--workflow-id", "wf-r1", "--kind", "rollout", "--mode", "freeze_all"},
+			wantOut:    "paused wf-r1",
+			wantSignal: "wf-r1:" + workflows.SignalRolloutPause,
+		},
+		{
+			args:       []string{"resume", "--workflow-id", "wf-t1", "--instructions", "keep tests passing"},
+			wantOut:    "resumed wf-t1",
+			wantSignal: "wf-t1:" + workflows.SignalTaskResume,
+		},
+		{
+			args:       []string{"resume", "--workflow-id", "wf-r1", "--kind", "rollout"},
+			wantOut:    "resumed wf-r1",
+			wantSignal: "wf-r1:" + workflows.SignalRolloutResume,
+		},
+		{
+			args:       []string{"steer", "--workflow-id", "wf-t1", "--instructions", "fix edge case", "--preempt", "--preserve-checkpoint"},
+			wantOut:    "steered wf-t1",
+			wantSignal: "wf-t1:" + workflows.SignalTaskSteer,
+		},
+	}
+
+	for _, tc := range cases {
+		out.Reset()
+		errBuf.Reset()
+		ft.aborted = nil
+		if code := run(tc.args, &out, &errBuf); code != 0 || !strings.Contains(out.String(), tc.wantOut) {
+			t.Fatalf("args=%v: got code=%d out=%q err=%q, want %q", tc.args, code, out.String(), errBuf.String(), tc.wantOut)
+		}
+		if len(ft.aborted) != 1 || ft.aborted[0] != tc.wantSignal {
+			t.Fatalf("args=%v: got signals=%v, want [%s]", tc.args, ft.aborted, tc.wantSignal)
+		}
+	}
+}

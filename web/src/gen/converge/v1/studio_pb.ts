@@ -719,6 +719,11 @@ export class FactorySummary extends Message<FactorySummary> {
    */
   windowEnd?: Timestamp;
 
+  /**
+   * @generated from field: int32 paused_runs = 14;
+   */
+  pausedRuns = 0;
+
   constructor(data?: PartialMessage<FactorySummary>) {
     super();
     proto3.util.initPartial(data, this);
@@ -740,6 +745,7 @@ export class FactorySummary extends Message<FactorySummary> {
     { no: 11, name: "control_flags", kind: "message", T: ControlFlags },
     { no: 12, name: "window_start", kind: "message", T: Timestamp },
     { no: 13, name: "window_end", kind: "message", T: Timestamp },
+    { no: 14, name: "paused_runs", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): FactorySummary {

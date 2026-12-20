@@ -135,6 +135,9 @@ const (
 	// ConvergeServiceSteerTaskProcedure is the fully-qualified name of the ConvergeService's SteerTask
 	// RPC.
 	ConvergeServiceSteerTaskProcedure = "/converge.v1.ConvergeService/SteerTask"
+	// ConvergeServiceControlTaskProcedure is the fully-qualified name of the ConvergeService's
+	// ControlTask RPC.
+	ConvergeServiceControlTaskProcedure = "/converge.v1.ConvergeService/ControlTask"
 	// ConvergeServiceControlRolloutProcedure is the fully-qualified name of the ConvergeService's
 	// ControlRollout RPC.
 	ConvergeServiceControlRolloutProcedure = "/converge.v1.ConvergeService/ControlRollout"
@@ -203,6 +206,7 @@ type ConvergeServiceClient interface {
 	PreviewWorkOrder(context.Context, *connect.Request[v1.PreviewWorkOrderRequest]) (*connect.Response[v1.PreviewWorkOrderResponse], error)
 	CreateReviewThread(context.Context, *connect.Request[v1.CreateReviewThreadRequest]) (*connect.Response[v1.CreateReviewThreadResponse], error)
 	SteerTask(context.Context, *connect.Request[v1.SteerTaskRequest]) (*connect.Response[v1.SteerTaskResponse], error)
+	ControlTask(context.Context, *connect.Request[v1.ControlTaskRequest]) (*connect.Response[v1.ControlTaskResponse], error)
 	ControlRollout(context.Context, *connect.Request[v1.ControlRolloutRequest]) (*connect.Response[v1.ControlRolloutResponse], error)
 	ApproveAndMerge(context.Context, *connect.Request[v1.ApproveAndMergeRequest]) (*connect.Response[v1.ApproveAndMergeResponse], error)
 	ListTemplates(context.Context, *connect.Request[v1.ListTemplatesRequest]) (*connect.Response[v1.ListTemplatesResponse], error)
@@ -430,6 +434,12 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("SteerTask")),
 			connect.WithClientOptions(opts...),
 		),
+		controlTask: connect.NewClient[v1.ControlTaskRequest, v1.ControlTaskResponse](
+			httpClient,
+			baseURL+ConvergeServiceControlTaskProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ControlTask")),
+			connect.WithClientOptions(opts...),
+		),
 		controlRollout: connect.NewClient[v1.ControlRolloutRequest, v1.ControlRolloutResponse](
 			httpClient,
 			baseURL+ConvergeServiceControlRolloutProcedure,
@@ -529,6 +539,7 @@ type convergeServiceClient struct {
 	previewWorkOrder     *connect.Client[v1.PreviewWorkOrderRequest, v1.PreviewWorkOrderResponse]
 	createReviewThread   *connect.Client[v1.CreateReviewThreadRequest, v1.CreateReviewThreadResponse]
 	steerTask            *connect.Client[v1.SteerTaskRequest, v1.SteerTaskResponse]
+	controlTask          *connect.Client[v1.ControlTaskRequest, v1.ControlTaskResponse]
 	controlRollout       *connect.Client[v1.ControlRolloutRequest, v1.ControlRolloutResponse]
 	approveAndMerge      *connect.Client[v1.ApproveAndMergeRequest, v1.ApproveAndMergeResponse]
 	listTemplates        *connect.Client[v1.ListTemplatesRequest, v1.ListTemplatesResponse]
@@ -711,6 +722,11 @@ func (c *convergeServiceClient) SteerTask(ctx context.Context, req *connect.Requ
 	return c.steerTask.CallUnary(ctx, req)
 }
 
+// ControlTask calls converge.v1.ConvergeService.ControlTask.
+func (c *convergeServiceClient) ControlTask(ctx context.Context, req *connect.Request[v1.ControlTaskRequest]) (*connect.Response[v1.ControlTaskResponse], error) {
+	return c.controlTask.CallUnary(ctx, req)
+}
+
 // ControlRollout calls converge.v1.ConvergeService.ControlRollout.
 func (c *convergeServiceClient) ControlRollout(ctx context.Context, req *connect.Request[v1.ControlRolloutRequest]) (*connect.Response[v1.ControlRolloutResponse], error) {
 	return c.controlRollout.CallUnary(ctx, req)
@@ -797,6 +813,7 @@ type ConvergeServiceHandler interface {
 	PreviewWorkOrder(context.Context, *connect.Request[v1.PreviewWorkOrderRequest]) (*connect.Response[v1.PreviewWorkOrderResponse], error)
 	CreateReviewThread(context.Context, *connect.Request[v1.CreateReviewThreadRequest]) (*connect.Response[v1.CreateReviewThreadResponse], error)
 	SteerTask(context.Context, *connect.Request[v1.SteerTaskRequest]) (*connect.Response[v1.SteerTaskResponse], error)
+	ControlTask(context.Context, *connect.Request[v1.ControlTaskRequest]) (*connect.Response[v1.ControlTaskResponse], error)
 	ControlRollout(context.Context, *connect.Request[v1.ControlRolloutRequest]) (*connect.Response[v1.ControlRolloutResponse], error)
 	ApproveAndMerge(context.Context, *connect.Request[v1.ApproveAndMergeRequest]) (*connect.Response[v1.ApproveAndMergeResponse], error)
 	ListTemplates(context.Context, *connect.Request[v1.ListTemplatesRequest]) (*connect.Response[v1.ListTemplatesResponse], error)
@@ -1020,6 +1037,12 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("SteerTask")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceControlTaskHandler := connect.NewUnaryHandler(
+		ConvergeServiceControlTaskProcedure,
+		svc.ControlTask,
+		connect.WithSchema(convergeServiceMethods.ByName("ControlTask")),
+		connect.WithHandlerOptions(opts...),
+	)
 	convergeServiceControlRolloutHandler := connect.NewUnaryHandler(
 		ConvergeServiceControlRolloutProcedure,
 		svc.ControlRollout,
@@ -1150,6 +1173,8 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceCreateReviewThreadHandler.ServeHTTP(w, r)
 		case ConvergeServiceSteerTaskProcedure:
 			convergeServiceSteerTaskHandler.ServeHTTP(w, r)
+		case ConvergeServiceControlTaskProcedure:
+			convergeServiceControlTaskHandler.ServeHTTP(w, r)
 		case ConvergeServiceControlRolloutProcedure:
 			convergeServiceControlRolloutHandler.ServeHTTP(w, r)
 		case ConvergeServiceApproveAndMergeProcedure:
@@ -1313,6 +1338,10 @@ func (UnimplementedConvergeServiceHandler) CreateReviewThread(context.Context, *
 
 func (UnimplementedConvergeServiceHandler) SteerTask(context.Context, *connect.Request[v1.SteerTaskRequest]) (*connect.Response[v1.SteerTaskResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.SteerTask is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ControlTask(context.Context, *connect.Request[v1.ControlTaskRequest]) (*connect.Response[v1.ControlTaskResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ControlTask is not implemented"))
 }
 
 func (UnimplementedConvergeServiceHandler) ControlRollout(context.Context, *connect.Request[v1.ControlRolloutRequest]) (*connect.Response[v1.ControlRolloutResponse], error) {

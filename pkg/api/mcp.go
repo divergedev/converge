@@ -229,6 +229,10 @@ func (b *serverMCPBridge) SteerTask(ctx context.Context, req *convergev1.SteerTa
 	return callMCP(ctx, b.srv, b.authToken, req, b.srv.SteerTask)
 }
 
+func (b *serverMCPBridge) ControlTask(ctx context.Context, req *convergev1.ControlTaskRequest) (*convergev1.ControlTaskResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ControlTask)
+}
+
 func (b *serverMCPBridge) ControlRollout(ctx context.Context, req *convergev1.ControlRolloutRequest) (*convergev1.ControlRolloutResponse, error) {
 	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ControlRollout)
 }

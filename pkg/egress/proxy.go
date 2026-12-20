@@ -53,6 +53,46 @@ func NewNonceBudgetStore() *NonceBudgetStore {
 	}
 }
 
+// RefreshTaskBudget satisfies converge.BudgetRefresher by rotating the opaque nonce
+// for runID (invalidating any dying prior-generation pod) while preserving cumulative spend.
+func (s *NonceBudgetStore) RefreshTaskBudget(_ context.Context, runID string, totalLimitCents int) error {
+	if strings.TrimSpace(runID) == "" {
+		return errors.New("runID is required")
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return fmt.Errorf("generate nonce: %w", err)
+	}
+	nonce := hex.EncodeToString(raw)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if oldNonce, ok := s.runNonce[runID]; ok {
+		delete(s.nonceToRun, oldNonce)
+	}
+	entry, ok := s.byRun[runID]
+	if !ok {
+		if totalLimitCents <= 0 {
+			return fmt.Errorf("totalLimitCents must be positive, got %d", totalLimitCents)
+		}
+		entry = &BudgetEntry{
+			RunID:       runID,
+			BudgetCents: totalLimitCents,
+			CreatedAt:   s.nowFn(),
+		}
+		s.byRun[runID] = entry
+	} else {
+		entry.Revoked = false
+		if totalLimitCents > 0 {
+			entry.BudgetCents = totalLimitCents
+		}
+	}
+	s.runNonce[runID] = nonce
+	s.nonceToRun[nonce] = runID
+	return nil
+}
+
 // CreateTaskBudget satisfies converge.BudgetManager by provisioning a fail-closed budget and opaque nonce.
 func (s *NonceBudgetStore) CreateTaskBudget(ctx context.Context, runID string, cents int) error {
 	_, err := s.MintTaskNonce(ctx, runID, cents)

@@ -858,6 +858,7 @@ type FactorySummary struct {
 	ControlFlags        *ControlFlags          `protobuf:"bytes,11,opt,name=control_flags,json=controlFlags,proto3" json:"control_flags,omitempty"`
 	WindowStart         *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=window_start,json=windowStart,proto3" json:"window_start,omitempty"`
 	WindowEnd           *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=window_end,json=windowEnd,proto3" json:"window_end,omitempty"`
+	PausedRuns          int32                  `protobuf:"varint,14,opt,name=paused_runs,json=pausedRuns,proto3" json:"paused_runs,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -981,6 +982,13 @@ func (x *FactorySummary) GetWindowEnd() *timestamppb.Timestamp {
 		return x.WindowEnd
 	}
 	return nil
+}
+
+func (x *FactorySummary) GetPausedRuns() int32 {
+	if x != nil {
+		return x.PausedRuns
+	}
+	return 0
 }
 
 type DiffFile struct {
@@ -2936,7 +2944,7 @@ const file_converge_v1_studio_proto_rawDesc = "" +
 	"\x06paused\x18\n" +
 	" \x01(\bR\x06paused\x12,\n" +
 	"\x12auto_merge_allowed\x18\v \x01(\bR\x10autoMergeAllowed\x12\x12\n" +
-	"\x04tags\x18\f \x03(\tR\x04tags\"\xc3\x04\n" +
+	"\x04tags\x18\f \x03(\tR\x04tags\"\xe4\x04\n" +
 	"\x0eFactorySummary\x12\x1f\n" +
 	"\vactive_runs\x18\x01 \x01(\x05R\n" +
 	"activeRuns\x12\x1f\n" +
@@ -2957,7 +2965,9 @@ const file_converge_v1_studio_proto_rawDesc = "" +
 	"\rcontrol_flags\x18\v \x01(\v2\x19.converge.v1.ControlFlagsR\fcontrolFlags\x12=\n" +
 	"\fwindow_start\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\vwindowStart\x129\n" +
 	"\n" +
-	"window_end\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\twindowEnd\"\xa6\x01\n" +
+	"window_end\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\twindowEnd\x12\x1f\n" +
+	"\vpaused_runs\x18\x0e \x01(\x05R\n" +
+	"pausedRuns\"\xa6\x01\n" +
 	"\bDiffFile\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1c\n" +

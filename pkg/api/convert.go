@@ -85,6 +85,7 @@ func CapabilitiesToProto(c auth.Capabilities) *convergev1.Capabilities {
 		CanChat:               c.CanChat,
 		CanSubmitTask:         c.CanSubmitTask,
 		CanSteerTask:          c.CanSteerTask,
+		CanPauseTask:          c.CanPauseTask,
 		CanAbortTask:          c.CanAbortTask,
 		CanAbortChange:        c.CanAbortChange,
 		CanApprovePlan:        c.CanApprovePlan,

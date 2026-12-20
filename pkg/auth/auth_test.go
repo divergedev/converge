@@ -1004,3 +1004,62 @@ guardrails:
 		}
 	}
 }
+
+func TestPolicyEngine_LiveControlPauseAndTier3SteerGuardrails(t *testing.T) {
+	eng, err := NewPolicyEngine(DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	// SRE can pause runs globally without holding task:steer.
+	sre := Principal{
+		ID:          "sre@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelCLIJWT,
+		GlobalRoles: []string{"sre"},
+	}
+	if d, err := eng.Authorize(ctx, AuthzRequest{Principal: sre, Action: ActionTaskPause}); err != nil || !d.Allowed {
+		t.Fatalf("expected SRE task:pause allowed, got %+v err=%v", d, err)
+	}
+	if d, err := eng.Authorize(ctx, AuthzRequest{Principal: sre, Action: ActionTaskSteer}); err != nil || d.Allowed {
+		t.Fatalf("expected SRE task:steer denied, got %+v err=%v", d, err)
+	}
+
+	// AGENT_OBO is denied task:pause.
+	oboEng := Principal{
+		ID:          "eng@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelAgentOBO,
+		GlobalRoles: []string{"platform-admin"},
+	}
+	if d, err := eng.Authorize(ctx, AuthzRequest{Principal: oboEng, Action: ActionTaskPause}); err != nil || d.Allowed || d.Code != "AGENT_OBO_DENIED" {
+		t.Fatalf("expected AGENT_OBO task:pause denied, got %+v err=%v", d, err)
+	}
+
+	// Tier 3 task:steer requires interactive session.
+	cliLead := Principal{
+		ID:          "lead@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelCLIJWT,
+		ScopedRoles: map[string]string{"team:platform": "lead"},
+	}
+	if d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal: cliLead,
+		Action:    ActionTaskSteer,
+		Team:      "platform",
+		Tier:      converge.AutonomyTier3HighAssurance,
+	}); err != nil || d.Allowed || d.Code != "HUMAN_CONFIRMATION_REQUIRED" {
+		t.Fatalf("expected CLI Tier 3 task:steer denied with HUMAN_CONFIRMATION_REQUIRED, got %+v err=%v", d, err)
+	}
+	webLead := cliLead
+	webLead.Channel = ChannelWebInteractive
+	if d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal: webLead,
+		Action:    ActionTaskSteer,
+		Team:      "platform",
+		Tier:      converge.AutonomyTier3HighAssurance,
+	}); err != nil || !d.Allowed {
+		t.Fatalf("expected WEB_INTERACTIVE Tier 3 task:steer allowed, got %+v err=%v", d, err)
+	}
+}

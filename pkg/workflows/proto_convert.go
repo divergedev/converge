@@ -399,6 +399,8 @@ func TaskStateSnapshotToProto(s TaskStateSnapshot) *convergev1.TaskStateSnapshot
 		Environment: s.Environment,
 		TenantId:    s.TenantID,
 		Visibility:  s.Visibility,
+		PausedFrom:  s.PausedFrom,
+		PauseReason: s.PauseReason,
 	}
 }
 
@@ -421,20 +423,24 @@ func TaskStateSnapshotFromProto(p *convergev1.TaskStateSnapshot) TaskStateSnapsh
 		Environment: p.GetEnvironment(),
 		TenantID:    p.GetTenantId(),
 		Visibility:  p.GetVisibility(),
+		PausedFrom:  p.GetPausedFrom(),
+		PauseReason: p.GetPauseReason(),
 	}
 }
 
 // RolloutStateSnapshotToProto converts a workflows.RolloutStateSnapshot into its protobuf message.
 func RolloutStateSnapshotToProto(s RolloutStateSnapshot) *convergev1.RolloutStateSnapshot {
 	return &convergev1.RolloutStateSnapshot{
-		RunId:        s.RunID,
-		TotalRepos:   int32(s.TotalRepos),
-		Completed:    int32(s.Completed),
-		Merged:       int32(s.Merged),
-		Escalated:    int32(s.Escalated),
-		Failed:       int32(s.Failed),
-		Cancelled:    int32(s.Cancelled),
-		HaltedReason: s.HaltedReason,
+		RunId:              s.RunID,
+		TotalRepos:         int32(s.TotalRepos),
+		Completed:          int32(s.Completed),
+		Merged:             int32(s.Merged),
+		Escalated:          int32(s.Escalated),
+		Failed:             int32(s.Failed),
+		Cancelled:          int32(s.Cancelled),
+		HaltedReason:       s.HaltedReason,
+		Paused:             s.Paused,
+		StaleUpstreamRepos: slices.Clone(s.StaleUpstreamRepos),
 	}
 }
 
@@ -444,13 +450,15 @@ func RolloutStateSnapshotFromProto(p *convergev1.RolloutStateSnapshot) RolloutSt
 		return RolloutStateSnapshot{}
 	}
 	return RolloutStateSnapshot{
-		RunID:        p.GetRunId(),
-		TotalRepos:   int(p.GetTotalRepos()),
-		Completed:    int(p.GetCompleted()),
-		Merged:       int(p.GetMerged()),
-		Escalated:    int(p.GetEscalated()),
-		Failed:       int(p.GetFailed()),
-		Cancelled:    int(p.GetCancelled()),
-		HaltedReason: p.GetHaltedReason(),
+		RunID:              p.GetRunId(),
+		TotalRepos:         int(p.GetTotalRepos()),
+		Completed:          int(p.GetCompleted()),
+		Merged:             int(p.GetMerged()),
+		Escalated:          int(p.GetEscalated()),
+		Failed:             int(p.GetFailed()),
+		Cancelled:          int(p.GetCancelled()),
+		HaltedReason:       p.GetHaltedReason(),
+		Paused:             p.GetPaused(),
+		StaleUpstreamRepos: slices.Clone(p.GetStaleUpstreamRepos()),
 	}
 }

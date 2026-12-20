@@ -113,6 +113,7 @@ message FactorySummary {
   ControlFlags control_flags = 11;
   google.protobuf.Timestamp window_start = 12;
   google.protobuf.Timestamp window_end = 13;
+  int32 paused_runs = 14;
 }
 
 message DiffFile {

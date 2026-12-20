@@ -821,6 +821,16 @@ export class TaskStateSnapshot extends Message<TaskStateSnapshot> {
    */
   visibility = "";
 
+  /**
+   * @generated from field: string paused_from = 14;
+   */
+  pausedFrom = "";
+
+  /**
+   * @generated from field: string pause_reason = 15;
+   */
+  pauseReason = "";
+
   constructor(data?: PartialMessage<TaskStateSnapshot>) {
     super();
     proto3.util.initPartial(data, this);
@@ -842,6 +852,8 @@ export class TaskStateSnapshot extends Message<TaskStateSnapshot> {
     { no: 11, name: "environment", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 12, name: "tenant_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 13, name: "visibility", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 14, name: "paused_from", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 15, name: "pause_reason", kind: "scalar", T: 9 /* ScalarType.STRING */ },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): TaskStateSnapshot {
@@ -905,6 +917,16 @@ export class RolloutStateSnapshot extends Message<RolloutStateSnapshot> {
    */
   haltedReason = "";
 
+  /**
+   * @generated from field: bool paused = 9;
+   */
+  paused = false;
+
+  /**
+   * @generated from field: repeated string stale_upstream_repos = 10;
+   */
+  staleUpstreamRepos: string[] = [];
+
   constructor(data?: PartialMessage<RolloutStateSnapshot>) {
     super();
     proto3.util.initPartial(data, this);
@@ -921,6 +943,8 @@ export class RolloutStateSnapshot extends Message<RolloutStateSnapshot> {
     { no: 6, name: "failed", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
     { no: 7, name: "cancelled", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
     { no: 8, name: "halted_reason", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 9, name: "paused", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 10, name: "stale_upstream_repos", kind: "scalar", T: 9 /* ScalarType.STRING */, repeated: true },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): RolloutStateSnapshot {

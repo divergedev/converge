@@ -94,6 +94,39 @@ func TestValidateControlPlaneTrace_Errors(t *testing.T) {
 			},
 			wantErr: "terminal state",
 		},
+		{
+			name: "resume to wrong state fails",
+			events: []converge.TraceEvent{
+				{Action: "StartBuild", State: "BUILDING"},
+				{Action: "PauseRun", State: "PAUSED"},
+				{Action: "ResumeRun", State: "PUBLISHED"},
+			},
+			wantErr: "expected state BUILDING, got PUBLISHED",
+		},
+		{
+			name: "pause while holding lease epoch fails",
+			events: []converge.TraceEvent{
+				{Action: "StartBuild", State: "BUILDING"},
+				{Action: "PauseRun", State: "PAUSED", Epoch: 1},
+			},
+			wantErr: "lease epoch",
+		},
+		{
+			name: "preempt steer clears review before auto merge",
+			events: []converge.TraceEvent{
+				{Action: "StartBuild", State: "BUILDING"},
+				{Action: "FinishBuildAndTriggerCI", State: "VERIFYING"},
+				{Action: "BeginPublishMR", State: "PUBLISHING", Epoch: 1},
+				{Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 1},
+				{Action: "RecordReview", State: "PUBLISHED"},
+				{Action: "PreemptSteer", State: "BUILDING"},
+				{Action: "FinishBuildAndTriggerCI", State: "VERIFYING"},
+				{Action: "BeginPublishMR", State: "PUBLISHING", Epoch: 2},
+				{Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 2},
+				{Action: "BeginAutoMerge", State: "MERGING", Epoch: 3},
+			},
+			wantErr: "RecordReview",
+		},
 	}
 
 	for _, tc := range tests {
@@ -106,5 +139,38 @@ func TestValidateControlPlaneTrace_Errors(t *testing.T) {
 				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
 			}
 		})
+	}
+}
+
+func TestValidateControlPlaneTrace_PauseResumePreemptAndTimeout(t *testing.T) {
+	seq := []converge.TraceEvent{
+		{Action: "StartBuild", State: "BUILDING", Attempt: 1},
+		{Action: "PauseRun", State: "PAUSED", Attempt: 1},
+		{Action: "ResumeRun", State: "BUILDING", Attempt: 1},
+		{Action: "FinishBuildAndTriggerCI", State: "VERIFYING", Attempt: 1},
+		{Action: "BeginPublishMR", State: "PUBLISHING", Epoch: 1},
+		{Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 1},
+		{Action: "RecordReview", State: "PUBLISHED"},
+		{Action: "PreemptSteer", State: "BUILDING", Attempt: 2},
+		{Action: "FinishBuildAndTriggerCI", State: "VERIFYING", Attempt: 2},
+		{Action: "BeginPublishMR", State: "PUBLISHING", Epoch: 2},
+		{Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 2},
+		{Action: "RecordReview", State: "PUBLISHED"},
+		{Action: "PauseRun", State: "PAUSED", Attempt: 2},
+		{Action: "ResumeRun", State: "PUBLISHED", Attempt: 2},
+		{Action: "BeginAutoMerge", State: "MERGING", Epoch: 3},
+		{Action: "CommitAutoMerge", State: "MERGED", Epoch: 3},
+	}
+	if err := converge.ValidateControlPlaneTrace(seq); err != nil {
+		t.Fatalf("expected valid pause/resume/preempt trace, got %v", err)
+	}
+
+	timeoutSeq := []converge.TraceEvent{
+		{Action: "StartBuild", State: "BUILDING", Attempt: 1},
+		{Action: "PauseRun", State: "PAUSED", Attempt: 1},
+		{Action: "PauseTimeoutCancel", State: "CANCELLED", Attempt: 1},
+	}
+	if err := converge.ValidateControlPlaneTrace(timeoutSeq); err != nil {
+		t.Fatalf("expected valid pause timeout trace, got %v", err)
 	}
 }

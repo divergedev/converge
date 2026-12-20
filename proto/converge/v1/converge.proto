@@ -126,6 +126,8 @@ message TaskStateSnapshot {
   string environment = 11;
   string tenant_id = 12;
   string visibility = 13;
+  string paused_from = 14;
+  string pause_reason = 15;
 }
 
 message RolloutStateSnapshot {
@@ -137,6 +139,8 @@ message RolloutStateSnapshot {
   int32 failed = 6;
   int32 cancelled = 7;
   string halted_reason = 8;
+  bool paused = 9;
+  repeated string stale_upstream_repos = 10;
 }
 
 message RepoTaskSpec {

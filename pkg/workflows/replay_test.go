@@ -447,6 +447,367 @@ func TestWorkflowReplayer_V015HistoriesBackwardCompat(t *testing.T) {
 			t.Fatalf("ReplayWorkflowHistory(FleetRolloutWorkflow) failed: %v", err)
 		}
 	})
+
+	t.Run("FactoryRunWorkflow replays v0.23.0 history without rollout-live-control-v1 marker", func(t *testing.T) {
+		in := FactoryRunInput{
+			Order: converge.WorkOrder{
+				RunID: "v23-factory-1",
+				Team:  "platform",
+			},
+		}
+		hist := &historypb.History{
+			Events: []*historypb.HistoryEvent{
+				{
+					EventId:   1,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowExecutionStartedEventAttributes{
+						WorkflowExecutionStartedEventAttributes: &historypb.WorkflowExecutionStartedEventAttributes{
+							WorkflowType: &commonpb.WorkflowType{Name: "FactoryRunWorkflow"},
+							TaskQueue:    &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+							Input:        mustPayloads(t, in),
+						},
+					},
+				},
+				{
+					EventId:   2,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskScheduledEventAttributes{
+						WorkflowTaskScheduledEventAttributes: &historypb.WorkflowTaskScheduledEventAttributes{
+							TaskQueue: &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   3,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskStartedEventAttributes{
+						WorkflowTaskStartedEventAttributes: &historypb.WorkflowTaskStartedEventAttributes{
+							ScheduledEventId: 2,
+						},
+					},
+				},
+				{
+					EventId:   4,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskCompletedEventAttributes{
+						WorkflowTaskCompletedEventAttributes: &historypb.WorkflowTaskCompletedEventAttributes{
+							ScheduledEventId: 2,
+							StartedEventId:   3,
+						},
+					},
+				},
+				{
+					EventId:   5,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowExecutionCompletedEventAttributes{
+						WorkflowExecutionCompletedEventAttributes: &historypb.WorkflowExecutionCompletedEventAttributes{
+							WorkflowTaskCompletedEventId: 4,
+							Result: mustPayloads(t, FactoryRunResult{
+								Snapshot: RolloutStateSnapshot{RunID: "v23-factory-1"},
+							}),
+						},
+					},
+				},
+			},
+		}
+		replayer := worker.NewWorkflowReplayer()
+		replayer.RegisterWorkflow(FactoryRunWorkflow)
+		if err := replayer.ReplayWorkflowHistory(nil, hist); err != nil {
+			t.Fatalf("ReplayWorkflowHistory(FactoryRunWorkflow) failed: %v", err)
+		}
+	})
+
+	t.Run("MissionWorkflow replays v0.23.0 history without mission-nonblocking-child-v1 marker", func(t *testing.T) {
+		in := MissionInput{
+			MissionID: "v23-mission-1",
+			Title:     "Legacy mission",
+			Lane:      "SPEC",
+			Team:      "platform",
+			CreatedBy: "alice",
+		}
+		abortSig := MissionAbortSignal{
+			Reason:        "done",
+			Actor:         "bob",
+			CallerKind:    "HUMAN",
+			CallerChannel: "WEB_INTERACTIVE",
+		}
+		hist := &historypb.History{
+			Events: []*historypb.HistoryEvent{
+				{
+					EventId:   1,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowExecutionStartedEventAttributes{
+						WorkflowExecutionStartedEventAttributes: &historypb.WorkflowExecutionStartedEventAttributes{
+							WorkflowType: &commonpb.WorkflowType{Name: "MissionWorkflow"},
+							TaskQueue:    &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+							Input:        mustPayloads(t, in),
+						},
+					},
+				},
+				{
+					EventId:   2,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskScheduledEventAttributes{
+						WorkflowTaskScheduledEventAttributes: &historypb.WorkflowTaskScheduledEventAttributes{
+							TaskQueue: &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   3,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskStartedEventAttributes{
+						WorkflowTaskStartedEventAttributes: &historypb.WorkflowTaskStartedEventAttributes{
+							ScheduledEventId: 2,
+						},
+					},
+				},
+				{
+					EventId:   4,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskCompletedEventAttributes{
+						WorkflowTaskCompletedEventAttributes: &historypb.WorkflowTaskCompletedEventAttributes{
+							ScheduledEventId: 2,
+							StartedEventId:   3,
+						},
+					},
+				},
+				{
+					EventId:   5,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskScheduledEventAttributes{
+						ActivityTaskScheduledEventAttributes: &historypb.ActivityTaskScheduledEventAttributes{
+							ActivityId:   "5",
+							ActivityType: &commonpb.ActivityType{Name: "UpsertMissionSnapshot"},
+							TaskQueue:    &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   6,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskStartedEventAttributes{
+						ActivityTaskStartedEventAttributes: &historypb.ActivityTaskStartedEventAttributes{
+							ScheduledEventId: 5,
+						},
+					},
+				},
+				{
+					EventId:   7,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskCompletedEventAttributes{
+						ActivityTaskCompletedEventAttributes: &historypb.ActivityTaskCompletedEventAttributes{
+							ScheduledEventId: 5,
+							StartedEventId:   6,
+						},
+					},
+				},
+				{
+					EventId:   8,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED,
+					Attributes: &historypb.HistoryEvent_WorkflowExecutionSignaledEventAttributes{
+						WorkflowExecutionSignaledEventAttributes: &historypb.WorkflowExecutionSignaledEventAttributes{
+							SignalName: SignalMissionAbort,
+							Input:      mustPayloads(t, abortSig),
+						},
+					},
+				},
+				{
+					EventId:   9,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskScheduledEventAttributes{
+						WorkflowTaskScheduledEventAttributes: &historypb.WorkflowTaskScheduledEventAttributes{
+							TaskQueue: &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   10,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskStartedEventAttributes{
+						WorkflowTaskStartedEventAttributes: &historypb.WorkflowTaskStartedEventAttributes{
+							ScheduledEventId: 9,
+						},
+					},
+				},
+				{
+					EventId:   11,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskCompletedEventAttributes{
+						WorkflowTaskCompletedEventAttributes: &historypb.WorkflowTaskCompletedEventAttributes{
+							ScheduledEventId: 9,
+							StartedEventId:   10,
+						},
+					},
+				},
+				{
+					EventId:   12,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskScheduledEventAttributes{
+						ActivityTaskScheduledEventAttributes: &historypb.ActivityTaskScheduledEventAttributes{
+							ActivityId:   "12",
+							ActivityType: &commonpb.ActivityType{Name: "UpsertMissionSnapshot"},
+							TaskQueue:    &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   13,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskStartedEventAttributes{
+						ActivityTaskStartedEventAttributes: &historypb.ActivityTaskStartedEventAttributes{
+							ScheduledEventId: 12,
+						},
+					},
+				},
+				{
+					EventId:   14,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskCompletedEventAttributes{
+						ActivityTaskCompletedEventAttributes: &historypb.ActivityTaskCompletedEventAttributes{
+							ScheduledEventId: 12,
+							StartedEventId:   13,
+						},
+					},
+				},
+				{
+					EventId:   15,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskScheduledEventAttributes{
+						WorkflowTaskScheduledEventAttributes: &historypb.WorkflowTaskScheduledEventAttributes{
+							TaskQueue: &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   16,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskStartedEventAttributes{
+						WorkflowTaskStartedEventAttributes: &historypb.WorkflowTaskStartedEventAttributes{
+							ScheduledEventId: 15,
+						},
+					},
+				},
+				{
+					EventId:   17,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskCompletedEventAttributes{
+						WorkflowTaskCompletedEventAttributes: &historypb.WorkflowTaskCompletedEventAttributes{
+							ScheduledEventId: 15,
+							StartedEventId:   16,
+						},
+					},
+				},
+				{
+					EventId:   18,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskScheduledEventAttributes{
+						ActivityTaskScheduledEventAttributes: &historypb.ActivityTaskScheduledEventAttributes{
+							ActivityId:   "18",
+							ActivityType: &commonpb.ActivityType{Name: "AppendMissionEvent"},
+							TaskQueue:    &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   19,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskStartedEventAttributes{
+						ActivityTaskStartedEventAttributes: &historypb.ActivityTaskStartedEventAttributes{
+							ScheduledEventId: 18,
+						},
+					},
+				},
+				{
+					EventId:   20,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskCompletedEventAttributes{
+						ActivityTaskCompletedEventAttributes: &historypb.ActivityTaskCompletedEventAttributes{
+							ScheduledEventId: 18,
+							StartedEventId:   19,
+						},
+					},
+				},
+				{
+					EventId:   21,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskScheduledEventAttributes{
+						WorkflowTaskScheduledEventAttributes: &historypb.WorkflowTaskScheduledEventAttributes{
+							TaskQueue: &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   22,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskStartedEventAttributes{
+						WorkflowTaskStartedEventAttributes: &historypb.WorkflowTaskStartedEventAttributes{
+							ScheduledEventId: 21,
+						},
+					},
+				},
+				{
+					EventId:   23,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskCompletedEventAttributes{
+						WorkflowTaskCompletedEventAttributes: &historypb.WorkflowTaskCompletedEventAttributes{
+							ScheduledEventId: 21,
+							StartedEventId:   22,
+						},
+					},
+				},
+				{
+					EventId:   24,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowExecutionCompletedEventAttributes{
+						WorkflowExecutionCompletedEventAttributes: &historypb.WorkflowExecutionCompletedEventAttributes{
+							WorkflowTaskCompletedEventId: 23,
+							Result: mustPayloads(t, MissionResult{
+								MissionID: "v23-mission-1",
+								State:     MissionStateAborted,
+								Outcome:   "ABORTED",
+								Reason:    "done",
+							}),
+						},
+					},
+				},
+			},
+		}
+		replayer := worker.NewWorkflowReplayer()
+		replayer.RegisterWorkflow(MissionWorkflow)
+		if err := replayer.ReplayWorkflowHistory(nil, hist); err != nil {
+			t.Fatalf("ReplayWorkflowHistory(MissionWorkflow) failed: %v", err)
+		}
+	})
 }
 
 func TestRepoTaskWorkflow_ProjectsRunIndexAndRoutesTaskQueues(t *testing.T) {

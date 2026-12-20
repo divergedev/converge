@@ -95,6 +95,15 @@ func (g *GitHubProvider) SweepOrphanDrafts(ctx context.Context, req activities.J
 					out.Skipped++
 					continue
 				}
+				if g.isRunActive != nil {
+					if runID := runIDFromBranch(pr.Head.Ref); runID != "" {
+						active, err := g.isRunActive(ctx, runID)
+						if err != nil || active {
+							out.Skipped++
+							continue
+						}
+					}
+				}
 				changeID := strconv.FormatInt(pr.Number, 10)
 				if !req.DryRun {
 					if err := g.CloseChange(ctx, p, changeID, pr.Head.Ref, "orphan_verifying_draft"); err != nil {
@@ -142,11 +151,23 @@ func (g *GitHubProvider) SweepOrphanDrafts(ctx context.Context, req activities.J
 				continue
 			}
 			changeID := strconv.FormatInt(item.Number, 10)
-			if !req.DryRun {
-				var pr githubJanitorPRResp
+			var pr githubJanitorPRResp
+			needPRFetch := !req.DryRun || g.isRunActive != nil
+			if needPRFetch {
 				if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)), g.headers(), nil, &pr); err != nil {
 					return out, err
 				}
+				if g.isRunActive != nil {
+					if runID := runIDFromBranch(pr.Head.Ref); runID != "" {
+						active, err := g.isRunActive(ctx, runID)
+						if err != nil || active {
+							out.Skipped++
+							continue
+						}
+					}
+				}
+			}
+			if !req.DryRun {
 				if err := g.CloseChange(ctx, repoPath, changeID, pr.Head.Ref, "orphan_verifying_draft"); err != nil {
 					return out, err
 				}

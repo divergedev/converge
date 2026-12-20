@@ -18,9 +18,21 @@ const (
 	SignalReviewVerdict = "converge.task.review_verdict"
 	// SignalAbort cancels an active RepoTaskWorkflow gracefully.
 	SignalAbort = "converge.task.abort"
+	// SignalTaskPause pauses an active RepoTaskWorkflow at a safe lease-free boundary.
+	SignalTaskPause = "converge.task.pause"
+	// SignalTaskResume resumes a paused RepoTaskWorkflow with optional steering instructions.
+	SignalTaskResume = "converge.task.resume"
+	// SignalTaskSteer queues or preemptively injects operator steering instructions into RepoTaskWorkflow.
+	SignalTaskSteer = "converge.task.steer"
 	// QueryTaskState returns a read-only state snapshot matching FactoryControlPlane.tla.
 	QueryTaskState = "converge.task.state"
 
+	// SignalRolloutPause pauses a FleetRolloutWorkflow or FactoryRunWorkflow.
+	SignalRolloutPause = "converge.rollout.pause"
+	// SignalRolloutResume resumes a paused FleetRolloutWorkflow or FactoryRunWorkflow.
+	SignalRolloutResume = "converge.rollout.resume"
+	// SignalRolloutAbort aborts an active FleetRolloutWorkflow or FactoryRunWorkflow.
+	SignalRolloutAbort = "converge.rollout.abort"
 	// QueryRolloutState returns progress counters for FleetRolloutWorkflow or FactoryRunWorkflow.
 	QueryRolloutState = "converge.rollout.state"
 )
@@ -74,6 +86,36 @@ type AbortSignal struct {
 	Actor  string `json:"actor,omitempty"`
 }
 
+// PauseSignal requests pausing a running task at a lease-free boundary.
+type PauseSignal struct {
+	Reason string `json:"reason,omitempty"`
+	Actor  string `json:"actor,omitempty"`
+}
+
+// ResumeSignal resumes a paused task, optionally queuing follow-up instructions.
+type ResumeSignal struct {
+	Reason          string `json:"reason,omitempty"`
+	Actor           string `json:"actor,omitempty"`
+	Instructions    string `json:"instructions,omitempty"`
+	ExpectedHeadSHA string `json:"expectedHeadSha,omitempty"`
+}
+
+// TaskSteerSignal delivers operator steering instructions to a running or paused task.
+type TaskSteerSignal struct {
+	Instructions       string `json:"instructions"`
+	ExpectedHeadSHA    string `json:"expectedHeadSha,omitempty"`
+	Actor              string `json:"actor,omitempty"`
+	PreemptCurrent     bool   `json:"preemptCurrent,omitempty"`
+	PreserveCheckpoint bool   `json:"preserveCheckpoint,omitempty"`
+}
+
+// RolloutControlSignal pauses, resumes, or aborts a FleetRolloutWorkflow or FactoryRunWorkflow.
+type RolloutControlSignal struct {
+	Mode   string `json:"mode,omitempty"` // "" | "drain_and_hold" | "freeze_all"
+	Reason string `json:"reason,omitempty"`
+	Actor  string `json:"actor,omitempty"`
+}
+
 // TaskStateSnapshot reflects live RepoTaskWorkflow progress (read-only query).
 type TaskStateSnapshot struct {
 	RunID       string `json:"runId"`
@@ -89,16 +131,20 @@ type TaskStateSnapshot struct {
 	Environment string `json:"environment,omitempty"`
 	TenantID    string `json:"tenantId,omitempty"`
 	Visibility  string `json:"visibility,omitempty"`
+	PausedFrom  string `json:"pausedFrom,omitempty"`
+	PauseReason string `json:"pauseReason,omitempty"`
 }
 
 // RolloutStateSnapshot tracks wave/level progress for FleetRolloutWorkflow and FactoryRunWorkflow.
 type RolloutStateSnapshot struct {
-	RunID        string `json:"runId"`
-	TotalRepos   int    `json:"totalRepos"`
-	Completed    int    `json:"completed"`
-	Merged       int    `json:"merged"`
-	Escalated    int    `json:"escalated"`
-	Failed       int    `json:"failed"`
-	Cancelled    int    `json:"cancelled"`
-	HaltedReason string `json:"haltedReason,omitempty"`
+	RunID              string   `json:"runId"`
+	TotalRepos         int      `json:"totalRepos"`
+	Completed          int      `json:"completed"`
+	Merged             int      `json:"merged"`
+	Escalated          int      `json:"escalated"`
+	Failed             int      `json:"failed"`
+	Cancelled          int      `json:"cancelled"`
+	HaltedReason       string   `json:"haltedReason,omitempty"`
+	Paused             bool     `json:"paused,omitempty"`
+	StaleUpstreamRepos []string `json:"staleUpstreamRepos,omitempty"`
 }

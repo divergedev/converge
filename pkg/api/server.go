@@ -49,9 +49,25 @@ type ChangeAborter interface {
 	StartAbortChange(ctx context.Context, in workflows.AbortChangeInput) (sdkclient.WorkflowRun, error)
 }
 
+// TaskController is optionally implemented by WorkflowController backends that support
+// live pause, resume, and steering signals on RepoTaskWorkflow.
+type TaskController interface {
+	PauseTask(ctx context.Context, workflowID, reason, actor string) error
+	ResumeTask(ctx context.Context, workflowID string, sig workflows.ResumeSignal) error
+	SteerTask(ctx context.Context, workflowID string, sig workflows.TaskSteerSignal) error
+}
+
+// RolloutController is optionally implemented by WorkflowController backends that support
+// live pause, resume, and abort signals on FleetRolloutWorkflow or FactoryRunWorkflow.
+type RolloutController interface {
+	ControlRollout(ctx context.Context, workflowID, action string, sig workflows.RolloutControlSignal) error
+}
+
 var (
 	_ WorkflowController = (*convergeclient.Client)(nil)
 	_ ChangeAborter      = (*convergeclient.Client)(nil)
+	_ TaskController     = (*convergeclient.Client)(nil)
+	_ RolloutController  = (*convergeclient.Client)(nil)
 )
 
 // PreflightError describes a domain preflight rejection with explicit ConnectRPC and HTTP semantics.

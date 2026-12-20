@@ -275,7 +275,7 @@ func (s *SQLiteStore) ListActionInbox(ctx context.Context, scope auth.ReadScope,
 	scopeWhere, args, _ := BuildRunScopeWhere(DialectSQLite, scope, 1)
 	args = append(args, limit)
 	query := "SELECT " + runSelectColumns + " FROM runs WHERE " + scopeWhere +
-		" AND (waiting_on != '' OR UPPER(state) IN ('ESCALATED','WAITING_APPROVAL')) ORDER BY updated_at DESC LIMIT ?"
+		" AND (waiting_on != '' OR UPPER(state) IN ('ESCALATED','WAITING_APPROVAL','PAUSED')) ORDER BY updated_at DESC LIMIT ?"
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("index/sqlite: action inbox: %w", err)

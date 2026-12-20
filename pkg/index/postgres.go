@@ -292,7 +292,7 @@ func (s *PostgresStore) ListActionInbox(ctx context.Context, scope auth.ReadScop
 	scopeWhere, args, next := BuildRunScopeWhere(DialectPostgres, scope, 1)
 	args = append(args, limit)
 	query := "SELECT " + runSelectColumns + " FROM runs WHERE " + scopeWhere +
-		" AND (waiting_on <> '' OR UPPER(state) IN ('ESCALATED','WAITING_APPROVAL')) ORDER BY updated_at DESC LIMIT " +
+		" AND (waiting_on <> '' OR UPPER(state) IN ('ESCALATED','WAITING_APPROVAL','PAUSED')) ORDER BY updated_at DESC LIMIT " +
 		DialectPostgres.placeholder(next)
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {

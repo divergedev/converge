@@ -16,6 +16,7 @@ type VCSProvider interface {
 type SandboxRequest struct {
 	RunID          string
 	Attempt        int `json:"attempt,omitempty"`
+	DispatchSeq    int `json:"dispatchSeq,omitempty"`
 	RepoPath       string
 	BaseSHA        string
 	TarballURL     string
@@ -66,4 +67,10 @@ type ObjectStore interface {
 type BudgetManager interface {
 	CreateTaskBudget(ctx context.Context, runID string, cents int) error
 	DeleteTaskBudget(ctx context.Context, runID string) error
+}
+
+// BudgetRefresher is an optional extension to BudgetManager that rotates egress nonces
+// and refreshes budget TTLs while preserving cumulative spend across pause/resume or preempt-steer.
+type BudgetRefresher interface {
+	RefreshTaskBudget(ctx context.Context, runID string, totalLimitCents int) error
 }

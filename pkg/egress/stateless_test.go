@@ -120,3 +120,52 @@ func TestStatelessProxy_AuthPathAndHeaderInjection(t *testing.T) {
 		t.Fatalf("expected X-Goog-Api-Key auth & X-Custom-* stripping, code=%d googKey=%q region=%q job=%q", rec6.Code, seenGoogKey, seenSpoofedCustom, gotJobID)
 	}
 }
+
+func TestStatelessProxy_DispatchSeqGenerationEnforcement(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	var gotJobID string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotJobID = r.Header.Get("X-Converge-Job-Id")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	upURL, _ := url.Parse(upstream.URL)
+
+	proxy, err := NewStatelessProxy(StatelessProxyConfig{
+		UpstreamURL:    upURL,
+		UpstreamAPIKey: "real-key",
+		SigningKey:     "shared-secret-key",
+		Now:            func() time.Time { return fixedNow },
+		MinDispatchSeq: func(taskID string) int {
+			if taskID == SanitizeTaskID("run-seq/1") {
+				return 2
+			}
+			return 0
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tokV1 := SignNonce("shared-secret-key", "run-seq/1", fixedNow.Add(15*time.Minute))
+	tokSeq1 := SignNonceForDispatch("shared-secret-key", "run-seq/1", 1, fixedNow.Add(15*time.Minute))
+	tokSeq2 := SignNonceForDispatch("shared-secret-key", "run-seq/1", 2, fixedNow.Add(15*time.Minute))
+
+	for _, stale := range []string{tokV1, tokSeq1} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		req.Header.Set("Authorization", "Bearer "+stale)
+		rec := httptest.NewRecorder()
+		proxy.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for stale token %q, got %d", stale, rec.Code)
+		}
+	}
+
+	reqOK := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	reqOK.Header.Set("Authorization", "Bearer "+tokSeq2)
+	recOK := httptest.NewRecorder()
+	proxy.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK || gotJobID != SanitizeTaskID("run-seq/1") {
+		t.Fatalf("expected 200 and run-scoped jobID for seq=2, got code=%d jobID=%q", recOK.Code, gotJobID)
+	}
+}

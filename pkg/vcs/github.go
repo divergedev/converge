@@ -22,6 +22,7 @@ type GitHubConfig struct {
 	MergeMethod   string
 	BotLabel      string
 	DigestRepo    string
+	IsRunActive   func(ctx context.Context, runID string) (bool, error)
 	HTTPClient    *http.Client
 }
 
@@ -34,6 +35,7 @@ type GitHubProvider struct {
 	mergeMethod   string
 	botLabel      string
 	digestRepo    string
+	isRunActive   func(ctx context.Context, runID string) (bool, error)
 	client        *http.Client
 }
 
@@ -75,6 +77,7 @@ func NewGitHubProvider(cfg GitHubConfig) (*GitHubProvider, error) {
 		mergeMethod:   method,
 		botLabel:      botLabel,
 		digestRepo:    strings.Trim(strings.TrimSpace(cfg.DigestRepo), "/"),
+		isRunActive:   cfg.IsRunActive,
 		client:        hc,
 	}, nil
 }

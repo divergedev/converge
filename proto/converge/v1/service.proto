@@ -101,6 +101,7 @@ service ConvergeService {
   rpc PreviewWorkOrder(PreviewWorkOrderRequest) returns (PreviewWorkOrderResponse);
   rpc CreateReviewThread(CreateReviewThreadRequest) returns (CreateReviewThreadResponse);
   rpc SteerTask(SteerTaskRequest) returns (SteerTaskResponse);
+  rpc ControlTask(ControlTaskRequest) returns (ControlTaskResponse);
   rpc ControlRollout(ControlRolloutRequest) returns (ControlRolloutResponse);
   rpc ApproveAndMerge(ApproveAndMergeRequest) returns (ApproveAndMergeResponse);
   rpc ListTemplates(ListTemplatesRequest) returns (ListTemplatesResponse);

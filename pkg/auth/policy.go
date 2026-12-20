@@ -137,12 +137,16 @@ func DefaultPolicy() *AuthzPolicy {
 			"engineer": {
 				Scope:    "scoped",
 				Inherits: []string{"spec-contributor", "viewer"},
-				Allow:    []string{"task:submit", "task:steer", "task:abort", "rule:propose", "workspace:handoff"},
+				Allow:    []string{"task:submit", "task:steer", "task:pause", "task:abort", "rule:propose", "workspace:handoff"},
 				Constraints: RoleConstraints{
 					MaxTier:               "AUTONOMY_TIER_2_MULTI_REPO",
 					MaxBudgetCentsUSD:     500,
 					AllowAutoMergeRequest: &allowAutoMerge,
 				},
+			},
+			"sre": {
+				Scope: "global",
+				Allow: []string{"mission:read", "run:read", "diff:read", "artifact:read", "audit:read", "task:pause"},
 			},
 			"lead": {
 				Scope:    "scoped",
@@ -175,8 +179,8 @@ func DefaultPolicy() *AuthzPolicy {
 		},
 		Guardrails: GuardrailsPolicy{
 			RequireHumanPrincipal:        []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact"},
-			RequireInteractiveWebSession: []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact"},
-			DenyAgentOBO:                 []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact", "workspace:handoff"},
+			RequireInteractiveWebSession: []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact", "task:steer:AUTONOMY_TIER_3_HIGH_ASSURANCE"},
+			DenyAgentOBO:                 []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact", "workspace:handoff", "task:pause"},
 			RequireFreshAuthMinutes: map[string]int{
 				"flags:write":                               15,
 				"canary:reset":                              15,
@@ -791,6 +795,7 @@ func (e *PolicyEngine) Capabilities(ctx context.Context, p Principal) (Capabilit
 	caps.CanChat = can(ActionMissionChat)
 	caps.CanSubmitTask = can(ActionTaskSubmit)
 	caps.CanSteerTask = can(ActionTaskSteer)
+	caps.CanPauseTask = can(ActionTaskPause)
 	caps.CanAbortTask = can(ActionTaskAbort)
 	caps.CanAbortChange = can(ActionChangeAbort)
 	caps.CanApprovePlan = can(ActionPlanApprove)
@@ -844,6 +849,7 @@ func (e *PolicyEngine) Capabilities(ctx context.Context, p Principal) (Capabilit
 		{caps.CanCreateMission, ActionMissionCreate},
 		{caps.CanSubmitTask, ActionTaskSubmit},
 		{caps.CanSteerTask, ActionTaskSteer},
+		{caps.CanPauseTask, ActionTaskPause},
 		{caps.CanAbortTask, ActionTaskAbort},
 		{caps.CanAbortChange, ActionChangeAbort},
 		{caps.CanApprovePlan, ActionPlanApprove},

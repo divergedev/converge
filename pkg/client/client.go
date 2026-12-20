@@ -183,6 +183,52 @@ func (c *Client) AbortTask(ctx context.Context, workflowID, reason, actor string
 	})
 }
 
+// PauseTask sends a lease-free pause signal to a running RepoTaskWorkflow.
+func (c *Client) PauseTask(ctx context.Context, workflowID, reason, actor string) error {
+	if strings.TrimSpace(workflowID) == "" {
+		return errors.New("workflowID is required")
+	}
+	return c.temporal.SignalWorkflow(ctx, workflowID, "", workflows.SignalTaskPause, workflows.PauseSignal{
+		Reason: reason,
+		Actor:  actor,
+	})
+}
+
+// ResumeTask sends a resume signal to a paused RepoTaskWorkflow.
+func (c *Client) ResumeTask(ctx context.Context, workflowID string, sig workflows.ResumeSignal) error {
+	if strings.TrimSpace(workflowID) == "" {
+		return errors.New("workflowID is required")
+	}
+	return c.temporal.SignalWorkflow(ctx, workflowID, "", workflows.SignalTaskResume, sig)
+}
+
+// SteerTask sends a queued or preemptive steering signal to a RepoTaskWorkflow.
+func (c *Client) SteerTask(ctx context.Context, workflowID string, sig workflows.TaskSteerSignal) error {
+	if strings.TrimSpace(workflowID) == "" {
+		return errors.New("workflowID is required")
+	}
+	return c.temporal.SignalWorkflow(ctx, workflowID, "", workflows.SignalTaskSteer, sig)
+}
+
+// ControlRollout sends a pause, resume, or abort signal to a FleetRolloutWorkflow or FactoryRunWorkflow.
+func (c *Client) ControlRollout(ctx context.Context, workflowID, action string, sig workflows.RolloutControlSignal) error {
+	if strings.TrimSpace(workflowID) == "" {
+		return errors.New("workflowID is required")
+	}
+	var signalName string
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "pause":
+		signalName = workflows.SignalRolloutPause
+	case "resume":
+		signalName = workflows.SignalRolloutResume
+	case "abort":
+		signalName = workflows.SignalRolloutAbort
+	default:
+		return fmt.Errorf("unsupported rollout control action %q", action)
+	}
+	return c.temporal.SignalWorkflow(ctx, workflowID, "", signalName, sig)
+}
+
 // EnsureRepoLease idempotently ensures RepoWriteLeaseWorkflow is running for repoPath.
 func (c *Client) EnsureRepoLease(ctx context.Context, repoPath, leaseWorkflowID string) error {
 	repo := strings.TrimSpace(repoPath)

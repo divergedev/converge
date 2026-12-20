@@ -132,3 +132,44 @@ func TestCompositeSweeper_CallbacksAndNilDefaults(t *testing.T) {
 		t.Fatalf("unexpected stale previews sweep: %+v err=%v", r, err)
 	}
 }
+
+func TestCompositeSweeper_SkipsActiveAndPausedRuns(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	pausedDir := filepath.Join(root, "artifacts", "run-paused")
+	staleDir := filepath.Join(root, "artifacts", "run-stale")
+	for _, dir := range []string{pausedDir, staleDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f := filepath.Join(dir, "patch.diff")
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		oldTS := now.Add(-48 * time.Hour)
+		_ = os.Chtimes(f, oldTS, oldTS)
+		_ = os.Chtimes(dir, oldTS, oldTS)
+	}
+
+	sw := &CompositeSweeper{
+		StorageRootDir: root,
+		Now:            func() time.Time { return now },
+		IsRunActive: func(_ context.Context, runID string) (bool, error) {
+			return runID == "run-paused", nil
+		},
+	}
+	res, err := sw.SweepOrphanDrafts(t.Context(), activities.JanitorSweepRequest{MaxAge: 24 * time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Scanned != 2 || res.Cleaned != 1 || res.Skipped != 1 || !slices.Equal(res.Targets, []string{"artifacts/run-stale"}) {
+		t.Fatalf("expected run-paused skipped and run-stale cleaned, got %+v", res)
+	}
+	if _, err := os.Stat(pausedDir); err != nil {
+		t.Fatalf("expected paused dir retained: %v", err)
+	}
+	if _, err := os.Stat(staleDir); !os.IsNotExist(err) {
+		t.Fatalf("expected stale dir deleted, got err=%v", err)
+	}
+}

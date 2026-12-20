@@ -192,3 +192,19 @@ func TestVerifyLegacyProtoChainBackwardCompat(t *testing.T) {
 		t.Fatalf("expected legacy v0.14/v0.15 proto chain to verify, got n=%d err=%v", n, err)
 	}
 }
+
+func TestNormalizeAuditReason_LiveControlCodes(t *testing.T) {
+	for _, code := range []string{
+		"operator_pause",
+		"operator_resume",
+		"operator_steer",
+		"preempt_steer",
+		"pause_timeout",
+		"rollout_paused",
+		"stale_upstream",
+	} {
+		if got := NormalizeAuditReason(code); got != code {
+			t.Fatalf("NormalizeAuditReason(%q) = %q, want %q", code, got, code)
+		}
+	}
+}

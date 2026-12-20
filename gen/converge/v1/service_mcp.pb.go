@@ -41,6 +41,7 @@ type ConvergeServiceMCPHandler interface {
 	PreviewWorkOrder(ctx context.Context, req *PreviewWorkOrderRequest) (*PreviewWorkOrderResponse, error)
 	CreateReviewThread(ctx context.Context, req *CreateReviewThreadRequest) (*CreateReviewThreadResponse, error)
 	SteerTask(ctx context.Context, req *SteerTaskRequest) (*SteerTaskResponse, error)
+	ControlTask(ctx context.Context, req *ControlTaskRequest) (*ControlTaskResponse, error)
 	ControlRollout(ctx context.Context, req *ControlRolloutRequest) (*ControlRolloutResponse, error)
 	ApproveAndMerge(ctx context.Context, req *ApproveAndMergeRequest) (*ApproveAndMergeResponse, error)
 	ListTemplates(ctx context.Context, req *ListTemplatesRequest) (*ListTemplatesResponse, error)
@@ -211,12 +212,17 @@ var ConvergeService_CreateReviewThreadSchema = []byte("{\"type\":\"object\",\"pr
 const ConvergeService_SteerTaskName = "ConvergeService_SteerTask"
 const ConvergeService_SteerTaskDescription = ""
 
-var ConvergeService_SteerTaskSchema = []byte("{\"type\":\"object\",\"properties\":{\"expectedHeadSha\":{\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+var ConvergeService_SteerTaskSchema = []byte("{\"type\":\"object\",\"properties\":{\"expectedHeadSha\":{\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"preemptCurrent\":{\"type\":\"boolean\"},\"preserveCheckpoint\":{\"type\":\"boolean\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ControlTaskName = "ConvergeService_ControlTask"
+const ConvergeService_ControlTaskDescription = ""
+
+var ConvergeService_ControlTaskSchema = []byte("{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 const ConvergeService_ControlRolloutName = "ConvergeService_ControlRollout"
 const ConvergeService_ControlRolloutDescription = ""
 
-var ConvergeService_ControlRolloutSchema = []byte("{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+var ConvergeService_ControlRolloutSchema = []byte("{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 const ConvergeService_ApproveAndMergeName = "ConvergeService_ApproveAndMerge"
 const ConvergeService_ApproveAndMergeDescription = ""
@@ -744,6 +750,21 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.SteerTask(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ControlTaskDescription,
+		InputSchema: json.RawMessage(ConvergeService_ControlTaskSchema),
+		Name:        ConvergeService_ControlTaskName,
+	}, cfg.WrapHandler(ConvergeService_ControlTaskName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ControlTaskRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ControlTask(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}

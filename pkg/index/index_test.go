@@ -1193,3 +1193,56 @@ func TestPostgresMigrationFilesExistAndOrdered(t *testing.T) {
 		}
 	}
 }
+
+func TestPausedStateInboxAndSummaryParity(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	scope := auth.ReadScope{GlobalRead: true}
+
+	for _, tc := range []struct {
+		name     string
+		newStore func(t *testing.T) RunIndex
+	}{
+		{name: "memory", newStore: func(t *testing.T) RunIndex { return NewMemoryStore() }},
+		{name: "sqlite", newStore: func(t *testing.T) RunIndex {
+			s, err := NewSQLiteStore(ctx, filepath.Join(t.TempDir(), "paused.db"))
+			if err != nil {
+				t.Fatalf("NewSQLiteStore: %v", err)
+			}
+			return s
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tc.newStore(t)
+			t.Cleanup(func() { _ = store.Close() })
+
+			rec := RunRecord{
+				WorkflowID: "wf-paused-1",
+				RunID:      "paused-1",
+				Team:       "platform",
+				DataRegion: "us",
+				Visibility: auth.VisibilityTeamScoped,
+				State:      "PAUSED",
+				CreatedAt:  now,
+				UpdatedAt:  now,
+			}
+			if err := store.UpsertRun(ctx, rec); err != nil {
+				t.Fatal(err)
+			}
+			inbox, err := store.ListActionInbox(ctx, scope, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(inbox) != 1 || inbox[0].Run.WorkflowID != "wf-paused-1" || inbox[0].RequiredAction != "resume_or_abort" {
+				t.Fatalf("unexpected PAUSED inbox: %+v", inbox)
+			}
+			sum, err := store.GetFactorySummary(ctx, scope, 24*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sum.PausedRuns != 1 || sum.ActiveRuns != 0 {
+				t.Fatalf("unexpected FactorySummary: %+v", sum)
+			}
+		})
+	}
+}

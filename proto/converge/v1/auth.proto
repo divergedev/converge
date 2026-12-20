@@ -47,6 +47,7 @@ message Capabilities {
   map<string, string> elevation_hints = 23;
   bool can_propose_rule = 24;
   bool interactive_mobile_session = 25;
+  bool can_pause_task = 26;
 }
 
 message StudioCellInfo {

@@ -452,9 +452,11 @@ func (s *Server) GetRunDetail(ctx context.Context, req *connect.Request[converge
 	}
 	if len(rec.SnapshotJSON) > 0 && !rec.ContentRedacted {
 		var parsed struct {
-			State      string `json:"state"`
-			ChangeURL  string `json:"changeUrl"`
-			PreviewURL string `json:"previewUrl"`
+			State       string `json:"state"`
+			ChangeURL   string `json:"changeUrl"`
+			PreviewURL  string `json:"previewUrl"`
+			PausedFrom  string `json:"pausedFrom"`
+			PauseReason string `json:"pauseReason"`
 		}
 		if json.Unmarshal(rec.SnapshotJSON, &parsed) == nil {
 			if parsed.ChangeURL != "" {
@@ -462,6 +464,12 @@ func (s *Server) GetRunDetail(ctx context.Context, req *connect.Request[converge
 			}
 			if parsed.PreviewURL != "" {
 				snap.PreviewUrl = parsed.PreviewURL
+			}
+			if parsed.PausedFrom != "" {
+				snap.PausedFrom = parsed.PausedFrom
+			}
+			if parsed.PauseReason != "" {
+				snap.PauseReason = parsed.PauseReason
 			}
 		}
 	}
@@ -683,6 +691,7 @@ func (s *Server) GetFactorySummary(ctx context.Context, req *connect.Request[con
 		Summary: &convergev1.FactorySummary{
 			ActiveRuns:          int32(sum.ActiveRuns),
 			QueuedRuns:          int32(sum.QueuedRuns),
+			PausedRuns:          int32(sum.PausedRuns),
 			EscalatedRuns:       int32(sum.EscalatedRuns),
 			WaitingApprovalRuns: int32(sum.WaitingApprovalRuns),
 			MergedRuns:          int32(sum.MergedRuns),

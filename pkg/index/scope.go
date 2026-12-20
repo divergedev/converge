@@ -345,6 +345,8 @@ func isActionInboxState(rec RunRecord) bool {
 		return true
 	}
 	switch strings.ToUpper(strings.TrimSpace(rec.State)) {
+	case "PAUSED":
+		return true
 	case "ESCALATED", "WAITING_APPROVAL", "REVIEWING", "FAILED":
 		return strings.TrimSpace(rec.WaitingOn) != "" || strings.ToUpper(strings.TrimSpace(rec.State)) == "ESCALATED" || strings.ToUpper(strings.TrimSpace(rec.State)) == "WAITING_APPROVAL"
 	default:
@@ -357,6 +359,8 @@ func deriveActionInboxItem(rec RunRecord) ActionInboxItem {
 	switch strings.ToUpper(strings.TrimSpace(rec.State)) {
 	case "WAITING_APPROVAL":
 		required = "approve"
+	case "PAUSED":
+		required = "resume_or_abort"
 	case "ESCALATED":
 		required = "steer_or_abort"
 	case "FAILED":
@@ -380,6 +384,8 @@ func accumulateSummary(summary *FactorySummary, rec RunRecord, totalAttempts *in
 	switch strings.ToUpper(strings.TrimSpace(rec.State)) {
 	case "QUEUED", "PENDING", "PLANNING":
 		summary.QueuedRuns++
+	case "PAUSED":
+		summary.PausedRuns++
 	case "ESCALATED":
 		summary.EscalatedRuns++
 	case "WAITING_APPROVAL":

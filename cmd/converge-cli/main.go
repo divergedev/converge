@@ -68,7 +68,7 @@ func println(w io.Writer, args ...interface{}) {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|verify-audit|judge|eval|submit|status|abort|abort-change|schedule-janitor|version> [args]")
+		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|verify-audit|judge|eval|submit|status|pause|resume|steer|abort|abort-change|schedule-janitor|version> [args]")
 		return 2
 	}
 
@@ -92,6 +92,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runSubmit(args[1:], stdout, stderr)
 	case "status":
 		return runStatus(args[1:], stdout, stderr)
+	case "pause":
+		return runPause(args[1:], stdout, stderr)
+	case "resume":
+		return runResume(args[1:], stdout, stderr)
+	case "steer":
+		return runSteer(args[1:], stdout, stderr)
 	case "abort":
 		return runAbort(args[1:], stdout, stderr)
 	case "abort-change":
@@ -434,6 +440,155 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(snap)
+	return 0
+}
+
+func runPause(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("pause", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	wfID := fs.String("workflow-id", "", "Workflow ID to pause")
+	kind := fs.String("kind", "task", "Workflow kind (task|rollout)")
+	mode := fs.String("mode", "drain_and_hold", "Rollout pause mode (drain_and_hold|freeze_all)")
+	reason := fs.String("reason", "operator_pause", "Pause reason")
+	actor := fs.String("actor", "cli", "Actor requesting pause")
+	addr := fs.String("temporal-address", sdkclient.DefaultHostPort, "Temporal frontend host:port")
+	ns := fs.String("temporal-namespace", sdkclient.DefaultNamespace, "Temporal namespace")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*wfID) == "" {
+		println(stderr, "usage: converge-cli pause --workflow-id <id> [--kind task|rollout] [--mode drain_and_hold|freeze_all] [--reason ...] [--actor ...]")
+		return 2
+	}
+
+	cc, cleanup, err := dialClient(*addr, *ns, "")
+	if err != nil {
+		printf(stderr, "connect temporal: %v\n", err)
+		return 1
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	switch strings.ToLower(strings.TrimSpace(*kind)) {
+	case "task":
+		err = cc.PauseTask(ctx, *wfID, *reason, *actor)
+	case "rollout":
+		err = cc.ControlRollout(ctx, *wfID, "pause", workflows.RolloutControlSignal{
+			Mode:   *mode,
+			Reason: *reason,
+			Actor:  *actor,
+		})
+	default:
+		printf(stderr, "unsupported pause kind %q\n", *kind)
+		return 2
+	}
+	if err != nil {
+		printf(stderr, "pause workflow: %v\n", err)
+		return 1
+	}
+	printf(stdout, "paused %s\n", *wfID)
+	return 0
+}
+
+func runResume(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	wfID := fs.String("workflow-id", "", "Workflow ID to resume")
+	kind := fs.String("kind", "task", "Workflow kind (task|rollout)")
+	instructions := fs.String("instructions", "", "Optional steering instructions to queue on resume")
+	expectedHeadSHA := fs.String("expected-head-sha", "", "Optional CAS expected head SHA")
+	reason := fs.String("reason", "operator_resume", "Resume reason")
+	actor := fs.String("actor", "cli", "Actor requesting resume")
+	addr := fs.String("temporal-address", sdkclient.DefaultHostPort, "Temporal frontend host:port")
+	ns := fs.String("temporal-namespace", sdkclient.DefaultNamespace, "Temporal namespace")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*wfID) == "" {
+		println(stderr, "usage: converge-cli resume --workflow-id <id> [--kind task|rollout] [--instructions ...] [--expected-head-sha ...] [--reason ...] [--actor ...]")
+		return 2
+	}
+
+	cc, cleanup, err := dialClient(*addr, *ns, "")
+	if err != nil {
+		printf(stderr, "connect temporal: %v\n", err)
+		return 1
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	switch strings.ToLower(strings.TrimSpace(*kind)) {
+	case "task":
+		err = cc.ResumeTask(ctx, *wfID, workflows.ResumeSignal{
+			Reason:          *reason,
+			Actor:           *actor,
+			Instructions:    *instructions,
+			ExpectedHeadSHA: *expectedHeadSHA,
+		})
+	case "rollout":
+		err = cc.ControlRollout(ctx, *wfID, "resume", workflows.RolloutControlSignal{
+			Reason: *reason,
+			Actor:  *actor,
+		})
+	default:
+		printf(stderr, "unsupported resume kind %q\n", *kind)
+		return 2
+	}
+	if err != nil {
+		printf(stderr, "resume workflow: %v\n", err)
+		return 1
+	}
+	printf(stdout, "resumed %s\n", *wfID)
+	return 0
+}
+
+func runSteer(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("steer", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	wfID := fs.String("workflow-id", "", "Workflow ID to steer")
+	instructions := fs.String("instructions", "", "Steering instructions (required)")
+	expectedHeadSHA := fs.String("expected-head-sha", "", "Optional CAS expected head SHA")
+	preempt := fs.Bool("preempt", false, "Interrupt active sandbox and relaunch with steering instructions")
+	preserveCheckpoint := fs.Bool("preserve-checkpoint", false, "Preserve sandbox checkpoint when supported")
+	actor := fs.String("actor", "cli", "Actor requesting steer")
+	addr := fs.String("temporal-address", sdkclient.DefaultHostPort, "Temporal frontend host:port")
+	ns := fs.String("temporal-namespace", sdkclient.DefaultNamespace, "Temporal namespace")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*wfID) == "" || strings.TrimSpace(*instructions) == "" {
+		println(stderr, "usage: converge-cli steer --workflow-id <id> --instructions <text> [--expected-head-sha ...] [--preempt] [--preserve-checkpoint] [--actor ...]")
+		return 2
+	}
+
+	cc, cleanup, err := dialClient(*addr, *ns, "")
+	if err != nil {
+		printf(stderr, "connect temporal: %v\n", err)
+		return 1
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := cc.SteerTask(ctx, *wfID, workflows.TaskSteerSignal{
+		Instructions:       *instructions,
+		ExpectedHeadSHA:    *expectedHeadSHA,
+		Actor:              *actor,
+		PreemptCurrent:     *preempt,
+		PreserveCheckpoint: *preserveCheckpoint,
+	}); err != nil {
+		printf(stderr, "steer workflow: %v\n", err)
+		return 1
+	}
+	printf(stdout, "steered %s\n", *wfID)
 	return 0
 }
 

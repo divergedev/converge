@@ -309,7 +309,7 @@ func (e *DivergeAgentTaskExecutor) Execute(ctx context.Context, req converge.San
 		return converge.SandboxResult{}, errors.New("sandbox request requires RunID")
 	}
 
-	name := agentTaskName(req.RunID, req.Attempt)
+	name := agentTaskNameForDispatch(req.RunID, req.Attempt, req.DispatchSeq)
 	cr := e.buildManifest(name, req)
 	started := e.now()
 
@@ -613,6 +613,9 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 		{Name: "CONVERGE_CODEMOD_ONLY", Value: fmt.Sprintf("%t", req.CodemodOnly)},
 		{Name: "DIVERGE_CODEMOD_ONLY", Value: fmt.Sprintf("%t", req.CodemodOnly)},
 	}
+	if req.DispatchSeq > 0 {
+		envs = append(envs, envVarJSON{Name: "CONVERGE_DISPATCH_SEQ", Value: fmt.Sprintf("%d", req.DispatchSeq)})
+	}
 	if req.Driver != "" {
 		envs = append(envs,
 			envVarJSON{Name: "CONVERGE_DRIVER", Value: req.Driver},
@@ -737,6 +740,10 @@ func (e *DivergeAgentTaskExecutor) doK8sJSON(ctx context.Context, method, endpoi
 }
 
 func agentTaskName(runID string, attempt int) string {
+	return agentTaskNameForDispatch(runID, attempt, 0)
+}
+
+func agentTaskNameForDispatch(runID string, attempt, dispatchSeq int) string {
 	var b strings.Builder
 	b.WriteString("converge-")
 	lastDash := false
@@ -756,6 +763,9 @@ func agentTaskName(runID string, attempt int) string {
 	suffix := ""
 	if attempt > 1 {
 		suffix = fmt.Sprintf("-a%d", attempt)
+	}
+	if dispatchSeq > 1 {
+		suffix += fmt.Sprintf("-g%d", dispatchSeq)
 	}
 	maxStem := 63 - len(suffix)
 	if len(s) > maxStem {
