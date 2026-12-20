@@ -969,6 +969,82 @@ func (x *ConnectedOAuthAccount) GetExpiresAt() *timestamppb.Timestamp {
 	return nil
 }
 
+type AvailableOAuthConnector struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Connector     string                 `protobuf:"bytes,1,opt,name=connector,proto3" json:"connector,omitempty"`
+	DisplayName   string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	Kind          string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
+	Scopes        []string               `protobuf:"bytes,4,rep,name=scopes,proto3" json:"scopes,omitempty"`
+	Connected     bool                   `protobuf:"varint,5,opt,name=connected,proto3" json:"connected,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AvailableOAuthConnector) Reset() {
+	*x = AvailableOAuthConnector{}
+	mi := &file_converge_v1_auth_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AvailableOAuthConnector) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AvailableOAuthConnector) ProtoMessage() {}
+
+func (x *AvailableOAuthConnector) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_auth_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AvailableOAuthConnector.ProtoReflect.Descriptor instead.
+func (*AvailableOAuthConnector) Descriptor() ([]byte, []int) {
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *AvailableOAuthConnector) GetConnector() string {
+	if x != nil {
+		return x.Connector
+	}
+	return ""
+}
+
+func (x *AvailableOAuthConnector) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *AvailableOAuthConnector) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *AvailableOAuthConnector) GetScopes() []string {
+	if x != nil {
+		return x.Scopes
+	}
+	return nil
+}
+
+func (x *AvailableOAuthConnector) GetConnected() bool {
+	if x != nil {
+		return x.Connected
+	}
+	return false
+}
+
 type ListConnectedOAuthRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -977,7 +1053,7 @@ type ListConnectedOAuthRequest struct {
 
 func (x *ListConnectedOAuthRequest) Reset() {
 	*x = ListConnectedOAuthRequest{}
-	mi := &file_converge_v1_auth_proto_msgTypes[8]
+	mi := &file_converge_v1_auth_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -989,7 +1065,7 @@ func (x *ListConnectedOAuthRequest) String() string {
 func (*ListConnectedOAuthRequest) ProtoMessage() {}
 
 func (x *ListConnectedOAuthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[8]
+	mi := &file_converge_v1_auth_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1002,20 +1078,21 @@ func (x *ListConnectedOAuthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListConnectedOAuthRequest.ProtoReflect.Descriptor instead.
 func (*ListConnectedOAuthRequest) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{8}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{9}
 }
 
 type ListConnectedOAuthResponse struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	DataRegion    string                   `protobuf:"bytes,1,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
-	Accounts      []*ConnectedOAuthAccount `protobuf:"bytes,2,rep,name=accounts,proto3" json:"accounts,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state               protoimpl.MessageState     `protogen:"open.v1"`
+	DataRegion          string                     `protobuf:"bytes,1,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
+	Accounts            []*ConnectedOAuthAccount   `protobuf:"bytes,2,rep,name=accounts,proto3" json:"accounts,omitempty"`
+	AvailableConnectors []*AvailableOAuthConnector `protobuf:"bytes,3,rep,name=available_connectors,json=availableConnectors,proto3" json:"available_connectors,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *ListConnectedOAuthResponse) Reset() {
 	*x = ListConnectedOAuthResponse{}
-	mi := &file_converge_v1_auth_proto_msgTypes[9]
+	mi := &file_converge_v1_auth_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1027,7 +1104,7 @@ func (x *ListConnectedOAuthResponse) String() string {
 func (*ListConnectedOAuthResponse) ProtoMessage() {}
 
 func (x *ListConnectedOAuthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[9]
+	mi := &file_converge_v1_auth_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1040,7 +1117,7 @@ func (x *ListConnectedOAuthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListConnectedOAuthResponse.ProtoReflect.Descriptor instead.
 func (*ListConnectedOAuthResponse) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{9}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ListConnectedOAuthResponse) GetDataRegion() string {
@@ -1057,6 +1134,125 @@ func (x *ListConnectedOAuthResponse) GetAccounts() []*ConnectedOAuthAccount {
 	return nil
 }
 
+func (x *ListConnectedOAuthResponse) GetAvailableConnectors() []*AvailableOAuthConnector {
+	if x != nil {
+		return x.AvailableConnectors
+	}
+	return nil
+}
+
+type StartOAuthConnectRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Connector     string                 `protobuf:"bytes,1,opt,name=connector,proto3" json:"connector,omitempty"`
+	ReturnPath    string                 `protobuf:"bytes,2,opt,name=return_path,json=returnPath,proto3" json:"return_path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartOAuthConnectRequest) Reset() {
+	*x = StartOAuthConnectRequest{}
+	mi := &file_converge_v1_auth_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartOAuthConnectRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartOAuthConnectRequest) ProtoMessage() {}
+
+func (x *StartOAuthConnectRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_auth_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartOAuthConnectRequest.ProtoReflect.Descriptor instead.
+func (*StartOAuthConnectRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *StartOAuthConnectRequest) GetConnector() string {
+	if x != nil {
+		return x.Connector
+	}
+	return ""
+}
+
+func (x *StartOAuthConnectRequest) GetReturnPath() string {
+	if x != nil {
+		return x.ReturnPath
+	}
+	return ""
+}
+
+type StartOAuthConnectResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	AuthorizationUrl string                 `protobuf:"bytes,1,opt,name=authorization_url,json=authorizationUrl,proto3" json:"authorization_url,omitempty"`
+	Connector        string                 `protobuf:"bytes,2,opt,name=connector,proto3" json:"connector,omitempty"`
+	DataRegion       string                 `protobuf:"bytes,3,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *StartOAuthConnectResponse) Reset() {
+	*x = StartOAuthConnectResponse{}
+	mi := &file_converge_v1_auth_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartOAuthConnectResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartOAuthConnectResponse) ProtoMessage() {}
+
+func (x *StartOAuthConnectResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_auth_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartOAuthConnectResponse.ProtoReflect.Descriptor instead.
+func (*StartOAuthConnectResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *StartOAuthConnectResponse) GetAuthorizationUrl() string {
+	if x != nil {
+		return x.AuthorizationUrl
+	}
+	return ""
+}
+
+func (x *StartOAuthConnectResponse) GetConnector() string {
+	if x != nil {
+		return x.Connector
+	}
+	return ""
+}
+
+func (x *StartOAuthConnectResponse) GetDataRegion() string {
+	if x != nil {
+		return x.DataRegion
+	}
+	return ""
+}
+
 type RevokeConnectedOAuthRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Connector     string                 `protobuf:"bytes,1,opt,name=connector,proto3" json:"connector,omitempty"`
@@ -1066,7 +1262,7 @@ type RevokeConnectedOAuthRequest struct {
 
 func (x *RevokeConnectedOAuthRequest) Reset() {
 	*x = RevokeConnectedOAuthRequest{}
-	mi := &file_converge_v1_auth_proto_msgTypes[10]
+	mi := &file_converge_v1_auth_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1078,7 +1274,7 @@ func (x *RevokeConnectedOAuthRequest) String() string {
 func (*RevokeConnectedOAuthRequest) ProtoMessage() {}
 
 func (x *RevokeConnectedOAuthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[10]
+	mi := &file_converge_v1_auth_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1091,7 +1287,7 @@ func (x *RevokeConnectedOAuthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeConnectedOAuthRequest.ProtoReflect.Descriptor instead.
 func (*RevokeConnectedOAuthRequest) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{10}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *RevokeConnectedOAuthRequest) GetConnector() string {
@@ -1112,7 +1308,7 @@ type RevokeConnectedOAuthResponse struct {
 
 func (x *RevokeConnectedOAuthResponse) Reset() {
 	*x = RevokeConnectedOAuthResponse{}
-	mi := &file_converge_v1_auth_proto_msgTypes[11]
+	mi := &file_converge_v1_auth_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1124,7 +1320,7 @@ func (x *RevokeConnectedOAuthResponse) String() string {
 func (*RevokeConnectedOAuthResponse) ProtoMessage() {}
 
 func (x *RevokeConnectedOAuthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[11]
+	mi := &file_converge_v1_auth_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1137,7 +1333,7 @@ func (x *RevokeConnectedOAuthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeConnectedOAuthResponse.ProtoReflect.Descriptor instead.
 func (*RevokeConnectedOAuthResponse) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{11}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *RevokeConnectedOAuthResponse) GetRevoked() bool {
@@ -1258,12 +1454,28 @@ const file_converge_v1_auth_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
 	"\n" +
-	"expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\x1b\n" +
-	"\x19ListConnectedOAuthRequest\"}\n" +
+	"expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xa4\x01\n" +
+	"\x17AvailableOAuthConnector\x12\x1c\n" +
+	"\tconnector\x18\x01 \x01(\tR\tconnector\x12!\n" +
+	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x12\n" +
+	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x16\n" +
+	"\x06scopes\x18\x04 \x03(\tR\x06scopes\x12\x1c\n" +
+	"\tconnected\x18\x05 \x01(\bR\tconnected\"\x1b\n" +
+	"\x19ListConnectedOAuthRequest\"\xd6\x01\n" +
 	"\x1aListConnectedOAuthResponse\x12\x1f\n" +
 	"\vdata_region\x18\x01 \x01(\tR\n" +
 	"dataRegion\x12>\n" +
-	"\baccounts\x18\x02 \x03(\v2\".converge.v1.ConnectedOAuthAccountR\baccounts\";\n" +
+	"\baccounts\x18\x02 \x03(\v2\".converge.v1.ConnectedOAuthAccountR\baccounts\x12W\n" +
+	"\x14available_connectors\x18\x03 \x03(\v2$.converge.v1.AvailableOAuthConnectorR\x13availableConnectors\"Y\n" +
+	"\x18StartOAuthConnectRequest\x12\x1c\n" +
+	"\tconnector\x18\x01 \x01(\tR\tconnector\x12\x1f\n" +
+	"\vreturn_path\x18\x02 \x01(\tR\n" +
+	"returnPath\"\x87\x01\n" +
+	"\x19StartOAuthConnectResponse\x12+\n" +
+	"\x11authorization_url\x18\x01 \x01(\tR\x10authorizationUrl\x12\x1c\n" +
+	"\tconnector\x18\x02 \x01(\tR\tconnector\x12\x1f\n" +
+	"\vdata_region\x18\x03 \x01(\tR\n" +
+	"dataRegion\";\n" +
 	"\x1bRevokeConnectedOAuthRequest\x12\x1c\n" +
 	"\tconnector\x18\x01 \x01(\tR\tconnector\"w\n" +
 	"\x1cRevokeConnectedOAuthResponse\x12\x18\n" +
@@ -1296,7 +1508,7 @@ func file_converge_v1_auth_proto_rawDescGZIP() []byte {
 }
 
 var file_converge_v1_auth_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_converge_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_converge_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_converge_v1_auth_proto_goTypes = []any{
 	(PrincipalKind)(0),                   // 0: converge.v1.PrincipalKind
 	(CallerChannel)(0),                   // 1: converge.v1.CallerChannel
@@ -1308,34 +1520,38 @@ var file_converge_v1_auth_proto_goTypes = []any{
 	(*ExplainAuthzRequest)(nil),          // 7: converge.v1.ExplainAuthzRequest
 	(*ExplainAuthzResponse)(nil),         // 8: converge.v1.ExplainAuthzResponse
 	(*ConnectedOAuthAccount)(nil),        // 9: converge.v1.ConnectedOAuthAccount
-	(*ListConnectedOAuthRequest)(nil),    // 10: converge.v1.ListConnectedOAuthRequest
-	(*ListConnectedOAuthResponse)(nil),   // 11: converge.v1.ListConnectedOAuthResponse
-	(*RevokeConnectedOAuthRequest)(nil),  // 12: converge.v1.RevokeConnectedOAuthRequest
-	(*RevokeConnectedOAuthResponse)(nil), // 13: converge.v1.RevokeConnectedOAuthResponse
-	nil,                                  // 14: converge.v1.Capabilities.ElevationHintsEntry
-	nil,                                  // 15: converge.v1.CallerIdentity.ScopedRolesEntry
-	(AutonomyTier)(0),                    // 16: converge.v1.AutonomyTier
-	(Priority)(0),                        // 17: converge.v1.Priority
-	(*timestamppb.Timestamp)(nil),        // 18: google.protobuf.Timestamp
+	(*AvailableOAuthConnector)(nil),      // 10: converge.v1.AvailableOAuthConnector
+	(*ListConnectedOAuthRequest)(nil),    // 11: converge.v1.ListConnectedOAuthRequest
+	(*ListConnectedOAuthResponse)(nil),   // 12: converge.v1.ListConnectedOAuthResponse
+	(*StartOAuthConnectRequest)(nil),     // 13: converge.v1.StartOAuthConnectRequest
+	(*StartOAuthConnectResponse)(nil),    // 14: converge.v1.StartOAuthConnectResponse
+	(*RevokeConnectedOAuthRequest)(nil),  // 15: converge.v1.RevokeConnectedOAuthRequest
+	(*RevokeConnectedOAuthResponse)(nil), // 16: converge.v1.RevokeConnectedOAuthResponse
+	nil,                                  // 17: converge.v1.Capabilities.ElevationHintsEntry
+	nil,                                  // 18: converge.v1.CallerIdentity.ScopedRolesEntry
+	(AutonomyTier)(0),                    // 19: converge.v1.AutonomyTier
+	(Priority)(0),                        // 20: converge.v1.Priority
+	(*timestamppb.Timestamp)(nil),        // 21: google.protobuf.Timestamp
 }
 var file_converge_v1_auth_proto_depIdxs = []int32{
-	14, // 0: converge.v1.Capabilities.elevation_hints:type_name -> converge.v1.Capabilities.ElevationHintsEntry
+	17, // 0: converge.v1.Capabilities.elevation_hints:type_name -> converge.v1.Capabilities.ElevationHintsEntry
 	0,  // 1: converge.v1.CallerIdentity.kind:type_name -> converge.v1.PrincipalKind
 	1,  // 2: converge.v1.CallerIdentity.channel:type_name -> converge.v1.CallerChannel
-	15, // 3: converge.v1.CallerIdentity.scoped_roles:type_name -> converge.v1.CallerIdentity.ScopedRolesEntry
+	18, // 3: converge.v1.CallerIdentity.scoped_roles:type_name -> converge.v1.CallerIdentity.ScopedRolesEntry
 	2,  // 4: converge.v1.CallerIdentity.capabilities:type_name -> converge.v1.Capabilities
 	3,  // 5: converge.v1.CallerIdentity.available_cells:type_name -> converge.v1.StudioCellInfo
 	4,  // 6: converge.v1.GetCallerIdentityResponse.identity:type_name -> converge.v1.CallerIdentity
-	16, // 7: converge.v1.ExplainAuthzRequest.tier:type_name -> converge.v1.AutonomyTier
-	17, // 8: converge.v1.ExplainAuthzRequest.priority:type_name -> converge.v1.Priority
-	18, // 9: converge.v1.ConnectedOAuthAccount.updated_at:type_name -> google.protobuf.Timestamp
-	18, // 10: converge.v1.ConnectedOAuthAccount.expires_at:type_name -> google.protobuf.Timestamp
+	19, // 7: converge.v1.ExplainAuthzRequest.tier:type_name -> converge.v1.AutonomyTier
+	20, // 8: converge.v1.ExplainAuthzRequest.priority:type_name -> converge.v1.Priority
+	21, // 9: converge.v1.ConnectedOAuthAccount.updated_at:type_name -> google.protobuf.Timestamp
+	21, // 10: converge.v1.ConnectedOAuthAccount.expires_at:type_name -> google.protobuf.Timestamp
 	9,  // 11: converge.v1.ListConnectedOAuthResponse.accounts:type_name -> converge.v1.ConnectedOAuthAccount
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	10, // 12: converge.v1.ListConnectedOAuthResponse.available_connectors:type_name -> converge.v1.AvailableOAuthConnector
+	13, // [13:13] is the sub-list for method output_type
+	13, // [13:13] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_converge_v1_auth_proto_init() }
@@ -1350,7 +1566,7 @@ func file_converge_v1_auth_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_converge_v1_auth_proto_rawDesc), len(file_converge_v1_auth_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   14,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

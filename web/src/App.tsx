@@ -3,6 +3,7 @@ import { Code, ConnectError } from '@connectrpc/connect';
 import { AlertTriangle, RefreshCw, Shield } from 'lucide-react';
 import {
   ListConnectedOAuthResponse,
+  type AvailableOAuthConnector,
   type CallerIdentity,
   type ConnectedOAuthAccount,
   type ExplainAuthzResponse,
@@ -99,7 +100,10 @@ export function App() {
   const [auditResult, setAuditResult] = useState<VerifyAuditChainResponse | undefined>();
   const [explainResult, setExplainResult] = useState<ExplainAuthzResponse | undefined>();
   const [oauthAccounts, setOauthAccounts] = useState<ConnectedOAuthAccount[]>([]);
+  const [availableOAuthConnectors, setAvailableOAuthConnectors] = useState<AvailableOAuthConnector[]>([]);
   const [oauthRegion, setOauthRegion] = useState<string>('');
+  const [oauthStatusMessage, setOauthStatusMessage] = useState<string>('');
+  const [oauthErrorMessage, setOauthErrorMessage] = useState<string>('');
   const [lastSubmittedWorkflowId, setLastSubmittedWorkflowId] = useState<string | undefined>();
   const [ruleResult, setRuleResult] = useState<ProposeFactoryRuleResponse | undefined>();
   const [escalateResult, setEscalateResult] = useState<EscalateRunResponse | undefined>();
@@ -168,17 +172,13 @@ export function App() {
       setLeases(leaseRes.leases);
       setMissions(missionsRes.missions);
       setTemplates(tplRes.templates);
-      if ((idRes.identity?.connectedOauthConnectors?.length ?? 0) > 0) {
-        const oauthRes = await optionalMissionFetch(
-          () => convergeClient.listConnectedOAuth({}),
-          new ListConnectedOAuthResponse({ dataRegion: idRes.identity?.cellRegion ?? '', accounts: [] }),
-        );
-        setOauthAccounts(oauthRes.accounts);
-        setOauthRegion(oauthRes.dataRegion || idRes.identity?.cellRegion || '');
-      } else {
-        setOauthAccounts([]);
-        setOauthRegion(idRes.identity?.cellRegion || '');
-      }
+      const oauthRes = await optionalMissionFetch(
+        () => convergeClient.listConnectedOAuth({}),
+        new ListConnectedOAuthResponse({ dataRegion: idRes.identity?.cellRegion ?? '', accounts: [], availableConnectors: [] }),
+      );
+      setOauthAccounts(oauthRes.accounts);
+      setAvailableOAuthConnectors(oauthRes.availableConnectors);
+      setOauthRegion(oauthRes.dataRegion || idRes.identity?.cellRegion || '');
       setLiveStatus('Converge Studio loaded.');
     } catch (err) {
       reportError(err);
@@ -188,6 +188,28 @@ export function App() {
   }, [reportError]);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const connected = params.get('oauth_connected');
+    const oauthErr = params.get('oauth_error');
+    if (connected) {
+      setOauthStatusMessage(`Connected delegated OAuth account for ${connected}.`);
+      setOauthErrorMessage('');
+      setNavTab('ops');
+    } else if (oauthErr) {
+      setOauthErrorMessage(`Delegated OAuth connection failed: ${oauthErr}.`);
+      setOauthStatusMessage('');
+      setNavTab('ops');
+    }
+    if (connected || oauthErr) {
+      params.delete('oauth_connected');
+      params.delete('oauth_error');
+      const nextSearch = params.toString();
+      const nextURL = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState(null, '', nextURL);
+    }
+  }, []);
+
+  useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
 
@@ -195,6 +217,7 @@ export function App() {
     try {
       const res = await convergeClient.listConnectedOAuth({});
       setOauthAccounts(res.accounts);
+      setAvailableOAuthConnectors(res.availableConnectors);
       setOauthRegion(res.dataRegion || identity?.cellRegion || '');
     } catch (err) {
       if (
@@ -213,6 +236,28 @@ export function App() {
     }
   }, [navTab, refreshConnectedOAuth]);
 
+  const handleConnectOAuth = useCallback(
+    async (connector: string) => {
+      setLoading(true);
+      setErrorBanner('');
+      setOauthErrorMessage('');
+      setOauthStatusMessage('');
+      try {
+        const res = await convergeClient.startOAuthConnect({ connector, returnPath: '/ui/' });
+        if (!res.authorizationUrl || !isSafeHttpUrl(res.authorizationUrl)) {
+          setOauthErrorMessage('Received unsafe OAuth authorization URL from server.');
+          return;
+        }
+        window.location.assign(res.authorizationUrl);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
   const handleRevokeOAuth = useCallback(
     async (connector: string) => {
       setLoading(true);
@@ -224,10 +269,13 @@ export function App() {
           convergeClient.getCallerIdentity({}),
         ]);
         setOauthAccounts(oauthRes.accounts);
+        setAvailableOAuthConnectors(oauthRes.availableConnectors);
         setOauthRegion(oauthRes.dataRegion || idRes.identity?.cellRegion || '');
         if (idRes.identity) {
           setIdentity(idRes.identity);
         }
+        setOauthStatusMessage(`Revoked delegated OAuth connection for ${connector}.`);
+        setOauthErrorMessage('');
         setLiveStatus(`Revoked delegated OAuth connection for ${connector}.`);
       } catch (err) {
         reportError(err);
@@ -1350,7 +1398,10 @@ export function App() {
             auditResult={auditResult}
             explainResult={explainResult}
             oauthAccounts={oauthAccounts}
+            availableOAuthConnectors={availableOAuthConnectors}
             oauthRegion={oauthRegion || regionLabel}
+            oauthStatusMessage={oauthStatusMessage}
+            oauthErrorMessage={oauthErrorMessage}
             lastSubmittedWorkflowId={lastSubmittedWorkflowId}
             loading={loading}
             onSetControlFlags={handleSetControlFlags}
@@ -1359,6 +1410,7 @@ export function App() {
             onExplainAuthz={handleExplainAuthz}
             onSubmitWorkOrder={handleSubmitWorkOrder}
             onRefreshOAuth={refreshConnectedOAuth}
+            onConnectOAuth={handleConnectOAuth}
             onRevokeOAuth={handleRevokeOAuth}
           />
         ) : null}

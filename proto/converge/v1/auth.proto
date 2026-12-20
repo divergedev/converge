@@ -113,11 +113,31 @@ message ConnectedOAuthAccount {
   google.protobuf.Timestamp expires_at = 5;
 }
 
+message AvailableOAuthConnector {
+  string connector = 1;
+  string display_name = 2;
+  string kind = 3;
+  repeated string scopes = 4;
+  bool connected = 5;
+}
+
 message ListConnectedOAuthRequest {}
 
 message ListConnectedOAuthResponse {
   string data_region = 1;
   repeated ConnectedOAuthAccount accounts = 2;
+  repeated AvailableOAuthConnector available_connectors = 3;
+}
+
+message StartOAuthConnectRequest {
+  string connector = 1;
+  string return_path = 2;
+}
+
+message StartOAuthConnectResponse {
+  string authorization_url = 1;
+  string connector = 2;
+  string data_region = 3;
 }
 
 message RevokeConnectedOAuthRequest {

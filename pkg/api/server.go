@@ -85,6 +85,7 @@ type Config struct {
 	Authorizer              auth.Authorizer
 	Residency               *residency.Config
 	TokenVault              auth.TokenVault
+	OAuthBroker             *auth.OAuthBroker
 	ConfirmationBaseURL     string
 	AllowedOrigins          []string
 	StreamKeepaliveInterval time.Duration
@@ -164,6 +165,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.Handle("/mcp", s.MCPHTTPHandler())
 	mux.Handle("/auth/config", s.AuthConfigHandler())
 	mux.Handle("/ui/", http.StripPrefix("/ui", s.UIHandler()))
+	mux.Handle("/api/v1/oauth/callback", s.OAuthCallbackHandler())
 	mux.Handle("/api/v1/workorders", s.LegacyWorkOrderHandler())
 }
 

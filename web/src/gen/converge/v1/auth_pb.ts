@@ -61,6 +61,11 @@ export enum CallerChannel {
    * @generated from enum value: CALLER_CHANNEL_SERVICE = 4;
    */
   SERVICE = 4,
+
+  /**
+   * @generated from enum value: CALLER_CHANNEL_MOBILE_INTERACTIVE = 5;
+   */
+  MOBILE_INTERACTIVE = 5,
 }
 // Retrieve enum metadata with: proto3.getEnumType(CallerChannel)
 proto3.util.setEnumType(CallerChannel, "converge.v1.CallerChannel", [
@@ -69,6 +74,7 @@ proto3.util.setEnumType(CallerChannel, "converge.v1.CallerChannel", [
   { no: 2, name: "CALLER_CHANNEL_CLI_JWT" },
   { no: 3, name: "CALLER_CHANNEL_AGENT_OBO" },
   { no: 4, name: "CALLER_CHANNEL_SERVICE" },
+  { no: 5, name: "CALLER_CHANNEL_MOBILE_INTERACTIVE" },
 ]);
 
 /**
@@ -195,6 +201,11 @@ export class Capabilities extends Message<Capabilities> {
    */
   canProposeRule = false;
 
+  /**
+   * @generated from field: bool interactive_mobile_session = 25;
+   */
+  interactiveMobileSession = false;
+
   constructor(data?: PartialMessage<Capabilities>) {
     super();
     proto3.util.initPartial(data, this);
@@ -227,6 +238,7 @@ export class Capabilities extends Message<Capabilities> {
     { no: 22, name: "writable_tenants", kind: "scalar", T: 9 /* ScalarType.STRING */, repeated: true },
     { no: 23, name: "elevation_hints", kind: "map", K: 9 /* ScalarType.STRING */, V: {kind: "scalar", T: 9 /* ScalarType.STRING */} },
     { no: 24, name: "can_propose_rule", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 25, name: "interactive_mobile_session", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): Capabilities {
@@ -728,6 +740,67 @@ export class ConnectedOAuthAccount extends Message<ConnectedOAuthAccount> {
 }
 
 /**
+ * @generated from message converge.v1.AvailableOAuthConnector
+ */
+export class AvailableOAuthConnector extends Message<AvailableOAuthConnector> {
+  /**
+   * @generated from field: string connector = 1;
+   */
+  connector = "";
+
+  /**
+   * @generated from field: string display_name = 2;
+   */
+  displayName = "";
+
+  /**
+   * @generated from field: string kind = 3;
+   */
+  kind = "";
+
+  /**
+   * @generated from field: repeated string scopes = 4;
+   */
+  scopes: string[] = [];
+
+  /**
+   * @generated from field: bool connected = 5;
+   */
+  connected = false;
+
+  constructor(data?: PartialMessage<AvailableOAuthConnector>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.AvailableOAuthConnector";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "connector", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "display_name", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "kind", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 4, name: "scopes", kind: "scalar", T: 9 /* ScalarType.STRING */, repeated: true },
+    { no: 5, name: "connected", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): AvailableOAuthConnector {
+    return new AvailableOAuthConnector().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): AvailableOAuthConnector {
+    return new AvailableOAuthConnector().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): AvailableOAuthConnector {
+    return new AvailableOAuthConnector().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: AvailableOAuthConnector | PlainMessage<AvailableOAuthConnector> | undefined, b: AvailableOAuthConnector | PlainMessage<AvailableOAuthConnector> | undefined): boolean {
+    return proto3.util.equals(AvailableOAuthConnector, a, b);
+  }
+}
+
+/**
  * @generated from message converge.v1.ListConnectedOAuthRequest
  */
 export class ListConnectedOAuthRequest extends Message<ListConnectedOAuthRequest> {
@@ -772,6 +845,11 @@ export class ListConnectedOAuthResponse extends Message<ListConnectedOAuthRespon
    */
   accounts: ConnectedOAuthAccount[] = [];
 
+  /**
+   * @generated from field: repeated converge.v1.AvailableOAuthConnector available_connectors = 3;
+   */
+  availableConnectors: AvailableOAuthConnector[] = [];
+
   constructor(data?: PartialMessage<ListConnectedOAuthResponse>) {
     super();
     proto3.util.initPartial(data, this);
@@ -782,6 +860,7 @@ export class ListConnectedOAuthResponse extends Message<ListConnectedOAuthRespon
   static readonly fields: FieldList = proto3.util.newFieldList(() => [
     { no: 1, name: "data_region", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 2, name: "accounts", kind: "message", T: ConnectedOAuthAccount, repeated: true },
+    { no: 3, name: "available_connectors", kind: "message", T: AvailableOAuthConnector, repeated: true },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): ListConnectedOAuthResponse {
@@ -798,6 +877,98 @@ export class ListConnectedOAuthResponse extends Message<ListConnectedOAuthRespon
 
   static equals(a: ListConnectedOAuthResponse | PlainMessage<ListConnectedOAuthResponse> | undefined, b: ListConnectedOAuthResponse | PlainMessage<ListConnectedOAuthResponse> | undefined): boolean {
     return proto3.util.equals(ListConnectedOAuthResponse, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.StartOAuthConnectRequest
+ */
+export class StartOAuthConnectRequest extends Message<StartOAuthConnectRequest> {
+  /**
+   * @generated from field: string connector = 1;
+   */
+  connector = "";
+
+  /**
+   * @generated from field: string return_path = 2;
+   */
+  returnPath = "";
+
+  constructor(data?: PartialMessage<StartOAuthConnectRequest>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.StartOAuthConnectRequest";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "connector", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "return_path", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): StartOAuthConnectRequest {
+    return new StartOAuthConnectRequest().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): StartOAuthConnectRequest {
+    return new StartOAuthConnectRequest().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): StartOAuthConnectRequest {
+    return new StartOAuthConnectRequest().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: StartOAuthConnectRequest | PlainMessage<StartOAuthConnectRequest> | undefined, b: StartOAuthConnectRequest | PlainMessage<StartOAuthConnectRequest> | undefined): boolean {
+    return proto3.util.equals(StartOAuthConnectRequest, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.StartOAuthConnectResponse
+ */
+export class StartOAuthConnectResponse extends Message<StartOAuthConnectResponse> {
+  /**
+   * @generated from field: string authorization_url = 1;
+   */
+  authorizationUrl = "";
+
+  /**
+   * @generated from field: string connector = 2;
+   */
+  connector = "";
+
+  /**
+   * @generated from field: string data_region = 3;
+   */
+  dataRegion = "";
+
+  constructor(data?: PartialMessage<StartOAuthConnectResponse>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.StartOAuthConnectResponse";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "authorization_url", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "connector", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "data_region", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): StartOAuthConnectResponse {
+    return new StartOAuthConnectResponse().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): StartOAuthConnectResponse {
+    return new StartOAuthConnectResponse().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): StartOAuthConnectResponse {
+    return new StartOAuthConnectResponse().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: StartOAuthConnectResponse | PlainMessage<StartOAuthConnectResponse> | undefined, b: StartOAuthConnectResponse | PlainMessage<StartOAuthConnectResponse> | undefined): boolean {
+    return proto3.util.equals(StartOAuthConnectResponse, a, b);
   }
 }
 

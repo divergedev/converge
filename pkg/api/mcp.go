@@ -257,6 +257,10 @@ func (b *serverMCPBridge) ListConnectedOAuth(ctx context.Context, req *convergev
 	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ListConnectedOAuth)
 }
 
+func (b *serverMCPBridge) StartOAuthConnect(ctx context.Context, req *convergev1.StartOAuthConnectRequest) (*convergev1.StartOAuthConnectResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.StartOAuthConnect)
+}
+
 func (b *serverMCPBridge) RevokeConnectedOAuth(ctx context.Context, req *convergev1.RevokeConnectedOAuthRequest) (*convergev1.RevokeConnectedOAuthResponse, error) {
 	return callMCP(ctx, b.srv, b.authToken, req, b.srv.RevokeConnectedOAuth)
 }

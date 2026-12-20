@@ -156,6 +156,9 @@ const (
 	// ConvergeServiceListConnectedOAuthProcedure is the fully-qualified name of the ConvergeService's
 	// ListConnectedOAuth RPC.
 	ConvergeServiceListConnectedOAuthProcedure = "/converge.v1.ConvergeService/ListConnectedOAuth"
+	// ConvergeServiceStartOAuthConnectProcedure is the fully-qualified name of the ConvergeService's
+	// StartOAuthConnect RPC.
+	ConvergeServiceStartOAuthConnectProcedure = "/converge.v1.ConvergeService/StartOAuthConnect"
 	// ConvergeServiceRevokeConnectedOAuthProcedure is the fully-qualified name of the ConvergeService's
 	// RevokeConnectedOAuth RPC.
 	ConvergeServiceRevokeConnectedOAuthProcedure = "/converge.v1.ConvergeService/RevokeConnectedOAuth"
@@ -207,6 +210,7 @@ type ConvergeServiceClient interface {
 	ProposeFactoryRule(context.Context, *connect.Request[v1.ProposeFactoryRuleRequest]) (*connect.Response[v1.ProposeFactoryRuleResponse], error)
 	EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error)
 	ListConnectedOAuth(context.Context, *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error)
+	StartOAuthConnect(context.Context, *connect.Request[v1.StartOAuthConnectRequest]) (*connect.Response[v1.StartOAuthConnectResponse], error)
 	RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error)
 	CommentOnChange(context.Context, *connect.Request[v1.CommentOnChangeRequest]) (*connect.Response[v1.CommentOnChangeResponse], error)
 }
@@ -468,6 +472,12 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("ListConnectedOAuth")),
 			connect.WithClientOptions(opts...),
 		),
+		startOAuthConnect: connect.NewClient[v1.StartOAuthConnectRequest, v1.StartOAuthConnectResponse](
+			httpClient,
+			baseURL+ConvergeServiceStartOAuthConnectProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("StartOAuthConnect")),
+			connect.WithClientOptions(opts...),
+		),
 		revokeConnectedOAuth: connect.NewClient[v1.RevokeConnectedOAuthRequest, v1.RevokeConnectedOAuthResponse](
 			httpClient,
 			baseURL+ConvergeServiceRevokeConnectedOAuthProcedure,
@@ -526,6 +536,7 @@ type convergeServiceClient struct {
 	proposeFactoryRule   *connect.Client[v1.ProposeFactoryRuleRequest, v1.ProposeFactoryRuleResponse]
 	escalateRun          *connect.Client[v1.EscalateRunRequest, v1.EscalateRunResponse]
 	listConnectedOAuth   *connect.Client[v1.ListConnectedOAuthRequest, v1.ListConnectedOAuthResponse]
+	startOAuthConnect    *connect.Client[v1.StartOAuthConnectRequest, v1.StartOAuthConnectResponse]
 	revokeConnectedOAuth *connect.Client[v1.RevokeConnectedOAuthRequest, v1.RevokeConnectedOAuthResponse]
 	commentOnChange      *connect.Client[v1.CommentOnChangeRequest, v1.CommentOnChangeResponse]
 }
@@ -735,6 +746,11 @@ func (c *convergeServiceClient) ListConnectedOAuth(ctx context.Context, req *con
 	return c.listConnectedOAuth.CallUnary(ctx, req)
 }
 
+// StartOAuthConnect calls converge.v1.ConvergeService.StartOAuthConnect.
+func (c *convergeServiceClient) StartOAuthConnect(ctx context.Context, req *connect.Request[v1.StartOAuthConnectRequest]) (*connect.Response[v1.StartOAuthConnectResponse], error) {
+	return c.startOAuthConnect.CallUnary(ctx, req)
+}
+
 // RevokeConnectedOAuth calls converge.v1.ConvergeService.RevokeConnectedOAuth.
 func (c *convergeServiceClient) RevokeConnectedOAuth(ctx context.Context, req *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error) {
 	return c.revokeConnectedOAuth.CallUnary(ctx, req)
@@ -788,6 +804,7 @@ type ConvergeServiceHandler interface {
 	ProposeFactoryRule(context.Context, *connect.Request[v1.ProposeFactoryRuleRequest]) (*connect.Response[v1.ProposeFactoryRuleResponse], error)
 	EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error)
 	ListConnectedOAuth(context.Context, *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error)
+	StartOAuthConnect(context.Context, *connect.Request[v1.StartOAuthConnectRequest]) (*connect.Response[v1.StartOAuthConnectResponse], error)
 	RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error)
 	CommentOnChange(context.Context, *connect.Request[v1.CommentOnChangeRequest]) (*connect.Response[v1.CommentOnChangeResponse], error)
 }
@@ -1045,6 +1062,12 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("ListConnectedOAuth")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceStartOAuthConnectHandler := connect.NewUnaryHandler(
+		ConvergeServiceStartOAuthConnectProcedure,
+		svc.StartOAuthConnect,
+		connect.WithSchema(convergeServiceMethods.ByName("StartOAuthConnect")),
+		connect.WithHandlerOptions(opts...),
+	)
 	convergeServiceRevokeConnectedOAuthHandler := connect.NewUnaryHandler(
 		ConvergeServiceRevokeConnectedOAuthProcedure,
 		svc.RevokeConnectedOAuth,
@@ -1141,6 +1164,8 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceEscalateRunHandler.ServeHTTP(w, r)
 		case ConvergeServiceListConnectedOAuthProcedure:
 			convergeServiceListConnectedOAuthHandler.ServeHTTP(w, r)
+		case ConvergeServiceStartOAuthConnectProcedure:
+			convergeServiceStartOAuthConnectHandler.ServeHTTP(w, r)
 		case ConvergeServiceRevokeConnectedOAuthProcedure:
 			convergeServiceRevokeConnectedOAuthHandler.ServeHTTP(w, r)
 		case ConvergeServiceCommentOnChangeProcedure:
@@ -1316,6 +1341,10 @@ func (UnimplementedConvergeServiceHandler) EscalateRun(context.Context, *connect
 
 func (UnimplementedConvergeServiceHandler) ListConnectedOAuth(context.Context, *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ListConnectedOAuth is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) StartOAuthConnect(context.Context, *connect.Request[v1.StartOAuthConnectRequest]) (*connect.Response[v1.StartOAuthConnectResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.StartOAuthConnect is not implemented"))
 }
 
 func (UnimplementedConvergeServiceHandler) RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error) {

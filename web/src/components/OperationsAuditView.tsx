@@ -1,6 +1,11 @@
 import { useId, useState, type FormEvent } from 'react';
 import { ShieldCheck } from 'lucide-react';
-import type { Capabilities, ConnectedOAuthAccount, ExplainAuthzResponse } from '../gen/converge/v1/auth_pb.js';
+import type {
+  AvailableOAuthConnector,
+  Capabilities,
+  ConnectedOAuthAccount,
+  ExplainAuthzResponse,
+} from '../gen/converge/v1/auth_pb.js';
 import { AutonomyTier, Priority } from '../gen/converge/v1/converge_pb.js';
 import type { VerifyAuditChainResponse } from '../gen/converge/v1/studio_pb.js';
 import { formatTimestamp } from '../api/client.js';
@@ -37,7 +42,10 @@ export interface OperationsAuditViewProps {
   auditResult?: VerifyAuditChainResponse;
   explainResult?: ExplainAuthzResponse;
   oauthAccounts?: ConnectedOAuthAccount[];
+  availableOAuthConnectors?: AvailableOAuthConnector[];
   oauthRegion?: string;
+  oauthStatusMessage?: string;
+  oauthErrorMessage?: string;
   lastSubmittedWorkflowId?: string;
   loading: boolean;
   onSetControlFlags: (paused: boolean, autoMergePaused: boolean, reason: string) => Promise<void>;
@@ -46,6 +54,7 @@ export interface OperationsAuditViewProps {
   onExplainAuthz: (input: ExplainInput) => Promise<void>;
   onSubmitWorkOrder: (input: SubmitWorkOrderInput) => Promise<void>;
   onRefreshOAuth?: () => Promise<void>;
+  onConnectOAuth?: (connector: string) => Promise<void>;
   onRevokeOAuth?: (connector: string) => Promise<void>;
 }
 
@@ -57,7 +66,10 @@ export function OperationsAuditView({
   auditResult,
   explainResult,
   oauthAccounts = [],
+  availableOAuthConnectors = [],
   oauthRegion = '',
+  oauthStatusMessage = '',
+  oauthErrorMessage = '',
   lastSubmittedWorkflowId,
   loading,
   onSetControlFlags,
@@ -66,6 +78,7 @@ export function OperationsAuditView({
   onExplainAuthz,
   onSubmitWorkOrder,
   onRefreshOAuth,
+  onConnectOAuth,
   onRevokeOAuth,
 }: OperationsAuditViewProps) {
   const [nextPaused, setNextPaused] = useState(paused);
@@ -121,12 +134,15 @@ export function OperationsAuditView({
     woCommand: useId(),
     woSubmitHint: useId(),
     oauthCaption: useId(),
+    availOAuthCaption: useId(),
+    oauthInteractiveHint: useId(),
   };
 
   const canWriteFlags = Boolean(capabilities?.canWriteFlags);
   const canResetCanary = Boolean(capabilities?.canResetCanary);
   const canVerifyAudit = Boolean(capabilities?.canVerifyAudit);
   const canSubmit = Boolean(capabilities?.canSubmitTask);
+  const canConnectOAuth = Boolean(capabilities?.interactiveWebSession);
 
   const flagsHint = capabilities?.elevationHints?.['flags:write'] ?? '';
   const canaryHint = capabilities?.elevationHints?.['canary:reset'] ?? '';
@@ -370,6 +386,73 @@ export function OperationsAuditView({
               </button>
             ) : null}
           </div>
+          {oauthStatusMessage ? (
+            <div role="status" className="field-hint" style={{ marginBlockEnd: '0.5rem' }}>
+              {oauthStatusMessage}
+            </div>
+          ) : null}
+          {oauthErrorMessage ? (
+            <div role="alert" className="alert-banner" style={{ marginBlockEnd: '0.5rem' }}>
+              {oauthErrorMessage}
+            </div>
+          ) : null}
+          {availableOAuthConnectors.length > 0 ? (
+            <div style={{ marginBlockEnd: '1rem' }}>
+              <h3 id={ids.availOAuthCaption} className="field-hint" style={{ fontWeight: 600 }}>
+                Available OAuth Connectors
+              </h3>
+              <div tabIndex={0} role="region" aria-labelledby={ids.availOAuthCaption} className="table-wrapper">
+                <table className="studio-table">
+                  <caption className="visually-hidden">Available OAuth Connectors</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Connector</th>
+                      <th scope="col">Kind</th>
+                      <th scope="col">Scopes</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {availableOAuthConnectors.map((item) => {
+                      const label = item.displayName || item.connector;
+                      const actionVerb = item.connected ? 'Reconnect' : 'Connect';
+                      return (
+                        <tr key={item.connector}>
+                          <td data-label="Connector">
+                            <strong>{label}</strong> (<code>{item.connector}</code>)
+                          </td>
+                          <td data-label="Kind">{item.kind || '—'}</td>
+                          <td data-label="Scopes">{item.scopes.join(', ') || '—'}</td>
+                          <td data-label="Status">
+                            <span className="pill" data-tone={item.connected ? 'ok' : 'warn'}>
+                              {item.connected ? 'Connected' : 'Not connected'}
+                            </span>
+                          </td>
+                          <td data-label="Actions">
+                            <button
+                              type="button"
+                              className={item.connected ? 'btn' : 'btn btn-primary'}
+                              disabled={loading || !onConnectOAuth || !canConnectOAuth}
+                              aria-describedby={!canConnectOAuth ? ids.oauthInteractiveHint : undefined}
+                              onClick={() => void onConnectOAuth?.(item.connector)}
+                            >
+                              {actionVerb} {label}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {!canConnectOAuth ? (
+                <p id={ids.oauthInteractiveHint} className="field-hint">
+                  Connecting delegated OAuth accounts requires an interactive human web session.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           {oauthAccounts.length === 0 ? (
             <p className="empty-state">No delegated OAuth connectors active in this cell.</p>
           ) : (

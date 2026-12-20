@@ -48,6 +48,7 @@ type ConvergeServiceMCPHandler interface {
 	ProposeFactoryRule(ctx context.Context, req *ProposeFactoryRuleRequest) (*ProposeFactoryRuleResponse, error)
 	EscalateRun(ctx context.Context, req *EscalateRunRequest) (*EscalateRunResponse, error)
 	ListConnectedOAuth(ctx context.Context, req *ListConnectedOAuthRequest) (*ListConnectedOAuthResponse, error)
+	StartOAuthConnect(ctx context.Context, req *StartOAuthConnectRequest) (*StartOAuthConnectResponse, error)
 	RevokeConnectedOAuth(ctx context.Context, req *RevokeConnectedOAuthRequest) (*RevokeConnectedOAuthResponse, error)
 	CommentOnChange(ctx context.Context, req *CommentOnChangeRequest) (*CommentOnChangeResponse, error)
 }
@@ -246,6 +247,11 @@ const ConvergeService_ListConnectedOAuthName = "ConvergeService_ListConnectedOAu
 const ConvergeService_ListConnectedOAuthDescription = ""
 
 var ConvergeService_ListConnectedOAuthSchema = []byte("{\"type\":\"object\",\"additionalProperties\":false}")
+
+const ConvergeService_StartOAuthConnectName = "ConvergeService_StartOAuthConnect"
+const ConvergeService_StartOAuthConnectDescription = ""
+
+var ConvergeService_StartOAuthConnectSchema = []byte("{\"type\":\"object\",\"properties\":{\"connector\":{\"type\":\"string\"},\"returnPath\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 const ConvergeService_RevokeConnectedOAuthName = "ConvergeService_RevokeConnectedOAuth"
 const ConvergeService_RevokeConnectedOAuthDescription = ""
@@ -843,6 +849,21 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.ListConnectedOAuth(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_StartOAuthConnectDescription,
+		InputSchema: json.RawMessage(ConvergeService_StartOAuthConnectSchema),
+		Name:        ConvergeService_StartOAuthConnectName,
+	}, cfg.WrapHandler(ConvergeService_StartOAuthConnectName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input StartOAuthConnectRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.StartOAuthConnect(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}

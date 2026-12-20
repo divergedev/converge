@@ -466,8 +466,8 @@ func TestProto2MCP_RegisterConvergeServiceTools(t *testing.T) {
 	srv.RegisterMCP(reg, "mcp-secret")
 
 	tools := reg.Tools()
-	if len(tools) != 41 {
-		t.Fatalf("expected 41 MCP tools from ConvergeService, got %d", len(tools))
+	if len(tools) != 42 {
+		t.Fatalf("expected 42 MCP tools from ConvergeService, got %d", len(tools))
 	}
 	for _, tool := range tools {
 		var schema map[string]any
@@ -601,8 +601,8 @@ func TestMCPHTTPHandler_AuthInitializeListAndCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	if listOut.Error != nil || len(listOut.Result.Tools) != 41 {
-		t.Fatalf("expected 41 tools, got err=%+v len=%d", listOut.Error, len(listOut.Result.Tools))
+	if listOut.Error != nil || len(listOut.Result.Tools) != 42 {
+		t.Fatalf("expected 42 tools, got err=%+v len=%d", listOut.Error, len(listOut.Result.Tools))
 	}
 	seenTools := make(map[string]bool, len(listOut.Result.Tools))
 	for i, tool := range listOut.Result.Tools {
