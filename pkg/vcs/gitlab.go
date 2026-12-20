@@ -24,36 +24,48 @@ var aiReviewVerdictRe = regexp.MustCompile(`(?s)<!--\s*ai-review-verdict\s+(\{.*
 
 // GitLabConfig configures a REST v4 GitLab VCS adapter.
 type GitLabConfig struct {
-	BaseURL          string
-	Token            string
-	DefaultBranch    string
-	DigestProject    string
-	BotLabel         string
-	VerifyingLabel   string
-	AuthorName       string
-	AuthorEmail      string
-	BranchNormalizer func(string) string
-	Groups           []string
-	IsRunActive      func(ctx context.Context, runID string) (bool, error)
-	Now              func() time.Time
-	HTTPClient       *http.Client
+	BaseURL            string
+	Token              string
+	DefaultBranch      string
+	DigestProject      string
+	BotLabel           string
+	VerifyingLabel     string
+	AuthorName         string
+	AuthorEmail        string
+	BranchNormalizer   func(string) string
+	Groups             []string
+	IsRunActive        func(ctx context.Context, runID string) (bool, error)
+	Now                func() time.Time
+	HTTPClient         *http.Client
+	RebasePollInterval time.Duration
+	RebaseMaxPolls     int
 }
 
-// GitLabProvider implements converge.VCSProvider, activities.ChangeStatusPoller,
-// activities.DigestReporter, and janitor sweep/health-audit hooks against GitLab's REST v4 API.
+// GitLabProvider implements converge.VCSProvider, converge.BranchRebaser,
+// activities.ChangeStatusPoller, activities.DigestReporter, and janitor sweep/health-audit
+// hooks against GitLab's REST v4 API.
 type GitLabProvider struct {
-	baseURL          string
-	token            string
-	defaultBranch    string
-	digestProject    string
-	botLabel         string
-	verifyingLabel   string
-	branchNormalizer func(string) string
-	groups           []string
-	isRunActive      func(ctx context.Context, runID string) (bool, error)
-	now              func() time.Time
-	client           *http.Client
+	baseURL            string
+	token              string
+	defaultBranch      string
+	digestProject      string
+	botLabel           string
+	verifyingLabel     string
+	branchNormalizer   func(string) string
+	groups             []string
+	isRunActive        func(ctx context.Context, runID string) (bool, error)
+	now                func() time.Time
+	client             *http.Client
+	rebasePollInterval time.Duration
+	rebaseMaxPolls     int
 }
+
+var _ converge.BranchRebaser = (*GitLabProvider)(nil)
+
+const (
+	defaultGitLabRebasePollInterval = 2 * time.Second
+	defaultGitLabRebaseMaxPolls     = 30
+)
 
 // NewGitLabProvider constructs a validated GitLabProvider.
 func NewGitLabProvider(cfg GitLabConfig) (*GitLabProvider, error) {
@@ -90,18 +102,28 @@ func NewGitLabProvider(cfg GitLabConfig) (*GitLabProvider, error) {
 			groups = append(groups, trimmed)
 		}
 	}
+	pollInterval := cfg.RebasePollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultGitLabRebasePollInterval
+	}
+	maxPolls := cfg.RebaseMaxPolls
+	if maxPolls <= 0 {
+		maxPolls = defaultGitLabRebaseMaxPolls
+	}
 	return &GitLabProvider{
-		baseURL:          base,
-		token:            cfg.Token,
-		defaultBranch:    branch,
-		digestProject:    strings.TrimSpace(cfg.DigestProject),
-		botLabel:         label,
-		verifyingLabel:   verifyingLabel,
-		branchNormalizer: cfg.BranchNormalizer,
-		groups:           groups,
-		isRunActive:      cfg.IsRunActive,
-		now:              nowFn,
-		client:           hc,
+		baseURL:            base,
+		token:              cfg.Token,
+		defaultBranch:      branch,
+		digestProject:      strings.TrimSpace(cfg.DigestProject),
+		botLabel:           label,
+		verifyingLabel:     verifyingLabel,
+		branchNormalizer:   cfg.BranchNormalizer,
+		groups:             groups,
+		isRunActive:        cfg.IsRunActive,
+		now:                nowFn,
+		client:             hc,
+		rebasePollInterval: pollInterval,
+		rebaseMaxPolls:     maxPolls,
 	}, nil
 }
 
@@ -139,15 +161,23 @@ func (g *GitLabProvider) GetMainHeadSHA(ctx context.Context, repoPath string) (s
 }
 
 type gitlabMRResp struct {
-	IID            int64  `json:"iid"`
-	Title          string `json:"title"`
-	SHA            string `json:"sha"`
-	SourceBranch   string `json:"source_branch"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
-	DetailedStatus string `json:"detailed_merge_status"`
-	WebURL         string `json:"web_url"`
-	References     *struct {
+	IID              int64  `json:"iid"`
+	Title            string `json:"title"`
+	SHA              string `json:"sha"`
+	SourceBranch     string `json:"source_branch"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
+	DetailedStatus   string `json:"detailed_merge_status"`
+	WebURL           string `json:"web_url"`
+	RebaseInProgress bool   `json:"rebase_in_progress"`
+	MergeError       string `json:"merge_error"`
+	HasConflicts     bool   `json:"has_conflicts"`
+	DiffRefs         *struct {
+		BaseSHA  string `json:"base_sha"`
+		HeadSHA  string `json:"head_sha"`
+		StartSHA string `json:"start_sha"`
+	} `json:"diff_refs"`
+	References *struct {
 		Full string `json:"full"`
 	} `json:"references"`
 	Author struct {
@@ -292,6 +322,121 @@ func (g *GitLabProvider) AtomicMerge(ctx context.Context, repoPath, changeID, ex
 		return fmt.Errorf("%w: %s", ErrSHAMismatch, apiErr.Message)
 	}
 	return err
+}
+
+// TryCleanRebase triggers a GitLab server-side merge request rebase and polls until completion.
+// It fails closed on protected branches, missing open MRs, concurrent head SHA drift, and conflicts.
+func (g *GitLabProvider) TryCleanRebase(ctx context.Context, repoPath, branch, expectedHeadSHA, targetMainSHA string) (converge.RebaseResult, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return converge.RebaseResult{}, err
+	}
+	br := strings.TrimSpace(branch)
+	if g.branchNormalizer != nil && br != "" {
+		br = strings.TrimSpace(g.branchNormalizer(br))
+	}
+	if br == "" {
+		return converge.RebaseResult{}, errors.New("gitlab: branch is required")
+	}
+	if strings.EqualFold(br, "main") || strings.EqualFold(br, "master") || strings.EqualFold(br, g.defaultBranch) {
+		return converge.RebaseResult{}, fmt.Errorf("gitlab: refusing to rebase protected branch %q", br)
+	}
+
+	_ = targetMainSHA
+
+	listEndpoint := g.projectAPI(repoPath, "/merge_requests?state=opened&source_branch="+url.QueryEscape(br))
+	var mrs []gitlabMRResp
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, listEndpoint, g.headers(), nil, &mrs); err != nil {
+		return converge.RebaseResult{}, err
+	}
+	if len(mrs) == 0 {
+		return converge.RebaseResult{
+			Rebased: false,
+			Reason:  "merge_request_not_found",
+		}, nil
+	}
+	mr := mrs[0]
+
+	expHead := strings.TrimSpace(expectedHeadSHA)
+	if expHead != "" && !strings.EqualFold(strings.TrimSpace(mr.SHA), expHead) {
+		return converge.RebaseResult{
+			Rebased: false,
+			Reason:  "head_sha_mismatch",
+		}, nil
+	}
+
+	iidStr := strconv.FormatInt(mr.IID, 10)
+	rebaseEndpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(iidStr)+"/rebase")
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, rebaseEndpoint, g.headers(), nil, nil); err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusConflict || apiErr.StatusCode == http.StatusUnprocessableEntity) {
+			return converge.RebaseResult{
+				HasConflict: true,
+				Reason:      "rebase_conflict",
+			}, nil
+		}
+		return converge.RebaseResult{}, err
+	}
+
+	pollInterval := g.rebasePollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultGitLabRebasePollInterval
+	}
+	maxPolls := g.rebaseMaxPolls
+	if maxPolls <= 0 {
+		maxPolls = defaultGitLabRebaseMaxPolls
+	}
+
+	pollEndpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(iidStr)+"?include_rebase_in_progress=true")
+	var latest gitlabMRResp
+	for attempt := 0; attempt < maxPolls; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(pollInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return converge.RebaseResult{}, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, pollEndpoint, g.headers(), nil, &latest); err != nil {
+			return converge.RebaseResult{}, err
+		}
+		if !latest.RebaseInProgress {
+			break
+		}
+	}
+
+	if strings.TrimSpace(latest.MergeError) != "" || latest.HasConflicts {
+		return converge.RebaseResult{
+			HasConflict: true,
+			Reason:      "rebase_conflict",
+		}, nil
+	}
+	if latest.RebaseInProgress {
+		return converge.RebaseResult{
+			Rebased: false,
+			Reason:  "rebase_timeout",
+		}, nil
+	}
+
+	var newMain string
+	if latest.DiffRefs != nil {
+		newMain = strings.TrimSpace(latest.DiffRefs.BaseSHA)
+	}
+	if newMain == "" {
+		mainSHA, err := g.GetMainHeadSHA(ctx, repoPath)
+		if err != nil {
+			return converge.RebaseResult{}, err
+		}
+		newMain = mainSHA
+	}
+
+	return converge.RebaseResult{
+		Rebased:    true,
+		NewHeadSHA: strings.TrimSpace(latest.SHA),
+		NewMainSHA: newMain,
+		Reason:     "clean_rebase",
+	}, nil
 }
 
 // PollChangeStatus queries live MR pipeline and approval status for fallback polling.

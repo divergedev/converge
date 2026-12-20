@@ -6,12 +6,15 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/converge"
 )
 
 var _ activities.ChangeBodyUpdater = (*GitLabProvider)(nil)
 var _ activities.TransientCIRetrier = (*GitLabProvider)(nil)
+var _ converge.BranchRebaser = (*GitLabProvider)(nil)
 
 func TestGitLabProvider_UpdateChangeBody(t *testing.T) {
 	var (
@@ -184,6 +187,303 @@ func TestGitLabProvider_RetryTransientCI(t *testing.T) {
 		}
 		if retriedCount != 0 {
 			t.Fatalf("expected 0 retries, got %d", retriedCount)
+		}
+	})
+}
+
+func TestGitLabProvider_TryCleanRebase(t *testing.T) {
+	t.Run("clean rebase polls to completion", func(t *testing.T) {
+		var (
+			rebaseCalled bool
+			pollCalls    int
+			gotQuery     string
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests":
+				gotQuery = r.URL.RawQuery
+				_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+					{"iid": 42, "sha": "head-old"},
+				})
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/team/app/merge_requests/42/rebase":
+				rebaseCalled = true
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(map[string]bool{"rebase_in_progress": true})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/42":
+				if r.URL.Query().Get("include_rebase_in_progress") != "true" {
+					t.Errorf("expected include_rebase_in_progress=true, got %q", r.URL.RawQuery)
+				}
+				pollCalls++
+				if pollCalls == 1 {
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{
+						"iid":                42,
+						"sha":                "head-old",
+						"rebase_in_progress": true,
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"iid":                42,
+					"sha":                "head-new",
+					"rebase_in_progress": false,
+					"diff_refs": map[string]string{
+						"base_sha": "main-new",
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		gl, err := NewGitLabProvider(GitLabConfig{
+			BaseURL:            srv.URL,
+			Token:              "gl-tok",
+			RebasePollInterval: time.Millisecond,
+			RebaseMaxPolls:     5,
+			BranchNormalizer: func(b string) string {
+				return strings.TrimPrefix(b, "refs/heads/")
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := gl.TryCleanRebase(t.Context(), "team/app", "refs/heads/feat/rebase", "HEAD-OLD", "main-old")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !rebaseCalled {
+			t.Fatal("expected rebase PUT to be called")
+		}
+		if pollCalls != 2 {
+			t.Fatalf("expected 2 poll calls, got %d", pollCalls)
+		}
+		if !strings.Contains(gotQuery, "source_branch=feat%2Frebase") {
+			t.Fatalf("expected normalized source_branch query, got %q", gotQuery)
+		}
+		if !res.Rebased || res.HasConflict || res.NewHeadSHA != "head-new" || res.NewMainSHA != "main-new" || res.Reason != "clean_rebase" {
+			t.Fatalf("unexpected rebase result: %+v", res)
+		}
+	})
+
+	t.Run("falls back to GetMainHeadSHA when diff_refs.base_sha is empty", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests":
+				_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+					{"iid": 7, "sha": "head-old"},
+				})
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/team/app/merge_requests/7/rebase":
+				w.WriteHeader(http.StatusAccepted)
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/7":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"iid":                7,
+					"sha":                "head-rebased",
+					"rebase_in_progress": false,
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/repository/branches/main":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"commit": map[string]string{"id": "main-from-api"},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		gl, err := NewGitLabProvider(GitLabConfig{
+			BaseURL:            srv.URL,
+			Token:              "gl-tok",
+			RebasePollInterval: time.Millisecond,
+			RebaseMaxPolls:     3,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := gl.TryCleanRebase(t.Context(), "team/app", "feat/x", "head-old", "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.Rebased || res.NewHeadSHA != "head-rebased" || res.NewMainSHA != "main-from-api" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("conflict via merge_error, has_conflicts, and HTTP 409", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			putStatus  int
+			pollResp   map[string]interface{}
+		}{
+			{
+				name:      "merge_error",
+				putStatus: http.StatusAccepted,
+				pollResp: map[string]interface{}{
+					"iid":                12,
+					"sha":                "head-old",
+					"rebase_in_progress": false,
+					"merge_error":        "Rebase failed. Please rebase locally.",
+				},
+			},
+			{
+				name:      "has_conflicts",
+				putStatus: http.StatusAccepted,
+				pollResp: map[string]interface{}{
+					"iid":                12,
+					"sha":                "head-old",
+					"rebase_in_progress": false,
+					"has_conflicts":      true,
+				},
+			},
+			{
+				name:      "http_409",
+				putStatus: http.StatusConflict,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests":
+						_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+							{"iid": 12, "sha": "head-old"},
+						})
+					case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/team/app/merge_requests/12/rebase":
+						w.WriteHeader(tc.putStatus)
+					case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/12":
+						_ = json.NewEncoder(w).Encode(tc.pollResp)
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer srv.Close()
+
+				gl, err := NewGitLabProvider(GitLabConfig{
+					BaseURL:            srv.URL,
+					Token:              "gl-tok",
+					RebasePollInterval: time.Millisecond,
+					RebaseMaxPolls:     3,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				res, err := gl.TryCleanRebase(t.Context(), "team/app", "feat/conflict", "head-old", "")
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if res.Rebased || !res.HasConflict || res.Reason != "rebase_conflict" {
+					t.Fatalf("expected conflict result, got %+v", res)
+				}
+			})
+		}
+	})
+
+	t.Run("timeout when rebase stays in progress", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests":
+				_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+					{"iid": 15, "sha": "head-old"},
+				})
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/team/app/merge_requests/15/rebase":
+				w.WriteHeader(http.StatusAccepted)
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/15":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"iid":                15,
+					"sha":                "head-old",
+					"rebase_in_progress": true,
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		gl, err := NewGitLabProvider(GitLabConfig{
+			BaseURL:            srv.URL,
+			Token:              "gl-tok",
+			RebasePollInterval: time.Millisecond,
+			RebaseMaxPolls:     2,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := gl.TryCleanRebase(t.Context(), "team/app", "feat/slow", "head-old", "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Rebased || res.HasConflict || res.Reason != "rebase_timeout" {
+			t.Fatalf("expected rebase_timeout, got %+v", res)
+		}
+	})
+
+	t.Run("stale expectedHeadSHA rejected", func(t *testing.T) {
+		putCalled := false
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests" {
+				_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+					{"iid": 19, "sha": "head-moved"},
+				})
+				return
+			}
+			if r.Method == http.MethodPut {
+				putCalled = true
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		gl, err := NewGitLabProvider(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := gl.TryCleanRebase(t.Context(), "team/app", "feat/stale", "head-expected", "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if putCalled {
+			t.Fatal("rebase PUT must not be called on head SHA mismatch")
+		}
+		if res.Rebased || res.HasConflict || res.Reason != "head_sha_mismatch" {
+			t.Fatalf("expected head_sha_mismatch, got %+v", res)
+		}
+	})
+
+	t.Run("missing open MR returns merge_request_not_found", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests" {
+				_ = json.NewEncoder(w).Encode([]map[string]interface{}{})
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		gl, err := NewGitLabProvider(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := gl.TryCleanRebase(t.Context(), "team/app", "feat/missing", "head-1", "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Rebased || res.HasConflict || res.Reason != "merge_request_not_found" {
+			t.Fatalf("expected merge_request_not_found, got %+v", res)
+		}
+	})
+
+	t.Run("rejects empty repoPath and protected branches", func(t *testing.T) {
+		gl, err := NewGitLabProvider(GitLabConfig{BaseURL: "https://gitlab.example", Token: "gl-tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gl.TryCleanRebase(t.Context(), "", "feat/a", "", ""); err == nil {
+			t.Fatal("expected error for empty repoPath")
+		}
+		for _, br := range []string{"", "main", "master", "MAIN"} {
+			if _, err := gl.TryCleanRebase(t.Context(), "team/app", br, "", ""); err == nil {
+				t.Fatalf("expected error for branch %q", br)
+			}
 		}
 	})
 }
