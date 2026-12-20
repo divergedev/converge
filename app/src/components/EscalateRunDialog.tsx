@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useTheme } from '@/src/theme/tokens';
 
 export interface EscalateRunInput {
@@ -51,7 +51,13 @@ export function EscalateRunDialog({
   };
 
   return (
-    <Modal visible={open} transparent animationType="fade" accessibilityLabel="Escalate Model / Driver" onRequestClose={onCancel}>
+    <Modal
+      visible={open}
+      transparent
+      animationType={Platform.OS === 'web' ? 'none' : 'fade'}
+      accessibilityLabel="Escalate Model / Driver"
+      onRequestClose={onCancel}
+    >
       <View style={styles.backdrop}>
         <Pressable
           accessibilityRole="button"

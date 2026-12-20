@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useTheme } from '@/src/theme/tokens';
 
 export interface SaveRuleInput {
@@ -63,7 +63,13 @@ export function SaveRuleDialog({
   };
 
   return (
-    <Modal visible={open} transparent animationType="fade" accessibilityLabel="Save as Factory Rule" onRequestClose={onCancel}>
+    <Modal
+      visible={open}
+      transparent
+      animationType={Platform.OS === 'web' ? 'none' : 'fade'}
+      accessibilityLabel="Save as Factory Rule"
+      onRequestClose={onCancel}
+    >
       <View style={styles.backdrop}>
         <Pressable
           accessibilityRole="button"

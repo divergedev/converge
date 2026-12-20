@@ -183,7 +183,13 @@ export function QrPairModal({
   };
 
   return (
-    <Modal visible={open} transparent animationType="fade" accessibilityLabel="Connect Phone" onRequestClose={onClose}>
+    <Modal
+      visible={open}
+      transparent
+      animationType={Platform.OS === 'web' ? 'none' : 'fade'}
+      accessibilityLabel="Connect Phone"
+      onRequestClose={onClose}
+    >
       <View style={styles.backdrop}>
         <Pressable
           accessibilityRole="button"

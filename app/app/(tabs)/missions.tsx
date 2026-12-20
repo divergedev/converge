@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -215,7 +216,13 @@ export default function MissionsScreen() {
         ))
       )}
 
-      <Modal visible={showCreate} animationType="fade" transparent onRequestClose={() => setShowCreate(false)}>
+      <Modal
+        visible={showCreate}
+        animationType={Platform.OS === 'web' ? 'none' : 'fade'}
+        transparent
+        accessibilityLabel="New Mission"
+        onRequestClose={() => setShowCreate(false)}
+      >
         <View style={styles.modalBackdrop}>
           <View
             accessibilityRole="alert"
@@ -278,7 +285,13 @@ export default function MissionsScreen() {
         </View>
       </Modal>
 
-      <Modal visible={showTemplate} animationType="fade" transparent onRequestClose={() => setShowTemplate(false)}>
+      <Modal
+        visible={showTemplate}
+        animationType={Platform.OS === 'web' ? 'none' : 'fade'}
+        transparent
+        accessibilityLabel="Save as Template"
+        onRequestClose={() => setShowTemplate(false)}
+      >
         <View style={styles.modalBackdrop}>
           <View
             accessibilityRole="alert"
