@@ -894,14 +894,16 @@ func (x *ExplainAuthzResponse) GetEvaluationTrace() []string {
 }
 
 type ConnectedOAuthAccount struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Connector     string                 `protobuf:"bytes,1,opt,name=connector,proto3" json:"connector,omitempty"`
-	DataRegion    string                 `protobuf:"bytes,2,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
-	Scopes        []string               `protobuf:"bytes,3,rep,name=scopes,proto3" json:"scopes,omitempty"`
-	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Connector       string                 `protobuf:"bytes,1,opt,name=connector,proto3" json:"connector,omitempty"`
+	DataRegion      string                 `protobuf:"bytes,2,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
+	Scopes          []string               `protobuf:"bytes,3,rep,name=scopes,proto3" json:"scopes,omitempty"`
+	UpdatedAt       *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	ExpiresAt       *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	HasRefreshToken bool                   `protobuf:"varint,6,opt,name=has_refresh_token,json=hasRefreshToken,proto3" json:"has_refresh_token,omitempty"`
+	Status          string                 `protobuf:"bytes,7,opt,name=status,proto3" json:"status,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ConnectedOAuthAccount) Reset() {
@@ -969,6 +971,20 @@ func (x *ConnectedOAuthAccount) GetExpiresAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *ConnectedOAuthAccount) GetHasRefreshToken() bool {
+	if x != nil {
+		return x.HasRefreshToken
+	}
+	return false
+}
+
+func (x *ConnectedOAuthAccount) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
 type AvailableOAuthConnector struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Connector     string                 `protobuf:"bytes,1,opt,name=connector,proto3" json:"connector,omitempty"`
@@ -976,6 +992,7 @@ type AvailableOAuthConnector struct {
 	Kind          string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
 	Scopes        []string               `protobuf:"bytes,4,rep,name=scopes,proto3" json:"scopes,omitempty"`
 	Connected     bool                   `protobuf:"varint,5,opt,name=connected,proto3" json:"connected,omitempty"`
+	Status        string                 `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1043,6 +1060,13 @@ func (x *AvailableOAuthConnector) GetConnected() bool {
 		return x.Connected
 	}
 	return false
+}
+
+func (x *AvailableOAuthConnector) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
 }
 
 type ListConnectedOAuthRequest struct {
@@ -1445,7 +1469,7 @@ const file_converge_v1_auth_proto_rawDesc = "" +
 	"\rrequired_role\x18\x05 \x01(\tR\frequiredRole\x12%\n" +
 	"\x0eelevation_hint\x18\x06 \x01(\tR\relevationHint\x12)\n" +
 	"\x10confirmation_url\x18\a \x01(\tR\x0fconfirmationUrl\x12)\n" +
-	"\x10evaluation_trace\x18\b \x03(\tR\x0fevaluationTrace\"\xe4\x01\n" +
+	"\x10evaluation_trace\x18\b \x03(\tR\x0fevaluationTrace\"\xa8\x02\n" +
 	"\x15ConnectedOAuthAccount\x12\x1c\n" +
 	"\tconnector\x18\x01 \x01(\tR\tconnector\x12\x1f\n" +
 	"\vdata_region\x18\x02 \x01(\tR\n" +
@@ -1454,13 +1478,16 @@ const file_converge_v1_auth_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
 	"\n" +
-	"expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xa4\x01\n" +
+	"expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12*\n" +
+	"\x11has_refresh_token\x18\x06 \x01(\bR\x0fhasRefreshToken\x12\x16\n" +
+	"\x06status\x18\a \x01(\tR\x06status\"\xbc\x01\n" +
 	"\x17AvailableOAuthConnector\x12\x1c\n" +
 	"\tconnector\x18\x01 \x01(\tR\tconnector\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x12\n" +
 	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x16\n" +
 	"\x06scopes\x18\x04 \x03(\tR\x06scopes\x12\x1c\n" +
-	"\tconnected\x18\x05 \x01(\bR\tconnected\"\x1b\n" +
+	"\tconnected\x18\x05 \x01(\bR\tconnected\x12\x16\n" +
+	"\x06status\x18\x06 \x01(\tR\x06status\"\x1b\n" +
 	"\x19ListConnectedOAuthRequest\"\xd6\x01\n" +
 	"\x1aListConnectedOAuthResponse\x12\x1f\n" +
 	"\vdata_region\x18\x01 \x01(\tR\n" +

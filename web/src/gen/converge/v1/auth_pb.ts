@@ -707,6 +707,16 @@ export class ConnectedOAuthAccount extends Message<ConnectedOAuthAccount> {
    */
   expiresAt?: Timestamp;
 
+  /**
+   * @generated from field: bool has_refresh_token = 6;
+   */
+  hasRefreshToken = false;
+
+  /**
+   * @generated from field: string status = 7;
+   */
+  status = "";
+
   constructor(data?: PartialMessage<ConnectedOAuthAccount>) {
     super();
     proto3.util.initPartial(data, this);
@@ -720,6 +730,8 @@ export class ConnectedOAuthAccount extends Message<ConnectedOAuthAccount> {
     { no: 3, name: "scopes", kind: "scalar", T: 9 /* ScalarType.STRING */, repeated: true },
     { no: 4, name: "updated_at", kind: "message", T: Timestamp },
     { no: 5, name: "expires_at", kind: "message", T: Timestamp },
+    { no: 6, name: "has_refresh_token", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 7, name: "status", kind: "scalar", T: 9 /* ScalarType.STRING */ },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): ConnectedOAuthAccount {
@@ -768,6 +780,11 @@ export class AvailableOAuthConnector extends Message<AvailableOAuthConnector> {
    */
   connected = false;
 
+  /**
+   * @generated from field: string status = 6;
+   */
+  status = "";
+
   constructor(data?: PartialMessage<AvailableOAuthConnector>) {
     super();
     proto3.util.initPartial(data, this);
@@ -781,6 +798,7 @@ export class AvailableOAuthConnector extends Message<AvailableOAuthConnector> {
     { no: 3, name: "kind", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 4, name: "scopes", kind: "scalar", T: 9 /* ScalarType.STRING */, repeated: true },
     { no: 5, name: "connected", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 6, name: "status", kind: "scalar", T: 9 /* ScalarType.STRING */ },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): AvailableOAuthConnector {

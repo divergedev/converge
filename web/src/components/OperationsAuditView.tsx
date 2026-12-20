@@ -11,6 +11,21 @@ import type { VerifyAuditChainResponse } from '../gen/converge/v1/studio_pb.js';
 import { formatTimestamp } from '../api/client.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
 
+function oauthStatusMeta(raw: string): { status: string; label: string; tone: 'ok' | 'warn' | 'err' } {
+  switch (raw) {
+    case 'connected':
+      return { status: 'connected', label: 'Connected', tone: 'ok' };
+    case 'refreshable':
+      return { status: 'refreshable', label: 'Connected (auto-refresh)', tone: 'ok' };
+    case 'expiring_soon':
+      return { status: 'expiring_soon', label: 'Expiring soon', tone: 'warn' };
+    case 'needs_reconnect':
+      return { status: 'needs_reconnect', label: 'Needs reconnect', tone: 'err' };
+    default:
+      return { status: 'not_connected', label: 'Not connected', tone: 'warn' };
+  }
+}
+
 export interface SubmitWorkOrderInput {
   repoPath: string;
   team: string;
@@ -416,7 +431,9 @@ export function OperationsAuditView({
                   <tbody>
                     {availableOAuthConnectors.map((item) => {
                       const label = item.displayName || item.connector;
-                      const actionVerb = item.connected ? 'Reconnect' : 'Connect';
+                      const health = oauthStatusMeta(item.status || (item.connected ? 'connected' : 'not_connected'));
+                      const needsPrimaryAction = health.status === 'not_connected' || health.status === 'needs_reconnect';
+                      const actionVerb = health.status === 'not_connected' ? 'Connect' : 'Reconnect';
                       return (
                         <tr key={item.connector}>
                           <td data-label="Connector">
@@ -425,14 +442,14 @@ export function OperationsAuditView({
                           <td data-label="Kind">{item.kind || '—'}</td>
                           <td data-label="Scopes">{item.scopes.join(', ') || '—'}</td>
                           <td data-label="Status">
-                            <span className="pill" data-tone={item.connected ? 'ok' : 'warn'}>
-                              {item.connected ? 'Connected' : 'Not connected'}
+                            <span className="pill" data-tone={health.tone}>
+                              {health.label}
                             </span>
                           </td>
                           <td data-label="Actions">
                             <button
                               type="button"
-                              className={item.connected ? 'btn' : 'btn btn-primary'}
+                              className={needsPrimaryAction ? 'btn btn-primary' : 'btn'}
                               disabled={loading || !onConnectOAuth || !canConnectOAuth}
                               aria-describedby={!canConnectOAuth ? ids.oauthInteractiveHint : undefined}
                               onClick={() => void onConnectOAuth?.(item.connector)}
@@ -464,19 +481,28 @@ export function OperationsAuditView({
                     <th scope="col">Connector</th>
                     <th scope="col">Region</th>
                     <th scope="col">Scopes</th>
+                    <th scope="col">Health</th>
                     <th scope="col">Updated</th>
                     <th scope="col">Expires</th>
                     <th scope="col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {oauthAccounts.map((acct) => (
+                  {oauthAccounts.map((acct) => {
+                    const health = oauthStatusMeta(acct.status || 'connected');
+                    return (
                     <tr key={`${acct.connector}-${acct.dataRegion}`}>
                       <td data-label="Connector">
                         <code>{acct.connector}</code>
                       </td>
                       <td data-label="Region">{acct.dataRegion || oauthRegion || 'default'}</td>
                       <td data-label="Scopes">{acct.scopes.join(', ') || '—'}</td>
+                      <td data-label="Health">
+                        <span className="pill" data-tone={health.tone}>
+                          {health.label}
+                        </span>{' '}
+                        <span className="field-hint">{acct.hasRefreshToken ? 'Auto-refresh' : 'Manual'}</span>
+                      </td>
                       <td data-label="Updated">{formatTimestamp(acct.updatedAt)}</td>
                       <td data-label="Expires">{acct.expiresAt ? formatTimestamp(acct.expiresAt) : 'None'}</td>
                       <td data-label="Actions">
@@ -490,7 +516,8 @@ export function OperationsAuditView({
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

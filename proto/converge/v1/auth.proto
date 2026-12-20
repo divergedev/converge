@@ -111,6 +111,8 @@ message ConnectedOAuthAccount {
   repeated string scopes = 3;
   google.protobuf.Timestamp updated_at = 4;
   google.protobuf.Timestamp expires_at = 5;
+  bool has_refresh_token = 6;
+  string status = 7;
 }
 
 message AvailableOAuthConnector {
@@ -119,6 +121,7 @@ message AvailableOAuthConnector {
   string kind = 3;
   repeated string scopes = 4;
   bool connected = 5;
+  string status = 6;
 }
 
 message ListConnectedOAuthRequest {}

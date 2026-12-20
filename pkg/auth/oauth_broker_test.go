@@ -200,3 +200,129 @@ func TestOAuthBroker_PKCEExchangeSecurityAndRegionFiltering(t *testing.T) {
 		t.Fatalf("expected ErrOAuthExchangeFailed on HTTP 302 redirect, got %v", err)
 	}
 }
+
+func TestOAuthBroker_RefreshToken(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
+	var mode string
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redir" {
+			http.Redirect(w, r, "https://evil.example.com/steal", http.StatusFound)
+			return
+		}
+		_ = r.ParseForm()
+		if r.Form.Get("grant_type") != "refresh_token" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unsupported_grant_type"}`))
+			return
+		}
+		switch mode {
+		case "rotate_basic":
+			u, p, ok := r.BasicAuth()
+			if !ok || u != "cid-basic" || p != "csec-basic" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "new-access-basic",
+				"refresh_token": "new-refresh-basic",
+				"expires_in":    3600,
+			})
+		case "keep_refresh_form":
+			if r.Form.Get("client_id") != "cid-form" || r.Form.Get("client_secret") != "csec-form" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "new-access-form",
+				"expires_in":   1800,
+			})
+		case "invalid_grant":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"super-secret-upstream-detail"}`))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("internal-secret-body"))
+		}
+	}))
+	defer tokenSrv.Close()
+
+	broker, err := NewOAuthBroker(OAuthBrokerConfig{
+		CallbackURL: "https://studio.example.com/api/v1/oauth/callback",
+		StateKey:    DeriveVaultKey("refresh-broker-state-key"),
+		Now:         func() time.Time { return now },
+		Providers: []OAuthProviderConfig{
+			{
+				ConnectorID:    "tracker-basic",
+				AuthURL:        "https://idp.example.com/auth",
+				TokenURL:       tokenSrv.URL + "/token",
+				ClientID:       "cid-basic",
+				ClientSecret:   "csec-basic",
+				UseBasicAuth:   true,
+				Scopes:         []string{"read:issues"},
+				AllowedRegions: []string{"us"},
+			},
+			{
+				ConnectorID:    "wiki-form",
+				AuthURL:        "https://idp.example.com/auth",
+				TokenURL:       tokenSrv.URL + "/token",
+				ClientID:       "cid-form",
+				ClientSecret:   "csec-form",
+				Scopes:         []string{"read:pages"},
+				AllowedRegions: []string{"us", "eu"},
+			},
+			{
+				ConnectorID:    "redir-conn",
+				AuthURL:        "https://idp.example.com/auth",
+				TokenURL:       tokenSrv.URL + "/redir",
+				ClientID:       "cid-r",
+				Scopes:         []string{"read"},
+				AllowedRegions: []string{"us"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mode = "rotate_basic"
+	tok, err := broker.RefreshToken(context.Background(), "us", "tracker-basic", "old-refresh-1")
+	if err != nil {
+		t.Fatalf("RefreshToken rotate_basic: %v", err)
+	}
+	if tok.AccessToken != "new-access-basic" || tok.RefreshToken != "new-refresh-basic" || !tok.ExpiresAt.Equal(now.Add(time.Hour)) {
+		t.Fatalf("unexpected rotated token: %+v", tok)
+	}
+
+	mode = "keep_refresh_form"
+	tok2, err := broker.RefreshToken(context.Background(), "eu", "wiki-form", "orig-refresh-2")
+	if err != nil {
+		t.Fatalf("RefreshToken keep_refresh_form: %v", err)
+	}
+	if tok2.AccessToken != "new-access-form" || tok2.RefreshToken != "orig-refresh-2" || !tok2.ExpiresAt.Equal(now.Add(30*time.Minute)) {
+		t.Fatalf("expected refresh_token preservation, got %+v", tok2)
+	}
+
+	mode = "invalid_grant"
+	_, err = broker.RefreshToken(context.Background(), "us", "tracker-basic", "revoked-rt")
+	if !errors.Is(err, ErrOAuthRefreshInvalidGrant) {
+		t.Fatalf("expected ErrOAuthRefreshInvalidGrant, got %v", err)
+	}
+	if strings.Contains(err.Error(), "super-secret-upstream-detail") {
+		t.Fatalf("error leaked upstream description: %v", err)
+	}
+
+	mode = "server_error"
+	_, err = broker.RefreshToken(context.Background(), "us", "tracker-basic", "rt")
+	if !errors.Is(err, ErrOAuthRefreshFailed) || strings.Contains(err.Error(), "internal-secret-body") {
+		t.Fatalf("expected safe ErrOAuthRefreshFailed, got %v", err)
+	}
+
+	if _, err := broker.RefreshToken(context.Background(), "eu", "tracker-basic", "rt"); !errors.Is(err, ErrOAuthRegionDenied) {
+		t.Fatalf("expected ErrOAuthRegionDenied, got %v", err)
+	}
+	if _, err := broker.RefreshToken(context.Background(), "us", "redir-conn", "rt"); !errors.Is(err, ErrOAuthRefreshFailed) || !strings.Contains(err.Error(), "302") {
+		t.Fatalf("expected redirect refusal on refresh, got %v", err)
+	}
+}

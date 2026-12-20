@@ -209,7 +209,7 @@ func TestPhase7_OAuthConnectCallbackListAndRevoke(t *testing.T) {
 		t.Fatalf("expected tx cookie cleared on callback, got %v", cbResp.Header.Values("Set-Cookie"))
 	}
 
-	// 7. ListConnectedOAuth now marks tracker-us as connected; RevokeConnectedOAuth removes it.
+	// 7. ListConnectedOAuth now marks tracker-us as connected with refresh health; RevokeConnectedOAuth removes it.
 	listAfterReq := connect.NewRequest(&convergev1.ListConnectedOAuthRequest{})
 	for k, vals := range ssoHeaders("alice@example.com") {
 		listAfterReq.Header()[k] = vals
@@ -221,6 +221,27 @@ func TestPhase7_OAuthConnectCallbackListAndRevoke(t *testing.T) {
 	if len(listAfter.Msg.GetAccounts()) != 1 || len(listAfter.Msg.GetAvailableConnectors()) != 1 || !listAfter.Msg.GetAvailableConnectors()[0].GetConnected() {
 		t.Fatalf("expected tracker-us connected after callback, got %+v", listAfter.Msg)
 	}
+	if !listAfter.Msg.GetAccounts()[0].GetHasRefreshToken() || listAfter.Msg.GetAccounts()[0].GetStatus() != "connected" || listAfter.Msg.GetAvailableConnectors()[0].GetStatus() != "connected" {
+		t.Fatalf("expected healthy connected status with refresh token, got acct=%+v avail=%+v", listAfter.Msg.GetAccounts()[0], listAfter.Msg.GetAvailableConnectors()[0])
+	}
+
+	// Verify oauthAccountStatus health transitions directly.
+	if got := oauthAccountStatus(now, now.Add(time.Hour), true, false); got != "connected" {
+		t.Fatalf("expected connected, got %q", got)
+	}
+	if got := oauthAccountStatus(now, now.Add(5*time.Minute), false, false); got != "expiring_soon" {
+		t.Fatalf("expected expiring_soon, got %q", got)
+	}
+	if got := oauthAccountStatus(now, now.Add(5*time.Minute), true, false); got != "connected" {
+		t.Fatalf("expected connected for refreshable token inside window, got %q", got)
+	}
+	if got := oauthAccountStatus(now, now.Add(-time.Minute), true, true); got != "refreshable" {
+		t.Fatalf("expected refreshable, got %q", got)
+	}
+	if got := oauthAccountStatus(now, now.Add(-time.Minute), false, true); got != "needs_reconnect" {
+		t.Fatalf("expected needs_reconnect, got %q", got)
+	}
+
 	revReq := connect.NewRequest(&convergev1.RevokeConnectedOAuthRequest{Connector: "tracker-us"})
 	for k, vals := range ssoHeaders("alice@example.com") {
 		revReq.Header()[k] = vals
@@ -233,7 +254,7 @@ func TestPhase7_OAuthConnectCallbackListAndRevoke(t *testing.T) {
 		listFinalReq.Header()[k] = vals
 	}
 	listFinal, err := rpcClient.ListConnectedOAuth(ctx, listFinalReq)
-	if err != nil || len(listFinal.Msg.GetAccounts()) != 0 || listFinal.Msg.GetAvailableConnectors()[0].GetConnected() {
-		t.Fatalf("expected tracker-us disconnected after revoke, got %+v err=%v", listFinal.Msg, err)
+	if err != nil || len(listFinal.Msg.GetAccounts()) != 0 || listFinal.Msg.GetAvailableConnectors()[0].GetConnected() || listFinal.Msg.GetAvailableConnectors()[0].GetStatus() != "not_connected" {
+		t.Fatalf("expected tracker-us not_connected after revoke, got %+v err=%v", listFinal.Msg, err)
 	}
 }

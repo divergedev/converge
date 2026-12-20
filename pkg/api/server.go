@@ -150,6 +150,17 @@ func NewServer(cfg Config) *Server {
 	if len(cfg.AllowedOrigins) == 0 && cfg.Residency != nil && len(cfg.Residency.AllowedOrigins) > 0 {
 		cfg.AllowedOrigins = append([]string(nil), cfg.Residency.AllowedOrigins...)
 	}
+	if cfg.TokenVault != nil && cfg.OAuthBroker != nil {
+		if _, already := cfg.TokenVault.(*auth.RefreshingTokenVault); !already {
+			if rv, err := auth.NewRefreshingTokenVault(auth.RefreshingTokenVaultConfig{
+				Vault:     cfg.TokenVault,
+				Refresher: cfg.OAuthBroker,
+				Now:       cfg.OAuthBroker.Now,
+			}); err == nil {
+				cfg.TokenVault = rv
+			}
+		}
+	}
 	defaultEng, _ := auth.NewPolicyEngine(auth.DefaultPolicy())
 	return &Server{cfg: cfg, defaultEngine: defaultEng}
 }

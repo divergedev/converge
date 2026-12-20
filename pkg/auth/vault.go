@@ -56,17 +56,26 @@ type TokenBlobStore interface {
 
 // ConnectedTokenMetadata describes non-secret metadata for a principal's connected delegated OAuth account.
 type ConnectedTokenMetadata struct {
-	Connector  string    `json:"connector"`
-	DataRegion string    `json:"dataRegion"`
-	Scopes     []string  `json:"scopes,omitempty"`
-	UpdatedAt  time.Time `json:"updatedAt"`
-	ExpiresAt  time.Time `json:"expiresAt,omitempty"`
+	Connector       string    `json:"connector"`
+	DataRegion      string    `json:"dataRegion"`
+	Scopes          []string  `json:"scopes,omitempty"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+	ExpiresAt       time.Time `json:"expiresAt,omitempty"`
+	HasRefreshToken bool      `json:"hasRefreshToken,omitempty"`
+	Expired         bool      `json:"expired,omitempty"`
 }
 
 // MetadataTokenVault optionally extends TokenVault with non-secret account metadata listing.
 type MetadataTokenVault interface {
 	TokenVault
 	ListConnectedMetadata(ctx context.Context, principalID, dataRegion string) ([]ConnectedTokenMetadata, error)
+}
+
+// RawTokenVault optionally extends TokenVault with retrieval of expired envelopes so
+// RefreshingTokenVault can read refresh_token material without weakening GetConnectorToken.
+type RawTokenVault interface {
+	TokenVault
+	GetConnectorTokenAllowExpired(ctx context.Context, principalID, dataRegion, connector string) (OAuthToken, error)
 }
 
 // BulkRevokeTokenBlobStore optionally extends TokenBlobStore with emergency connector-wide revocation.
@@ -81,6 +90,7 @@ type BulkRevokeTokenVault interface {
 }
 
 var _ BulkRevokeTokenVault = (*EncryptedTokenVault)(nil)
+var _ RawTokenVault = (*EncryptedTokenVault)(nil)
 
 // DeriveVaultKey deterministically derives a 32-byte AES-256 key from a non-empty secret string.
 func DeriveVaultKey(secret string) []byte {
@@ -269,6 +279,19 @@ func (v *EncryptedTokenVault) WithClock(now func() time.Time) *EncryptedTokenVau
 
 // GetConnectorToken retrieves and decrypts the caller's delegated OAuth token for connector in dataRegion.
 func (v *EncryptedTokenVault) GetConnectorToken(ctx context.Context, principalID, dataRegion, connector string) (OAuthToken, error) {
+	tok, err := v.GetConnectorTokenAllowExpired(ctx, principalID, dataRegion, connector)
+	if err != nil {
+		return OAuthToken{}, err
+	}
+	if !tok.ExpiresAt.IsZero() && !v.now().Before(tok.ExpiresAt) {
+		return OAuthToken{}, ErrTokenExpired
+	}
+	return tok, nil
+}
+
+// GetConnectorTokenAllowExpired retrieves and decrypts the caller's stored delegated OAuth token
+// even when ExpiresAt is in the past, enabling refresh-token rotation while keeping GetConnectorToken fail-closed.
+func (v *EncryptedTokenVault) GetConnectorTokenAllowExpired(ctx context.Context, principalID, dataRegion, connector string) (OAuthToken, error) {
 	principalID, dataRegion, connector, err := normalizeVaultKeys(principalID, dataRegion, connector)
 	if err != nil {
 		return OAuthToken{}, err
@@ -277,14 +300,7 @@ func (v *EncryptedTokenVault) GetConnectorToken(ctx context.Context, principalID
 	if err != nil {
 		return OAuthToken{}, err
 	}
-	tok, err := v.openToken(principalID, dataRegion, connector, rec.EncryptedBlob)
-	if err != nil {
-		return OAuthToken{}, err
-	}
-	if !tok.ExpiresAt.IsZero() && !v.now().Before(tok.ExpiresAt) {
-		return OAuthToken{}, ErrTokenExpired
-	}
-	return tok, nil
+	return v.openToken(principalID, dataRegion, connector, rec.EncryptedBlob)
 }
 
 // PutConnectorToken encrypts and stores a delegated OAuth token bound to (principalID, connector, dataRegion).
@@ -372,6 +388,7 @@ func (v *EncryptedTokenVault) ListConnectedMetadata(ctx context.Context, princip
 	if err != nil {
 		return nil, err
 	}
+	now := v.now().UTC()
 	out := make([]ConnectedTokenMetadata, 0, len(recs))
 	for _, rec := range recs {
 		tok, err := v.openToken(principalID, dataRegion, rec.Connector, rec.EncryptedBlob)
@@ -382,12 +399,15 @@ func (v *EncryptedTokenVault) ListConnectedMetadata(ctx context.Context, princip
 		if len(scopes) == 0 && len(tok.Scopes) > 0 {
 			scopes = slices.Clone(tok.Scopes)
 		}
+		expired := !tok.ExpiresAt.IsZero() && !now.Before(tok.ExpiresAt)
 		out = append(out, ConnectedTokenMetadata{
-			Connector:  rec.Connector,
-			DataRegion: rec.DataRegion,
-			Scopes:     scopes,
-			UpdatedAt:  rec.UpdatedAt.UTC(),
-			ExpiresAt:  tok.ExpiresAt.UTC(),
+			Connector:       rec.Connector,
+			DataRegion:      rec.DataRegion,
+			Scopes:          scopes,
+			UpdatedAt:       rec.UpdatedAt.UTC(),
+			ExpiresAt:       tok.ExpiresAt.UTC(),
+			HasRefreshToken: strings.TrimSpace(tok.RefreshToken) != "",
+			Expired:         expired,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

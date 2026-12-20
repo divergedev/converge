@@ -41,6 +41,10 @@ var (
 	ErrOAuthStateExpired = errors.New("auth: oauth transaction expired")
 	// ErrOAuthExchangeFailed is returned when the upstream token exchange fails.
 	ErrOAuthExchangeFailed = errors.New("auth: oauth token exchange failed")
+	// ErrOAuthRefreshFailed is returned when an upstream OAuth2 token refresh fails.
+	ErrOAuthRefreshFailed = errors.New("auth: oauth token refresh failed")
+	// ErrOAuthRefreshInvalidGrant is returned when an upstream OAuth2 provider rejects a refresh grant as invalid or revoked.
+	ErrOAuthRefreshInvalidGrant = errors.New("auth: oauth refresh grant invalid or revoked")
 )
 
 var reservedOAuthAuthParams = map[string]struct{}{
@@ -190,6 +194,14 @@ func (b *OAuthBroker) TxTTL() time.Duration {
 		return defaultOAuthTxTTL
 	}
 	return b.txTTL
+}
+
+// Now returns the broker's current UTC timestamp.
+func (b *OAuthBroker) Now() time.Time {
+	if b == nil || b.now == nil {
+		return time.Now().UTC()
+	}
+	return b.now().UTC()
 }
 
 // AvailableForRegion returns a deterministically sorted list of OAuth providers permitted in dataRegion.
@@ -368,12 +380,50 @@ func (b *OAuthBroker) openTx(encoded, principalID, dataRegion string) (oauthTxEn
 	return env, nil
 }
 
+// RefreshToken exchanges a stored refresh token for a fresh OAuthToken using the
+// provider configured for connectorID, enforcing cell region restrictions.
+// When the upstream response omits a new refresh_token, refreshToken is preserved.
+func (b *OAuthBroker) RefreshToken(ctx context.Context, dataRegion, connectorID, refreshToken string) (OAuthToken, error) {
+	if b == nil {
+		return OAuthToken{}, errors.New("auth: oauth broker is not configured")
+	}
+	region := strings.ToLower(strings.TrimSpace(dataRegion))
+	connID := strings.TrimSpace(connectorID)
+	rt := strings.TrimSpace(refreshToken)
+	if region == "" || connID == "" || rt == "" {
+		return OAuthToken{}, fmt.Errorf("%w: data_region, connector, and refresh_token are required", ErrOAuthRefreshFailed)
+	}
+	provider, ok := b.providers[connID]
+	if !ok {
+		return OAuthToken{}, fmt.Errorf("%w: %s", ErrOAuthProviderNotFound, connID)
+	}
+	if !providerAllowedInRegion(provider, region) {
+		return OAuthToken{}, fmt.Errorf("%w: connector %s disallowed in region %s", ErrOAuthRegionDenied, connID, region)
+	}
+
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", rt)
+	tok, err := b.postTokenForm(ctx, provider, form, ErrOAuthRefreshFailed, true)
+	if err != nil {
+		return OAuthToken{}, err
+	}
+	if tok.RefreshToken == "" {
+		tok.RefreshToken = rt
+	}
+	return tok, nil
+}
+
 func (b *OAuthBroker) exchangeCode(ctx context.Context, p OAuthProviderConfig, code, verifier string) (OAuthToken, error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
 	form.Set("redirect_uri", b.callbackURL)
 	form.Set("code_verifier", verifier)
+	return b.postTokenForm(ctx, p, form, ErrOAuthExchangeFailed, false)
+}
+
+func (b *OAuthBroker) postTokenForm(ctx context.Context, p OAuthProviderConfig, form url.Values, baseErr error, isRefresh bool) (OAuthToken, error) {
 	if !p.UseBasicAuth {
 		form.Set("client_id", p.ClientID)
 		if p.ClientSecret != "" {
@@ -383,7 +433,7 @@ func (b *OAuthBroker) exchangeCode(ctx context.Context, p OAuthProviderConfig, c
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return OAuthToken{}, fmt.Errorf("%w: build token request", ErrOAuthExchangeFailed)
+		return OAuthToken{}, fmt.Errorf("%w: build token request", baseErr)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -393,17 +443,28 @@ func (b *OAuthBroker) exchangeCode(ctx context.Context, p OAuthProviderConfig, c
 
 	resp, err := b.httpClient.Do(req)
 	if err != nil {
-		return OAuthToken{}, fmt.Errorf("%w: transport error", ErrOAuthExchangeFailed)
+		return OAuthToken{}, fmt.Errorf("%w: transport error", baseErr)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return OAuthToken{}, fmt.Errorf("%w: upstream HTTP %d", ErrOAuthExchangeFailed, resp.StatusCode)
+		if isRefresh && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized) {
+			errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			if readErr == nil {
+				var parsedErr struct {
+					Error string `json:"error"`
+				}
+				if json.Unmarshal(errBody, &parsedErr) == nil && strings.EqualFold(strings.TrimSpace(parsedErr.Error), "invalid_grant") {
+					return OAuthToken{}, fmt.Errorf("%w: upstream HTTP %d", ErrOAuthRefreshInvalidGrant, resp.StatusCode)
+				}
+			}
+		}
+		return OAuthToken{}, fmt.Errorf("%w: upstream HTTP %d", baseErr, resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthTokenRespBytes+1))
 	if err != nil || len(body) > maxOAuthTokenRespBytes {
-		return OAuthToken{}, fmt.Errorf("%w: response read error", ErrOAuthExchangeFailed)
+		return OAuthToken{}, fmt.Errorf("%w: response read error", baseErr)
 	}
 
 	var parsed struct {
@@ -414,11 +475,11 @@ func (b *OAuthBroker) exchangeCode(ctx context.Context, p OAuthProviderConfig, c
 		ExpiresIn    int64  `json:"expires_in"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return OAuthToken{}, fmt.Errorf("%w: invalid json", ErrOAuthExchangeFailed)
+		return OAuthToken{}, fmt.Errorf("%w: invalid json", baseErr)
 	}
 	access := strings.TrimSpace(parsed.AccessToken)
 	if access == "" {
-		return OAuthToken{}, fmt.Errorf("%w: empty access_token", ErrOAuthExchangeFailed)
+		return OAuthToken{}, fmt.Errorf("%w: empty access_token", baseErr)
 	}
 	tokenType := strings.TrimSpace(parsed.TokenType)
 	if tokenType == "" {

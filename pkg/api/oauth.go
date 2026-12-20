@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"connectrpc.com/connect"
@@ -19,10 +20,27 @@ import (
 )
 
 const (
-	oauthTxCookieName   = "converge_oauth_tx"
-	oauthCallbackPath   = "/api/v1/oauth/callback"
-	maxOAuthErrorLength = 64
+	oauthTxCookieName       = "converge_oauth_tx"
+	oauthCallbackPath       = "/api/v1/oauth/callback"
+	maxOAuthErrorLength     = 64
+	oauthExpiringSoonWindow = 10 * time.Minute
 )
+
+func oauthAccountStatus(now, expiresAt time.Time, hasRefreshToken, expired bool) string {
+	if expiresAt.IsZero() {
+		return "connected"
+	}
+	if expired || !now.Before(expiresAt) {
+		if hasRefreshToken {
+			return "refreshable"
+		}
+		return "needs_reconnect"
+	}
+	if !now.Add(oauthExpiringSoonWindow).Before(expiresAt) && !hasRefreshToken {
+		return "expiring_soon"
+	}
+	return "connected"
+}
 
 func (s *Server) cellRegion() string {
 	if s.cfg.Residency == nil {
@@ -62,6 +80,11 @@ func (s *Server) ListConnectedOAuth(ctx context.Context, req *connect.Request[co
 	resp := &convergev1.ListConnectedOAuthResponse{
 		DataRegion: s.cellRegion(),
 	}
+	now := time.Now().UTC()
+	if s.cfg.OAuthBroker != nil {
+		now = s.cfg.OAuthBroker.Now()
+	}
+	statusByConnector := make(map[string]string)
 	if s.cfg.TokenVault != nil && strings.TrimSpace(p.ID) != "" {
 		if metaVault, ok := s.cfg.TokenVault.(auth.MetadataTokenVault); ok {
 			items, err := metaVault.ListConnectedMetadata(ctx, p.ID, dataRegion)
@@ -70,10 +93,14 @@ func (s *Server) ListConnectedOAuth(ctx context.Context, req *connect.Request[co
 			}
 			resp.Accounts = make([]*convergev1.ConnectedOAuthAccount, 0, len(items))
 			for _, item := range items {
+				st := oauthAccountStatus(now, item.ExpiresAt, item.HasRefreshToken, item.Expired)
+				statusByConnector[item.Connector] = st
 				acct := &convergev1.ConnectedOAuthAccount{
-					Connector:  item.Connector,
-					DataRegion: item.DataRegion,
-					Scopes:     slices.Clone(item.Scopes),
+					Connector:       item.Connector,
+					DataRegion:      item.DataRegion,
+					Scopes:          slices.Clone(item.Scopes),
+					HasRefreshToken: item.HasRefreshToken,
+					Status:          st,
 				}
 				if !item.UpdatedAt.IsZero() {
 					acct.UpdatedAt = timestamppb.New(item.UpdatedAt.UTC())
@@ -91,28 +118,30 @@ func (s *Server) ListConnectedOAuth(ctx context.Context, req *connect.Request[co
 			sort.Strings(names)
 			resp.Accounts = make([]*convergev1.ConnectedOAuthAccount, 0, len(names))
 			for _, name := range names {
+				statusByConnector[name] = "connected"
 				resp.Accounts = append(resp.Accounts, &convergev1.ConnectedOAuthAccount{
 					Connector:  name,
 					DataRegion: dataRegion,
+					Status:     "connected",
 				})
 			}
 		}
 	}
 	if s.cfg.OAuthBroker != nil {
-		connectedSet := make(map[string]struct{}, len(resp.Accounts))
-		for _, acct := range resp.Accounts {
-			connectedSet[acct.GetConnector()] = struct{}{}
-		}
 		avail := s.cfg.OAuthBroker.AvailableForRegion(dataRegion)
 		resp.AvailableConnectors = make([]*convergev1.AvailableOAuthConnector, 0, len(avail))
 		for _, cfg := range avail {
-			_, isConnected := connectedSet[cfg.ConnectorID]
+			st, exists := statusByConnector[cfg.ConnectorID]
+			if !exists {
+				st = "not_connected"
+			}
 			resp.AvailableConnectors = append(resp.AvailableConnectors, &convergev1.AvailableOAuthConnector{
 				Connector:   cfg.ConnectorID,
 				DisplayName: cfg.DisplayName,
 				Kind:        cfg.Kind,
 				Scopes:      slices.Clone(cfg.Scopes),
-				Connected:   isConnected,
+				Connected:   exists && st != "needs_reconnect",
+				Status:      st,
 			})
 		}
 	}
