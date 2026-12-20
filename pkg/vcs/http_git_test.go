@@ -9,6 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -308,5 +311,100 @@ func TestGitHubCommitPusher_CreatesAndUpdatesBranchViaGitDataAPI(t *testing.T) {
 	}
 	if !patchedRef {
 		t.Fatal("expected PATCH /git/refs/heads/... on retry branch update")
+	}
+}
+
+func runTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=tester",
+		"GIT_AUTHOR_EMAIL=tester@example.invalid",
+		"GIT_COMMITTER_NAME=tester",
+		"GIT_COMMITTER_EMAIL=tester@example.invalid",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestHTTPGitClient_TryCleanRebase(t *testing.T) {
+	tmp := t.TempDir()
+	bare := filepath.Join(tmp, "repo.git")
+	work := filepath.Join(tmp, "work")
+	runTestGit(t, tmp, "init", "--bare", "-b", "main", bare)
+	runTestGit(t, tmp, "clone", bare, work)
+
+	// Base commit on main.
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("base-a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "b.txt"), []byte("base-b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, work, "add", ".")
+	runTestGit(t, work, "commit", "-m", "base")
+	runTestGit(t, work, "push", "origin", "main")
+
+	// Branch converge/clean touches a.txt; main advances on b.txt -> clean rebase.
+	runTestGit(t, work, "checkout", "-b", "converge/clean")
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("branch-a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, work, "commit", "-am", "branch change")
+	cleanHead := runTestGit(t, work, "rev-parse", "HEAD")
+	runTestGit(t, work, "push", "origin", "converge/clean")
+
+	// Branch converge/conflict touches b.txt -> conflicts with main.
+	runTestGit(t, work, "checkout", "-b", "converge/conflict", "main")
+	if err := os.WriteFile(filepath.Join(work, "b.txt"), []byte("branch-b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, work, "commit", "-am", "conflict change")
+	conflictHead := runTestGit(t, work, "rev-parse", "HEAD")
+	runTestGit(t, work, "push", "origin", "converge/conflict")
+
+	// Advance main on b.txt.
+	runTestGit(t, work, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(work, "b.txt"), []byte("main-b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, work, "commit", "-am", "main advance")
+	mainHead := runTestGit(t, work, "rev-parse", "HEAD")
+	runTestGit(t, work, "push", "origin", "main")
+
+	client := NewHTTPGitClient(HTTPGitConfig{BaseURL: tmp, DefaultBranch: "main"})
+
+	// Stale expectedHeadSHA refused without mutating remote.
+	staleRes, err := client.TryCleanRebase(t.Context(), "repo.git", "converge/clean", "deadbeef", mainHead)
+	if err != nil || staleRes.Rebased || staleRes.Reason != "head_sha_stale" {
+		t.Fatalf("expected head_sha_stale, got res=%+v err=%v", staleRes, err)
+	}
+
+	// Clean rebase succeeds and advances branch SHA.
+	res, err := client.TryCleanRebase(t.Context(), "repo.git", "converge/clean", cleanHead, mainHead)
+	if err != nil || !res.Rebased || res.HasConflict || res.NewMainSHA != mainHead || res.NewHeadSHA == "" || res.NewHeadSHA == cleanHead {
+		t.Fatalf("expected clean rebase success, got res=%+v err=%v", res, err)
+	}
+	remoteCleanHead := runTestGit(t, bare, "rev-parse", "refs/heads/converge/clean")
+	if remoteCleanHead != res.NewHeadSHA {
+		t.Fatalf("remote branch HEAD = %q, want %q", remoteCleanHead, res.NewHeadSHA)
+	}
+
+	// Conflicting rebase aborts cleanly and reports HasConflict.
+	confRes, err := client.TryCleanRebase(t.Context(), "repo.git", "converge/conflict", conflictHead, mainHead)
+	if err != nil || confRes.Rebased || !confRes.HasConflict || confRes.Reason != "rebase_conflict" {
+		t.Fatalf("expected rebase_conflict, got res=%+v err=%v", confRes, err)
+	}
+	if got := runTestGit(t, bare, "rev-parse", "refs/heads/converge/conflict"); got != conflictHead {
+		t.Fatalf("conflicting remote branch should stay untouched at %q, got %q", conflictHead, got)
+	}
+
+	// Protected branch rejected.
+	if _, err := client.TryCleanRebase(t.Context(), "repo.git", "main", mainHead, mainHead); err == nil {
+		t.Fatal("expected error rebasing protected branch")
 	}
 }

@@ -14,20 +14,38 @@ type VCSProvider interface {
 
 // SandboxRequest describes an isolated zero-credential builder or codemod run.
 type SandboxRequest struct {
-	RunID          string
-	Attempt        int `json:"attempt,omitempty"`
-	DispatchSeq    int `json:"dispatchSeq,omitempty"`
-	RepoPath       string
-	BaseSHA        string
-	TarballURL      string
-	UploadPatchURL  string
-	UploadMetaURL   string
-	ProgressSinkURL string `json:"progressSinkUrl,omitempty"`
-	CodemodOnly     bool
-	Driver         string
-	Model          string
-	Command        string
-	PoolRef        string
+	RunID                   string
+	Attempt                 int `json:"attempt,omitempty"`
+	DispatchSeq             int `json:"dispatchSeq,omitempty"`
+	RepoPath                string
+	BaseSHA                 string
+	TarballURL              string
+	UploadPatchURL          string
+	UploadMetaURL           string
+	ProgressSinkURL         string `json:"progressSinkUrl,omitempty"`
+	CodemodOnly             bool
+	Driver                  string
+	Model                   string
+	Command                 string
+	PoolRef                 string
+	PreverifyCmd            string   `json:"preverifyCmd,omitempty"`
+	PreverifyMaxIterations  int      `json:"preverifyMaxIterations,omitempty"`
+	PreverifyTimeoutSeconds int      `json:"preverifyTimeoutSeconds,omitempty"`
+	Priority                Priority `json:"priority,omitempty"`
+}
+
+// RebaseResult reports the outcome of a zero-LLM clean rebase against the default branch.
+type RebaseResult struct {
+	Rebased     bool   `json:"rebased"`
+	HasConflict bool   `json:"hasConflict,omitempty"`
+	NewHeadSHA  string `json:"newHeadSha,omitempty"`
+	NewMainSHA  string `json:"newMainSha,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+// BranchRebaser attempts a conflict-free rebase of a working branch onto the default branch.
+type BranchRebaser interface {
+	TryCleanRebase(ctx context.Context, repoPath, branch, expectedHeadSHA, targetMainSHA string) (RebaseResult, error)
 }
 
 // SandboxResult captures the sandbox execution outcome prior to out-of-band diff inspection.

@@ -75,6 +75,7 @@ func RegisterVCSEdge(r sdkworker.Registry, acts *activities.Activities) {
 		acts.GetLiveMergeState,
 		acts.PollChangeStatus,
 		acts.TryRetryTransientCI,
+		acts.TryCleanRebase,
 		acts.CloseChangeAndCleanup,
 		acts.CollectCIProofs,
 		acts.UpdateChangeBody,

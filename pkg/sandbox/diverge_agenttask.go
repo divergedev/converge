@@ -55,6 +55,7 @@ type DivergeAgentTaskConfig struct {
 	AllowedEgressCIDRs      []string
 	CacheVolumes            []CacheVolumeConfig
 	Preview                 *PreviewConfig
+	PriorityClasses         map[converge.Priority]string
 	UseWatch                bool
 	OnHeartbeat             func(phase string)
 	Now                     func() time.Time
@@ -104,6 +105,7 @@ type DivergeAgentTaskExecutor struct {
 	allowedEgressCIDRs     []string
 	cacheVolumes           []CacheVolumeConfig
 	preview                *PreviewConfig
+	priorityClasses        map[converge.Priority]string
 	useWatch               bool
 	requirePatchSHA256     bool
 	onHeartbeat            func(phase string)
@@ -186,6 +188,15 @@ func NewDivergeAgentTaskExecutor(cfg DivergeAgentTaskConfig) (*DivergeAgentTaskE
 		cp := *cfg.Preview
 		previewCopy = &cp
 	}
+	var priorityClassesCopy map[converge.Priority]string
+	if len(cfg.PriorityClasses) > 0 {
+		priorityClassesCopy = make(map[converge.Priority]string, len(cfg.PriorityClasses))
+		for k, v := range cfg.PriorityClasses {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				priorityClassesCopy[k] = trimmed
+			}
+		}
+	}
 
 	return &DivergeAgentTaskExecutor{
 		apiServer:              rawURL,
@@ -211,6 +222,7 @@ func NewDivergeAgentTaskExecutor(cfg DivergeAgentTaskConfig) (*DivergeAgentTaskE
 		allowedEgressCIDRs:     cidrsCopy,
 		cacheVolumes:           cacheCopy,
 		preview:                previewCopy,
+		priorityClasses:        priorityClassesCopy,
 		useWatch:               cfg.UseWatch,
 		requirePatchSHA256:     cfg.RequirePatchSHA256,
 		onHeartbeat:            cfg.OnHeartbeat,
@@ -268,6 +280,7 @@ type agentTaskManifest struct {
 			TemplateRef            string            `json:"templateRef,omitempty"`
 			Image                  string            `json:"image,omitempty"`
 			RuntimeClassName       string            `json:"runtimeClassName,omitempty"`
+			PriorityClassName      string            `json:"priorityClassName,omitempty"`
 			EphemeralWorkspace     bool              `json:"ephemeralWorkspace,omitempty"`
 			TimeoutSeconds         int32             `json:"timeoutSeconds,omitempty"`
 			Env                    []envVarJSON      `json:"env,omitempty"`
@@ -313,7 +326,10 @@ func (e *DivergeAgentTaskExecutor) Execute(ctx context.Context, req converge.San
 	}
 
 	name := agentTaskNameForDispatch(req.RunID, req.Attempt, req.DispatchSeq)
-	cr := e.buildManifest(name, req)
+	cr, err := e.buildManifestChecked(name, req)
+	if err != nil {
+		return converge.SandboxResult{}, fmt.Errorf("build AgentTask %s: %w", name, err)
+	}
 	started := e.now()
 
 	statusCode, _, err := e.doK8sJSON(ctx, http.MethodPost, e.collectionURL(), cr, nil)
@@ -544,6 +560,15 @@ func (e *DivergeAgentTaskExecutor) SweepOrphanAgentTasks(ctx context.Context, re
 	return out, nil
 }
 
+func (e *DivergeAgentTaskExecutor) buildManifestChecked(name string, req converge.SandboxRequest) (agentTaskManifest, error) {
+	if !req.CodemodOnly && strings.TrimSpace(req.PreverifyCmd) != "" {
+		if err := converge.ValidateSandboxPreverifyCmd(req.PreverifyCmd); err != nil {
+			return agentTaskManifest{}, err
+		}
+	}
+	return e.buildManifest(name, req), nil
+}
+
 func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.SandboxRequest) agentTaskManifest {
 	var cr agentTaskManifest
 	cr.APIVersion = "divergedev.com/v1alpha1"
@@ -600,6 +625,11 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 		cr.Spec.Preview = &previewSpecJSON{Enabled: false}
 	}
 	cr.Spec.Sandbox.TimeoutSeconds = e.timeoutSec
+	if req.Priority != converge.PriorityUnspecified {
+		if pc := strings.TrimSpace(e.priorityClasses[req.Priority]); pc != "" {
+			cr.Spec.Sandbox.PriorityClassName = pc
+		}
+	}
 	if e.enableNetworkProfile {
 		if req.CodemodOnly {
 			cr.Spec.Sandbox.NetworkProfile = "airgapped-codemod"
@@ -642,6 +672,21 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 		envs = append(envs,
 			envVarJSON{Name: "CONVERGE_COMMAND", Value: cmd},
 			envVarJSON{Name: "DIVERGE_AGENT_CMD", Value: cmd},
+		)
+	}
+	if !req.CodemodOnly && strings.TrimSpace(req.PreverifyCmd) != "" {
+		preverifyTimeout := req.PreverifyTimeoutSeconds
+		if preverifyTimeout <= 0 || preverifyTimeout > 180 {
+			preverifyTimeout = 180
+		}
+		maxIter := req.PreverifyMaxIterations
+		if maxIter <= 0 || maxIter > 2 {
+			maxIter = 2
+		}
+		cr.Spec.MaxIterations = int32(maxIter)
+		envs = append(envs,
+			envVarJSON{Name: "DIVERGE_VERIFY_CMD", Value: strings.TrimSpace(req.PreverifyCmd)},
+			envVarJSON{Name: "DIVERGE_VERIFY_TIMEOUT_SECONDS", Value: fmt.Sprintf("%d", preverifyTimeout)},
 		)
 	}
 	if !req.CodemodOnly && e.egressBase != "" && e.nonceLookup != nil {

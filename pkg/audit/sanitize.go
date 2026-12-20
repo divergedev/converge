@@ -56,6 +56,8 @@ func NormalizeAuditReason(reason string) string {
 		"pause_timeout",
 		"rollout_paused",
 		"stale_upstream",
+		"clean_rebase",
+		"auto_escalate_stuck",
 		"escalated_for_review",
 		"codemod_no_match",
 		"concurrent",

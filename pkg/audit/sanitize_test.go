@@ -202,6 +202,8 @@ func TestNormalizeAuditReason_LiveControlCodes(t *testing.T) {
 		"pause_timeout",
 		"rollout_paused",
 		"stale_upstream",
+		"clean_rebase",
+		"auto_escalate_stuck",
 	} {
 		if got := NormalizeAuditReason(code); got != code {
 			t.Fatalf("NormalizeAuditReason(%q) = %q, want %q", code, got, code)

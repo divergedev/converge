@@ -5,16 +5,21 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/inspector"
 	"github.com/divergedev/converge/pkg/storage"
 )
@@ -831,4 +836,225 @@ func safeIndex(lines []string, idx int) string {
 		return "<EOF>"
 	}
 	return lines[idx]
+}
+
+// HTTPGitConfig configures HTTPGitClient for zero-LLM clean rebases over HTTP(S)
+// or local bare repositories.
+type HTTPGitConfig struct {
+	BaseURL       string
+	DefaultBranch string
+	Token         string
+	TokenUsername string
+	AuthorName    string
+	AuthorEmail   string
+	GitBinary     string
+}
+
+// HTTPGitClient implements converge.BranchRebaser using the git CLI with
+// explicit --force-with-lease protection and zero token leakage in argv/config.
+type HTTPGitClient struct {
+	baseURL       string
+	defaultBranch string
+	token         string
+	tokenUsername string
+	authorName    string
+	authorEmail   string
+	gitBinary     string
+}
+
+var _ converge.BranchRebaser = (*HTTPGitClient)(nil)
+
+// NewHTTPGitClient constructs an HTTPGitClient with safe defaults.
+func NewHTTPGitClient(cfg HTTPGitConfig) *HTTPGitClient {
+	defBranch := strings.TrimSpace(cfg.DefaultBranch)
+	if defBranch == "" {
+		defBranch = "main"
+	}
+	tokUser := strings.TrimSpace(cfg.TokenUsername)
+	if tokUser == "" {
+		tokUser = "oauth2"
+	}
+	authorName := strings.TrimSpace(cfg.AuthorName)
+	if authorName == "" {
+		authorName = defaultBotAuthorName
+	}
+	authorEmail := strings.TrimSpace(cfg.AuthorEmail)
+	if authorEmail == "" {
+		authorEmail = defaultBotAuthorEmail
+	}
+	gitBin := strings.TrimSpace(cfg.GitBinary)
+	if gitBin == "" {
+		gitBin = "git"
+	}
+	return &HTTPGitClient{
+		baseURL:       strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+		defaultBranch: defBranch,
+		token:         strings.TrimSpace(cfg.Token),
+		tokenUsername: tokUser,
+		authorName:    authorName,
+		authorEmail:   authorEmail,
+		gitBinary:     gitBin,
+	}
+}
+
+func (c *HTTPGitClient) repoRemoteURL(repoPath string) (string, error) {
+	trimmedRepo := strings.TrimSpace(repoPath)
+	if trimmedRepo == "" {
+		return "", errors.New("repoPath is required")
+	}
+	if strings.HasPrefix(trimmedRepo, "file://") || strings.HasPrefix(trimmedRepo, "http://") || strings.HasPrefix(trimmedRepo, "https://") {
+		return trimmedRepo, nil
+	}
+	if filepath.IsAbs(trimmedRepo) {
+		return trimmedRepo, nil
+	}
+	if c.baseURL == "" {
+		return "", errors.New("HTTPGitClient BaseURL is required for relative repoPath")
+	}
+	cleanRepo := strings.Trim(trimmedRepo, "/")
+	if strings.HasPrefix(c.baseURL, "http://") || strings.HasPrefix(c.baseURL, "https://") {
+		if strings.HasSuffix(cleanRepo, ".git") {
+			return c.baseURL + "/" + cleanRepo, nil
+		}
+		return c.baseURL + "/" + cleanRepo + ".git", nil
+	}
+	if strings.HasPrefix(c.baseURL, "file://") {
+		return c.baseURL + "/" + cleanRepo, nil
+	}
+	return filepath.Join(c.baseURL, cleanRepo), nil
+}
+
+func (c *HTTPGitClient) gitCmd(ctx context.Context, dir string, remoteURL string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, c.gitBinary, args...)
+	cmd.Dir = dir
+	env := append([]string(nil), os.Environ()...)
+	env = append(env, "GIT_TERMINAL_PROMPT=0")
+	if c.token != "" && (strings.HasPrefix(remoteURL, "http://") || strings.HasPrefix(remoteURL, "https://")) {
+		cred := base64.StdEncoding.EncodeToString([]byte(c.tokenUsername + ":" + c.token))
+		env = append(env,
+			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=http.extraHeader",
+			"GIT_CONFIG_VALUE_0=Authorization: Basic "+cred,
+		)
+	}
+	cmd.Env = env
+	return cmd.CombinedOutput()
+}
+
+// TryCleanRebase fetches the working branch and default branch, verifies expectedHeadSHA
+// when provided, performs a conflict-free git rebase onto origin/<defaultBranch>, and pushes
+// using --force-with-lease=<branch>:<expectedHeadSHA>.
+func (c *HTTPGitClient) TryCleanRebase(ctx context.Context, repoPath, branch, expectedHeadSHA, _ string) (converge.RebaseResult, error) {
+	br := strings.TrimPrefix(strings.TrimSpace(branch), "refs/heads/")
+	if br == "" || strings.HasPrefix(br, "-") {
+		return converge.RebaseResult{}, fmt.Errorf("invalid branch name %q", branch)
+	}
+	if br == c.defaultBranch || br == "main" || br == "master" {
+		return converge.RebaseResult{}, fmt.Errorf("refusing to rebase protected branch %q", br)
+	}
+	remoteURL, err := c.repoRemoteURL(repoPath)
+	if err != nil {
+		return converge.RebaseResult{}, err
+	}
+
+	tmpDir, err := os.MkdirTemp("", "converge-rebase-*")
+	if err != nil {
+		return converge.RebaseResult{}, fmt.Errorf("create rebase temp dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	if out, err := c.gitCmd(ctx, tmpDir, remoteURL, "init", "-q"); err != nil {
+		return converge.RebaseResult{}, fmt.Errorf("git init: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	if out, err := c.gitCmd(ctx, tmpDir, remoteURL, "remote", "add", "origin", remoteURL); err != nil {
+		return converge.RebaseResult{}, fmt.Errorf("git remote add: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	fetchArgs := []string{
+		"fetch", "-q", "--no-tags", "origin",
+		fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", c.defaultBranch, c.defaultBranch),
+		fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", br, br),
+	}
+	if out, err := c.gitCmd(ctx, tmpDir, remoteURL, fetchArgs...); err != nil {
+		return converge.RebaseResult{}, fmt.Errorf("git fetch: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+
+	mainRef := "refs/remotes/origin/" + c.defaultBranch
+	branchRef := "refs/remotes/origin/" + br
+	newMainBytes, err := c.gitCmd(ctx, tmpDir, remoteURL, "rev-parse", mainRef)
+	if err != nil {
+		return converge.RebaseResult{}, fmt.Errorf("rev-parse %s: %w: %s", mainRef, err, strings.TrimSpace(string(newMainBytes)))
+	}
+	newMain := strings.TrimSpace(string(newMainBytes))
+
+	branchHeadBytes, err := c.gitCmd(ctx, tmpDir, remoteURL, "rev-parse", branchRef)
+	if err != nil {
+		return converge.RebaseResult{}, fmt.Errorf("rev-parse %s: %w: %s", branchRef, err, strings.TrimSpace(string(branchHeadBytes)))
+	}
+	branchHead := strings.TrimSpace(string(branchHeadBytes))
+
+	expHead := strings.TrimSpace(expectedHeadSHA)
+	if expHead != "" && branchHead != expHead {
+		return converge.RebaseResult{
+			Rebased: false,
+			Reason:  "head_sha_stale",
+		}, nil
+	}
+
+	if out, err := c.gitCmd(ctx, tmpDir, remoteURL, "config", "user.name", c.authorName); err != nil {
+		return converge.RebaseResult{}, fmt.Errorf("git config user.name: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	if out, err := c.gitCmd(ctx, tmpDir, remoteURL, "config", "user.email", c.authorEmail); err != nil {
+		return converge.RebaseResult{}, fmt.Errorf("git config user.email: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	if out, err := c.gitCmd(ctx, tmpDir, remoteURL, "checkout", "-q", "-B", br, branchRef); err != nil {
+		return converge.RebaseResult{}, fmt.Errorf("git checkout: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+
+	if _, err := c.gitCmd(ctx, tmpDir, remoteURL, "rebase", mainRef); err != nil {
+		_, _ = c.gitCmd(ctx, tmpDir, remoteURL, "rebase", "--abort")
+		return converge.RebaseResult{
+			Rebased:     false,
+			HasConflict: true,
+			Reason:      "rebase_conflict",
+		}, nil
+	}
+
+	newHeadBytes, err := c.gitCmd(ctx, tmpDir, remoteURL, "rev-parse", "HEAD")
+	if err != nil {
+		return converge.RebaseResult{}, fmt.Errorf("rev-parse HEAD: %w: %s", err, strings.TrimSpace(string(newHeadBytes)))
+	}
+	newHead := strings.TrimSpace(string(newHeadBytes))
+
+	if newHead == branchHead {
+		return converge.RebaseResult{
+			Rebased:    false,
+			NewHeadSHA: newHead,
+			NewMainSHA: newMain,
+			Reason:     "already_up_to_date",
+		}, nil
+	}
+
+	leaseSHA := expHead
+	if leaseSHA == "" {
+		leaseSHA = branchHead
+	}
+	pushArgs := []string{
+		"push", "-q",
+		fmt.Sprintf("--force-with-lease=%s:%s", br, leaseSHA),
+		"origin",
+		fmt.Sprintf("HEAD:refs/heads/%s", br),
+	}
+	if out, err := c.gitCmd(ctx, tmpDir, remoteURL, pushArgs...); err != nil {
+		return converge.RebaseResult{
+			Rebased: false,
+			Reason:  "push_failed",
+		}, fmt.Errorf("git push --force-with-lease: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+
+	return converge.RebaseResult{
+		Rebased:    true,
+		NewHeadSHA: newHead,
+		NewMainSHA: newMain,
+		Reason:     "rebased",
+	}, nil
 }

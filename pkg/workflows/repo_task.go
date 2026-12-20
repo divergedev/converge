@@ -13,7 +13,9 @@ import (
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/driver"
 	"github.com/divergedev/converge/pkg/index"
+	"github.com/divergedev/converge/pkg/repair"
 )
 
 const (
@@ -54,8 +56,10 @@ type RepoTaskInput struct {
 	NotProvenNotes     []string                  `json:"notProvenNotes,omitempty"`
 	DependsOnChanges   []string                  `json:"dependsOnChanges,omitempty"`
 	ExtraPromptContext string                    `json:"extraPromptContext,omitempty"`
-	AdditionalProofs   []converge.CriterionProof `json:"additionalProofs,omitempty"`
-	TaskQueues         TaskQueues                `json:"taskQueues,omitempty"`
+	AdditionalProofs               []converge.CriterionProof `json:"additionalProofs,omitempty"`
+	TaskQueues                     TaskQueues                `json:"taskQueues,omitempty"`
+	AllowHighAssuranceAutoEscalate bool                      `json:"allowHighAssuranceAutoEscalate,omitempty"`
+	EscalationRungs                []driver.EscalationRung  `json:"escalationRungs,omitempty"`
 }
 
 // RepoTaskResult captures the terminal outcome of RepoTaskWorkflow.
@@ -159,6 +163,116 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	if err := workflow.SetQueryHandler(ctx, QueryTaskState, func() (TaskStateSnapshot, error) {
 		return snap, nil
 	}); err != nil {
+		return RepoTaskResult{}, err
+	}
+
+	var (
+		dispatchSeq            int
+		pendingSteers          []string
+		appliedSteers          []string
+		nextBuildIsPreempt     bool
+	)
+
+	updPauseCh := workflow.NewBufferedChannel(ctx, 16)
+	updResumeCh := workflow.NewBufferedChannel(ctx, 16)
+	updSteerCh := workflow.NewBufferedChannel(ctx, 16)
+	updAbortCh := workflow.NewBufferedChannel(ctx, 16)
+
+	isTaskTerminal := func(state string) bool {
+		switch state {
+		case "MERGED", "ESCALATED", "CANCELLED", "FAILED":
+			return true
+		default:
+			return false
+		}
+	}
+
+	if err := workflow.SetUpdateHandlerWithOptions(
+		ctx,
+		UpdateTaskControl,
+		func(_ workflow.Context, req TaskControlUpdateRequest) (TaskControlUpdateResponse, error) {
+			action := strings.ToLower(strings.TrimSpace(req.Action))
+			switch action {
+			case "pause":
+				updPauseCh.SendAsync(PauseSignal{
+					Reason: req.Reason,
+					Actor:  req.Actor,
+				})
+			case "resume":
+				updResumeCh.SendAsync(ResumeSignal{
+					Reason:          req.Reason,
+					Actor:           req.Actor,
+					Instructions:    req.Instructions,
+					ExpectedHeadSHA: req.ExpectedHeadSHA,
+				})
+			case "steer":
+				updSteerCh.SendAsync(TaskSteerSignal{
+					Instructions:       req.Instructions,
+					ExpectedHeadSHA:    req.ExpectedHeadSHA,
+					Actor:              req.Actor,
+					PreemptCurrent:     req.PreemptCurrent,
+					PreserveCheckpoint: req.PreserveCheckpoint,
+				})
+			case "abort":
+				updAbortCh.SendAsync(AbortSignal{
+					Reason: req.Reason,
+					Actor:  req.Actor,
+				})
+			}
+			return TaskControlUpdateResponse{
+				Accepted:    true,
+				State:       snap.State,
+				HeadSHA:     snap.HeadSHA,
+				Attempt:     snap.Attempts,
+				DispatchSeq: dispatchSeq,
+			}, nil
+		},
+		workflow.UpdateHandlerOptions{
+			Validator: func(_ workflow.Context, req TaskControlUpdateRequest) error {
+				if isTaskTerminal(snap.State) {
+					return temporal.NewNonRetryableApplicationError(
+						fmt.Sprintf("task is in terminal state %s", snap.State),
+						UpdateErrInvalidState,
+						nil,
+					)
+				}
+				switch strings.ToLower(strings.TrimSpace(req.Action)) {
+				case "pause":
+					if snap.State == "PAUSED" {
+						return temporal.NewNonRetryableApplicationError("task is already paused", UpdateErrAlreadyPaused, nil)
+					}
+				case "resume":
+					if snap.State != "PAUSED" {
+						return temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("cannot resume task in state %s", snap.State),
+							UpdateErrInvalidState,
+							nil,
+						)
+					}
+				case "steer":
+					if strings.TrimSpace(req.Instructions) == "" {
+						return temporal.NewNonRetryableApplicationError("steer instructions are required", UpdateErrInvalidState, nil)
+					}
+					if expected := strings.TrimSpace(req.ExpectedHeadSHA); expected != "" && snap.HeadSHA != "" && expected != snap.HeadSHA {
+						return temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("expected head SHA %s does not match current %s", expected, snap.HeadSHA),
+							UpdateErrHeadSHAStale,
+							nil,
+						)
+					}
+				case "abort":
+					// Allowed in any non-terminal state.
+				default:
+					return temporal.NewNonRetryableApplicationError(
+						fmt.Sprintf("unsupported task control action %q", req.Action),
+						UpdateErrInvalidState,
+						nil,
+					)
+				}
+				return nil
+			},
+		},
+	); err != nil {
 		return RepoTaskResult{}, err
 	}
 
@@ -340,12 +454,8 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	}
 	attemptLimit := maxAttempts
 	hardMaxAttempts := maxAttempts + 2
-	var (
-		dispatchSeq            int
-		pendingSteers          []string
-		appliedSteers          []string
-		nextBuildIsPreempt     bool
-	)
+	outerLoopVer := workflow.GetVersion(ctx, "repo-task-outer-loop-v1", workflow.DefaultVersion, 1)
+	outerLoopEnabled := outerLoopVer != workflow.DefaultVersion
 
 	acceptSteer := func(sig TaskSteerSignal) bool {
 		instr := strings.TrimSpace(sig.Instructions)
@@ -372,11 +482,11 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			return "", ""
 		}
 		var sigAbort AbortSignal
-		if abortCh.ReceiveAsync(&sigAbort) {
+		if abortCh.ReceiveAsync(&sigAbort) || updAbortCh.ReceiveAsync(&sigAbort) {
 			return "abort", strings.TrimSpace(sigAbort.Reason)
 		}
 		var sigPause PauseSignal
-		if pauseCh.ReceiveAsync(&sigPause) {
+		if pauseCh.ReceiveAsync(&sigPause) || updPauseCh.ReceiveAsync(&sigPause) {
 			r := strings.TrimSpace(sigPause.Reason)
 			if r == "" {
 				r = "operator_pause"
@@ -384,7 +494,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			return "pause", r
 		}
 		var sigSteer TaskSteerSignal
-		if steerCh.ReceiveAsync(&sigSteer) {
+		if steerCh.ReceiveAsync(&sigSteer) || updSteerCh.ReceiveAsync(&sigSteer) {
 			if acceptSteer(sigSteer) {
 				return "steer", "operator_steer"
 			}
@@ -415,7 +525,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		)
 		for !resumed && !aborted && !timedOut {
 			sel := workflow.NewSelector(ctx)
-			sel.AddReceive(resumeCh, func(c workflow.ReceiveChannel, _ bool) {
+			handleResume := func(c workflow.ReceiveChannel, _ bool) {
 				var sig ResumeSignal
 				c.Receive(ctx, &sig)
 				if instr := strings.TrimSpace(sig.Instructions); instr != "" {
@@ -424,18 +534,24 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					}
 				}
 				resumed = true
-			})
-			sel.AddReceive(steerCh, func(c workflow.ReceiveChannel, _ bool) {
+			}
+			handleSteer := func(c workflow.ReceiveChannel, _ bool) {
 				var sig TaskSteerSignal
 				c.Receive(ctx, &sig)
 				acceptSteer(sig)
-			})
-			sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
+			}
+			handleAbort := func(c workflow.ReceiveChannel, _ bool) {
 				var sig AbortSignal
 				c.Receive(ctx, &sig)
 				aborted = true
 				abortReason = strings.TrimSpace(sig.Reason)
-			})
+			}
+			sel.AddReceive(resumeCh, handleResume)
+			sel.AddReceive(updResumeCh, handleResume)
+			sel.AddReceive(steerCh, handleSteer)
+			sel.AddReceive(updSteerCh, handleSteer)
+			sel.AddReceive(abortCh, handleAbort)
+			sel.AddReceive(updAbortCh, handleAbort)
 			sel.AddFuture(pauseTimer, func(f workflow.Future) {
 				if f.Get(ctx, nil) == nil {
 					timedOut = true
@@ -599,12 +715,14 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 				c.Receive(ctx, &grant)
 				gotGrant = true
 			})
-			sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
+			handleAbort := func(c workflow.ReceiveChannel, _ bool) {
 				var sig AbortSignal
 				c.Receive(ctx, &sig)
 				aborted = true
 				abortReason = sig.Reason
-			})
+			}
+			sel.AddReceive(abortCh, handleAbort)
+			sel.AddReceive(updAbortCh, handleAbort)
 			sel.AddFuture(timer, func(f workflow.Future) {
 				if f.Get(ctx, nil) == nil {
 					timedOut = true
@@ -694,7 +812,186 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		hasReview         bool
 		ciPassed          bool
 		ciSourceSHA       string
+		activeDriver      = in.Order.Driver
+		activeModel       = in.Model
+		activeRungID      string
+		stuckDet          = repair.NewStuckLoopDetector(2)
+		rebaseGuard       = NewRebaseGuard(DefaultMaxRebases)
 	)
+	var ladder *driver.EscalationLadder
+	if len(in.EscalationRungs) > 0 {
+		if custom, err := driver.NewEscalationLadder(in.EscalationRungs); err == nil {
+			ladder = custom
+		}
+	}
+	if ladder == nil {
+		ladder = driver.DefaultLadder()
+	}
+
+	type ciWaitOutcome struct {
+		aborted            bool
+		abortMsg           string
+		steeredInPublished bool
+		ciDiag             string
+		failDigest         string
+		termRes            *RepoTaskResult
+	}
+
+	waitForCIAndReview := func(attempt int) (ciWaitOutcome, error) {
+		var out ciWaitOutcome
+		ciFinished := false
+		ciPassed = false
+		hasReview = false
+		ciRetriedThisAttempt := false
+		useTransientCIRetry := workflow.GetVersion(ctx, "repo-task-transient-ci-retry", workflow.DefaultVersion, 1) != workflow.DefaultVersion
+
+		for {
+			ciFinished = false
+			ciPassed = false
+			hasReview = false
+			out.ciDiag = ""
+			out.failDigest = ""
+			pausedInPublished := false
+			pubPauseReason := ""
+
+			verifyDeadlineCtx, cancelVerifyDeadline := workflow.WithCancel(ctx)
+			verifyDeadlineTimer := workflow.NewTimer(verifyDeadlineCtx, verifyTimeout)
+
+			for (!ciFinished || (ciPassed && !hasReview)) && !out.aborted && !pausedInPublished && !out.steeredInPublished {
+				pollCtx, cancelPoll := workflow.WithCancel(ctx)
+				pollTimer := workflow.NewTimer(pollCtx, pollInterval)
+
+				sel := workflow.NewSelector(ctx)
+				sel.AddReceive(ciCh, func(c workflow.ReceiveChannel, _ bool) {
+					var sig CIResultSignal
+					c.Receive(ctx, &sig)
+					cancelPoll()
+					if sig.HeadSHA == "" || sig.HeadSHA == snap.HeadSHA {
+						ciFinished = true
+						ciPassed = sig.Passed
+						if sig.SourceSHA != "" {
+							ciSourceSHA = sig.SourceSHA
+						} else {
+							ciSourceSHA = snap.HeadSHA
+						}
+						out.ciDiag = sig.Diagnostic
+						out.failDigest = sig.FailureDigest
+					}
+				})
+				sel.AddReceive(reviewCh, func(c workflow.ReceiveChannel, _ bool) {
+					var sig ReviewVerdictSignal
+					c.Receive(ctx, &sig)
+					cancelPoll()
+					if sig.Decision.ApprovedSHA == "" || sig.Decision.ApprovedSHA == snap.HeadSHA {
+						reviewDecision = sig.Decision
+						if reviewDecision.ApprovedSHA == "" {
+							reviewDecision.ApprovedSHA = snap.HeadSHA
+						}
+						hasReview = true
+					}
+				})
+				handleAbort := func(c workflow.ReceiveChannel, _ bool) {
+					var sig AbortSignal
+					c.Receive(ctx, &sig)
+					cancelPoll()
+					out.aborted = true
+					out.abortMsg = sig.Reason
+				}
+				sel.AddReceive(abortCh, handleAbort)
+				sel.AddReceive(updAbortCh, handleAbort)
+				if liveControlEnabled {
+					handlePause := func(c workflow.ReceiveChannel, _ bool) {
+						var sig PauseSignal
+						c.Receive(ctx, &sig)
+						cancelPoll()
+						pausedInPublished = true
+						pubPauseReason = strings.TrimSpace(sig.Reason)
+					}
+					handleSteer := func(c workflow.ReceiveChannel, _ bool) {
+						var sig TaskSteerSignal
+						c.Receive(ctx, &sig)
+						if acceptSteer(sig) {
+							cancelPoll()
+							out.steeredInPublished = true
+						}
+					}
+					sel.AddReceive(pauseCh, handlePause)
+					sel.AddReceive(updPauseCh, handlePause)
+					sel.AddReceive(steerCh, handleSteer)
+					sel.AddReceive(updSteerCh, handleSteer)
+				}
+				sel.AddFuture(pollTimer, func(f workflow.Future) {
+					if f.Get(ctx, nil) != nil {
+						return
+					}
+					var polled activities.ChangeStatusResult
+					if err := workflow.ExecuteActivity(vcsCtx, actRef.PollChangeStatus, activities.PollChangeStatusRequest{
+						RepoPath: in.RepoPath,
+						ChangeID: snap.ChangeID,
+					}).Get(ctx, &polled); err == nil {
+						if polled.CIFinished {
+							ciFinished = true
+							ciPassed = polled.CIGreen
+							out.ciDiag = polled.CIDiagnostic
+							out.failDigest = polled.CIFailureDigest
+							if polled.LiveMergeState.CISourceSHA != "" {
+								ciSourceSHA = polled.LiveMergeState.CISourceSHA
+							} else {
+								ciSourceSHA = snap.HeadSHA
+							}
+						}
+						if polled.HasReviewDecision {
+							reviewDecision = polled.Review
+							hasReview = true
+						}
+					}
+				})
+				sel.AddFuture(verifyDeadlineTimer, func(f workflow.Future) {
+					if f.Get(ctx, nil) == nil {
+						cancelPoll()
+						out.aborted = true
+						out.abortMsg = "verification_timeout"
+					}
+				})
+				sel.AddReceive(ctx.Done(), func(c workflow.ReceiveChannel, _ bool) {
+					c.Receive(ctx, nil)
+					cancelPoll()
+					out.aborted = true
+					out.abortMsg = "workflow_cancelled"
+				})
+				sel.Select(ctx)
+			}
+			cancelVerifyDeadline()
+
+			if pausedInPublished {
+				if termRes, err := waitWhilePaused("PUBLISHED", attempt, pubPauseReason); err != nil {
+					return out, err
+				} else if termRes != nil {
+					out.termRes = termRes
+					return out, nil
+				}
+				if len(pendingSteers) > 0 {
+					out.steeredInPublished = true
+					break
+				}
+				continue
+			}
+			if out.aborted || out.steeredInPublished || ciPassed || !useTransientCIRetry || ciRetriedThisAttempt {
+				break
+			}
+			var retried bool
+			retryErr := workflow.ExecuteActivity(vcsCtx, actRef.TryRetryTransientCI, activities.RetryTransientCIRequest{
+				RepoPath: in.RepoPath,
+				ChangeID: snap.ChangeID,
+				HeadSHA:  snap.HeadSHA,
+			}).Get(ctx, &retried)
+			if retryErr != nil || !retried {
+				break
+			}
+			ciRetriedThisAttempt = true
+		}
+		return out, nil
+	}
 
 	startAttempt := 1
 taskLoop:
@@ -704,7 +1001,7 @@ taskLoop:
 
 			if liveControlEnabled {
 				var sigPause PauseSignal
-				if pauseCh.ReceiveAsync(&sigPause) {
+				if pauseCh.ReceiveAsync(&sigPause) || updPauseCh.ReceiveAsync(&sigPause) {
 					fromState := snap.State
 					if fromState == "" || fromState == "PAUSED" {
 						fromState = "INIT"
@@ -760,7 +1057,7 @@ taskLoop:
 				resumedInBuild = false
 
 				sbCtx, cancelSB := workflow.WithCancel(sandboxCtx)
-				sbFuture := workflow.ExecuteActivity(sbCtx, actRef.ExecuteSandbox, converge.SandboxRequest{
+				sbReq := converge.SandboxRequest{
 					RunID:          in.Order.RunID,
 					Attempt:        attempt,
 					DispatchSeq:    dispatchSeq,
@@ -770,11 +1067,18 @@ taskLoop:
 					UploadPatchURL: ws.UploadPatchURL,
 					UploadMetaURL:  ws.UploadMetaURL,
 					CodemodOnly:    in.CodemodOnly,
-					Driver:         in.Order.Driver,
-					Model:          in.Model,
+					Driver:         activeDriver,
+					Model:          activeModel,
 					PoolRef:        in.SandboxPoolRef,
+					Priority:       in.Order.Priority,
 					Command:        buildAttemptCommandWithSteers(in, lastDiagnostic, attempt, appliedSteers),
-				})
+				}
+				if !in.CodemodOnly && strings.TrimSpace(policy.SandboxPreverifyCmd) != "" {
+					sbReq.PreverifyCmd = strings.TrimSpace(policy.SandboxPreverifyCmd)
+					sbReq.PreverifyMaxIterations = 2
+					sbReq.PreverifyTimeoutSeconds = 180
+				}
+				sbFuture := workflow.ExecuteActivity(sbCtx, actRef.ExecuteSandbox, sbReq)
 
 				sbRes = converge.SandboxResult{}
 				sbErr = nil
@@ -794,24 +1098,26 @@ taskLoop:
 						sbSettled = true
 					})
 					if !sbCanceled {
-						sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
+						handleAbort := func(c workflow.ReceiveChannel, _ bool) {
 							var sig AbortSignal
 							c.Receive(ctx, &sig)
 							sbAborted = true
 							sbCanceled = true
 							sbAbortWhy = strings.TrimSpace(sig.Reason)
 							cancelSB()
-						})
+						}
+						sel.AddReceive(abortCh, handleAbort)
+						sel.AddReceive(updAbortCh, handleAbort)
 						if liveControlEnabled {
-							sel.AddReceive(pauseCh, func(c workflow.ReceiveChannel, _ bool) {
+							handlePause := func(c workflow.ReceiveChannel, _ bool) {
 								var sig PauseSignal
 								c.Receive(ctx, &sig)
 								sbPaused = true
 								sbCanceled = true
 								sbPauseReason = strings.TrimSpace(sig.Reason)
 								cancelSB()
-							})
-							sel.AddReceive(steerCh, func(c workflow.ReceiveChannel, _ bool) {
+							}
+							handleSteer := func(c workflow.ReceiveChannel, _ bool) {
 								var sig TaskSteerSignal
 								c.Receive(ctx, &sig)
 								if acceptSteer(sig) && sig.PreemptCurrent {
@@ -819,7 +1125,11 @@ taskLoop:
 									sbCanceled = true
 									cancelSB()
 								}
-							})
+							}
+							sel.AddReceive(pauseCh, handlePause)
+							sel.AddReceive(updPauseCh, handlePause)
+							sel.AddReceive(steerCh, handleSteer)
+							sel.AddReceive(updSteerCh, handleSteer)
 						}
 						sel.AddReceive(ctx.Done(), func(c workflow.ReceiveChannel, _ bool) {
 							c.Receive(ctx, nil)
@@ -1042,154 +1352,18 @@ taskLoop:
 			emitTrace(shortCtx, "CommitPublishMR", "PUBLISHED", attempt, epoch)
 
 			// Wait for authoritative CI + independent judge verdict (signals + polling fallback).
-			ciFinished := false
-			ciPassed = false
-			hasReview = false
-			var ciDiag, failDigest string
-			aborted := false
-			abortMsg := ""
-			steeredInPublished := false
-			ciRetriedThisAttempt := false
-			useTransientCIRetry := workflow.GetVersion(ctx, "repo-task-transient-ci-retry", workflow.DefaultVersion, 1) != workflow.DefaultVersion
-
-			for {
-				ciFinished = false
-				ciPassed = false
-				hasReview = false
-				ciDiag = ""
-				failDigest = ""
-				pausedInPublished := false
-				pubPauseReason := ""
-
-				verifyDeadlineCtx, cancelVerifyDeadline := workflow.WithCancel(ctx)
-				verifyDeadlineTimer := workflow.NewTimer(verifyDeadlineCtx, verifyTimeout)
-
-				for (!ciFinished || (ciPassed && !hasReview)) && !aborted && !pausedInPublished && !steeredInPublished {
-					pollCtx, cancelPoll := workflow.WithCancel(ctx)
-					pollTimer := workflow.NewTimer(pollCtx, pollInterval)
-
-					sel := workflow.NewSelector(ctx)
-					sel.AddReceive(ciCh, func(c workflow.ReceiveChannel, _ bool) {
-						var sig CIResultSignal
-						c.Receive(ctx, &sig)
-						cancelPoll()
-						if sig.HeadSHA == "" || sig.HeadSHA == snap.HeadSHA {
-							ciFinished = true
-							ciPassed = sig.Passed
-							if sig.SourceSHA != "" {
-								ciSourceSHA = sig.SourceSHA
-							} else {
-								ciSourceSHA = snap.HeadSHA
-							}
-							ciDiag = sig.Diagnostic
-							failDigest = sig.FailureDigest
-						}
-					})
-					sel.AddReceive(reviewCh, func(c workflow.ReceiveChannel, _ bool) {
-						var sig ReviewVerdictSignal
-						c.Receive(ctx, &sig)
-						cancelPoll()
-						if sig.Decision.ApprovedSHA == "" || sig.Decision.ApprovedSHA == snap.HeadSHA {
-							reviewDecision = sig.Decision
-							if reviewDecision.ApprovedSHA == "" {
-								reviewDecision.ApprovedSHA = snap.HeadSHA
-							}
-							hasReview = true
-						}
-					})
-					sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
-						var sig AbortSignal
-						c.Receive(ctx, &sig)
-						cancelPoll()
-						aborted = true
-						abortMsg = sig.Reason
-					})
-					if liveControlEnabled {
-						sel.AddReceive(pauseCh, func(c workflow.ReceiveChannel, _ bool) {
-							var sig PauseSignal
-							c.Receive(ctx, &sig)
-							cancelPoll()
-							pausedInPublished = true
-							pubPauseReason = strings.TrimSpace(sig.Reason)
-						})
-						sel.AddReceive(steerCh, func(c workflow.ReceiveChannel, _ bool) {
-							var sig TaskSteerSignal
-							c.Receive(ctx, &sig)
-							if acceptSteer(sig) {
-								cancelPoll()
-								steeredInPublished = true
-							}
-						})
-					}
-					sel.AddFuture(pollTimer, func(f workflow.Future) {
-						if f.Get(ctx, nil) != nil {
-							return
-						}
-						var polled activities.ChangeStatusResult
-						if err := workflow.ExecuteActivity(vcsCtx, actRef.PollChangeStatus, activities.PollChangeStatusRequest{
-							RepoPath: in.RepoPath,
-							ChangeID: snap.ChangeID,
-						}).Get(ctx, &polled); err == nil {
-							if polled.CIFinished {
-								ciFinished = true
-								ciPassed = polled.CIGreen
-								ciDiag = polled.CIDiagnostic
-								failDigest = polled.CIFailureDigest
-								if polled.LiveMergeState.CISourceSHA != "" {
-									ciSourceSHA = polled.LiveMergeState.CISourceSHA
-								} else {
-									ciSourceSHA = snap.HeadSHA
-								}
-							}
-							if polled.HasReviewDecision {
-								reviewDecision = polled.Review
-								hasReview = true
-							}
-						}
-					})
-					sel.AddFuture(verifyDeadlineTimer, func(f workflow.Future) {
-						if f.Get(ctx, nil) == nil {
-							cancelPoll()
-							aborted = true
-							abortMsg = "verification_timeout"
-						}
-					})
-					sel.AddReceive(ctx.Done(), func(c workflow.ReceiveChannel, _ bool) {
-						c.Receive(ctx, nil)
-						cancelPoll()
-						aborted = true
-						abortMsg = "workflow_cancelled"
-					})
-					sel.Select(ctx)
-				}
-				cancelVerifyDeadline()
-
-				if pausedInPublished {
-					if termRes, err := waitWhilePaused("PUBLISHED", attempt, pubPauseReason); err != nil {
-						return RepoTaskResult{}, err
-					} else if termRes != nil {
-						return *termRes, nil
-					}
-					if len(pendingSteers) > 0 {
-						steeredInPublished = true
-						break
-					}
-					continue
-				}
-				if aborted || steeredInPublished || ciPassed || !useTransientCIRetry || ciRetriedThisAttempt {
-					break
-				}
-				var retried bool
-				retryErr := workflow.ExecuteActivity(vcsCtx, actRef.TryRetryTransientCI, activities.RetryTransientCIRequest{
-					RepoPath: in.RepoPath,
-					ChangeID: snap.ChangeID,
-					HeadSHA:  snap.HeadSHA,
-				}).Get(ctx, &retried)
-				if retryErr != nil || !retried {
-					break
-				}
-				ciRetriedThisAttempt = true
+			waitOut, waitErr := waitForCIAndReview(attempt)
+			if waitErr != nil {
+				return RepoTaskResult{}, waitErr
 			}
+			if waitOut.termRes != nil {
+				return *waitOut.termRes, nil
+			}
+			aborted := waitOut.aborted
+			abortMsg := waitOut.abortMsg
+			steeredInPublished := waitOut.steeredInPublished
+			ciDiag := waitOut.ciDiag
+			failDigest := waitOut.failDigest
 
 			if aborted {
 				traceCtx := shortCtx
@@ -1247,182 +1421,125 @@ taskLoop:
 				break
 			}
 
-			// CI failed on this attempt: circuit-break identical failure hashes or retry.
+			// CI failed on this attempt: circuit-break identical failure hashes, auto-escalate if policy allows, or retry.
 			lastDiagnostic = ciDiag
-			if failDigest != "" && failDigest == lastFailureDigest {
+			stuck := false
+			if strings.TrimSpace(ciDiag) != "" {
+				_, stuck = stuckDet.Record(repair.FailurePacket{
+					RunID:      in.Order.RunID,
+					Attempt:    attempt,
+					Job:        "ci",
+					Diagnostic: ciDiag,
+				})
+			}
+			if stuck || (failDigest != "" && failDigest == lastFailureDigest) {
+				if outerLoopEnabled &&
+					policy.AutoEscalateOnStuck &&
+					(in.EffectiveTier != converge.AutonomyTier3HighAssurance || in.AllowHighAssuranceAutoEscalate) &&
+					attempt < attemptLimit {
+					if nextRung, ok := ladder.NextRung(activeRungID, activeDriver, activeModel); ok {
+						withinBudget := (in.Order.BudgetCentsUSD <= 0 || proof.SpendCentsUSD < in.Order.BudgetCentsUSD) &&
+							(nextRung.DefaultBudgetCentsUSD <= 0 || in.Order.BudgetCentsUSD <= 0 || int(nextRung.DefaultBudgetCentsUSD) <= in.Order.BudgetCentsUSD)
+						if withinBudget {
+							activeDriver = nextRung.Driver
+							activeModel = nextRung.Model
+							activeRungID = nextRung.ID
+							lastFailureDigest = ""
+							stuckDet = repair.NewStuckLoopDetector(2)
+							emitTrace(shortCtx, "AutoEscalateStuckLoop", snap.State, attempt, 0)
+							continue
+						}
+					}
+				}
 				break
 			}
 			lastFailureDigest = failDigest
 		}
 
-		if !ciPassed {
-			if in.EffectiveTier == converge.AutonomyTier0Automated && snap.ChangeID != "" {
-				_ = workflow.ExecuteActivity(vcsCloseCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
-					RepoPath: in.RepoPath,
-					ChangeID: snap.ChangeID,
-					Branch:   branchForCleanup(workingBranch),
-					Reason:   "tier0_ci_failed_consolidated_to_digest",
-				}).Get(ctx, nil)
+	verifyAndMergeLoop:
+		for {
+			if !ciPassed {
+				if in.EffectiveTier == converge.AutonomyTier0Automated && snap.ChangeID != "" {
+					_ = workflow.ExecuteActivity(vcsCloseCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
+						RepoPath: in.RepoPath,
+						ChangeID: snap.ChangeID,
+						Branch:   branchForCleanup(workingBranch),
+						Reason:   "tier0_ci_failed_consolidated_to_digest",
+					}).Get(ctx, nil)
+					snap.State = "ESCALATED"
+					emitTrace(shortCtx, "EscalateDraft", "ESCALATED", snap.Attempts, 0)
+					res = RepoTaskResult{
+						RunID:    in.Order.RunID,
+						RepoPath: in.RepoPath,
+						Outcome:  "FAILED",
+						ChangeID: snap.ChangeID,
+						HeadSHA:  snap.HeadSHA,
+						Attempts: snap.Attempts,
+						Reason:   fmt.Sprintf("ci_failed:%s", lastFailureDigest),
+						Proof:    proof,
+					}
+					return res, nil
+				}
+				if snap.ChangeID != "" {
+					_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+						RepoPath:    in.RepoPath,
+						ChangeID:    snap.ChangeID,
+						ReviewerIDs: in.ReviewerIDs,
+					}).Get(ctx, nil)
+				}
 				snap.State = "ESCALATED"
 				emitTrace(shortCtx, "EscalateDraft", "ESCALATED", snap.Attempts, 0)
 				res = RepoTaskResult{
 					RunID:    in.Order.RunID,
 					RepoPath: in.RepoPath,
-					Outcome:  "FAILED",
+					Outcome:  "ESCALATED",
 					ChangeID: snap.ChangeID,
 					HeadSHA:  snap.HeadSHA,
 					Attempts: snap.Attempts,
-					Reason:   fmt.Sprintf("ci_failed:%s", lastFailureDigest),
+					Reason:   "ci_failed_human_takeover",
 					Proof:    proof,
 				}
 				return res, nil
 			}
-			if snap.ChangeID != "" {
-				_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
-					RepoPath:    in.RepoPath,
-					ChangeID:    snap.ChangeID,
-					ReviewerIDs: in.ReviewerIDs,
-				}).Get(ctx, nil)
-			}
-			snap.State = "ESCALATED"
-			emitTrace(shortCtx, "EscalateDraft", "ESCALATED", snap.Attempts, 0)
-			res = RepoTaskResult{
-				RunID:    in.Order.RunID,
+
+			var ciProofs []converge.CriterionProof
+			if err := workflow.ExecuteActivity(vcsCtx, actRef.CollectCIProofs, activities.CollectCIProofsRequest{
 				RepoPath: in.RepoPath,
-				Outcome:  "ESCALATED",
 				ChangeID: snap.ChangeID,
 				HeadSHA:  snap.HeadSHA,
-				Attempts: snap.Attempts,
-				Reason:   "ci_failed_human_takeover",
-				Proof:    proof,
+			}).Get(ctx, &ciProofs); err == nil && len(ciProofs) > 0 {
+				proof.Results = append(proof.Results, ciProofs...)
 			}
-			return res, nil
-		}
 
-		var ciProofs []converge.CriterionProof
-		if err := workflow.ExecuteActivity(vcsCtx, actRef.CollectCIProofs, activities.CollectCIProofsRequest{
-			RepoPath: in.RepoPath,
-			ChangeID: snap.ChangeID,
-			HeadSHA:  snap.HeadSHA,
-		}).Get(ctx, &ciProofs); err == nil && len(ciProofs) > 0 {
-			proof.Results = append(proof.Results, ciProofs...)
-		}
-
-		if snap.ChangeID != "" {
-			_ = workflow.ExecuteActivity(vcsCtx, actRef.UpdateChangeBody, activities.UpdateChangeBodyRequest{
-				RepoPath: in.RepoPath,
-				ChangeID: snap.ChangeID,
-				Body:     FormatProofDescription(in, proof),
-			}).Get(ctx, nil)
-		}
-
-		emitTrace(shortCtx, "RecordReview", "PUBLISHED", snap.Attempts, 0)
-
-		// Re-check AutoMergePaused before acquiring the merge write lease.
-		if err := workflow.ExecuteActivity(shortCtx, actRef.CheckControlFlags).Get(ctx, &flags); err != nil {
-			return RepoTaskResult{}, err
-		}
-
-		wantAutoMerge := in.EffectiveTier == converge.AutonomyTier0Automated &&
-			in.Order.AllowAutoMerge &&
-			policy.AllowAutoMerge &&
-			!flags.AutoMergePaused
-
-		if wantAutoMerge {
-			if liveControlEnabled {
-				drainAct, drainWhy := drainControlSignalsBeforeMerge()
-				if drainAct == "abort" {
-					if drainWhy == "" {
-						drainWhy = "operator_abort"
-					}
-					snap.State = "CANCELLED"
-					emitTrace(shortCtx, "CancelRun", "CANCELLED", snap.Attempts, 0)
-					if snap.ChangeID != "" {
-						_ = workflow.ExecuteActivity(vcsCloseCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
-							RepoPath: in.RepoPath,
-							ChangeID: snap.ChangeID,
-							Branch:   branchForCleanup(workingBranch),
-							Reason:   drainWhy,
-						}).Get(vcsCloseCtx, nil)
-					}
-					res = RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "CANCELLED", ChangeID: snap.ChangeID, HeadSHA: snap.HeadSHA, Attempts: snap.Attempts, Reason: drainWhy, Proof: proof}
-					return res, nil
-				}
-				if drainAct == "pause" {
-					if termRes, err := waitWhilePaused("PUBLISHED", snap.Attempts, drainWhy); err != nil {
-						return RepoTaskResult{}, err
-					} else if termRes != nil {
-						return *termRes, nil
-					}
-					if len(pendingSteers) > 0 {
-						drainAct = "steer"
-					} else {
-						if err := workflow.ExecuteActivity(shortCtx, actRef.CheckControlFlags).Get(ctx, &flags); err != nil {
-							return RepoTaskResult{}, err
-						}
-						wantAutoMerge = in.EffectiveTier == converge.AutonomyTier0Automated &&
-							in.Order.AllowAutoMerge &&
-							policy.AllowAutoMerge &&
-							!flags.AutoMergePaused
-					}
-				}
-				if drainAct == "steer" && snap.Attempts < hardMaxAttempts {
-					ciPassed = false
-					ciSourceSHA = ""
-					hasReview = false
-					reviewDecision = converge.ReviewDecision{}
-					lastFailureDigest = ""
-					if !in.CodemodOnly && in.Order.BudgetCentsUSD > 0 {
-						if err := workflow.ExecuteActivity(shortCtx, actRef.RefreshTaskBudget, activities.TaskBudgetRequest{
-							RunID:          in.Order.RunID,
-							BudgetCentsUSD: in.Order.BudgetCentsUSD,
-						}).Get(ctx, nil); err != nil {
-							return RepoTaskResult{}, err
-						}
-					}
-					startAttempt = snap.Attempts + 1
-					if startAttempt > attemptLimit {
-						attemptLimit = startAttempt
-						if attemptLimit > hardMaxAttempts {
-							attemptLimit = hardMaxAttempts
-						}
-					}
-					nextBuildIsPreempt = true
-					continue taskLoop
-				}
+			if snap.ChangeID != "" {
+				_ = workflow.ExecuteActivity(vcsCtx, actRef.UpdateChangeBody, activities.UpdateChangeBodyRequest{
+					RepoPath: in.RepoPath,
+					ChangeID: snap.ChangeID,
+					Body:     FormatProofDescription(in, proof),
+				}).Get(ctx, nil)
 			}
-		}
 
-		if wantAutoMerge {
-			epoch, abortReason, err := acquireLease("MERGING")
-			if err != nil {
-				snap.State = "CANCELLED"
-				emitTrace(shortCtx, "CancelRun", "CANCELLED", snap.Attempts, 0)
-				res = RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "CANCELLED", ChangeID: snap.ChangeID, Attempts: snap.Attempts, Reason: abortReason, Proof: proof}
-				return res, nil
-			}
-			snap.State = "MERGING"
-			emitTrace(shortCtx, "BeginAutoMerge", "MERGING", snap.Attempts, epoch)
+			emitTrace(shortCtx, "RecordReview", "PUBLISHED", snap.Attempts, 0)
 
-			var liveState converge.MergeState
-			err = workflow.ExecuteActivity(vcsCtx, actRef.GetLiveMergeState, activities.PollChangeStatusRequest{
-				RepoPath: in.RepoPath,
-				ChangeID: snap.ChangeID,
-			}).Get(ctx, &liveState)
-			if err != nil {
-				releaseLease(ctx)
+			// Re-check AutoMergePaused before acquiring the merge write lease.
+			if err := workflow.ExecuteActivity(shortCtx, actRef.CheckControlFlags).Get(ctx, &flags); err != nil {
 				return RepoTaskResult{}, err
 			}
 
-			if liveControlEnabled {
-				if drainAct, drainWhy := drainControlSignalsBeforeMerge(); drainAct != "" {
-					releaseLease(ctx)
+			wantAutoMerge := in.EffectiveTier == converge.AutonomyTier0Automated &&
+				in.Order.AllowAutoMerge &&
+				policy.AllowAutoMerge &&
+				!flags.AutoMergePaused
+
+			if wantAutoMerge {
+				if liveControlEnabled {
+					drainAct, drainWhy := drainControlSignalsBeforeMerge()
 					if drainAct == "abort" {
 						if drainWhy == "" {
 							drainWhy = "operator_abort"
 						}
 						snap.State = "CANCELLED"
-						emitTrace(shortCtx, "CancelRun", "CANCELLED", snap.Attempts, epoch)
+						emitTrace(shortCtx, "CancelRun", "CANCELLED", snap.Attempts, 0)
 						if snap.ChangeID != "" {
 							_ = workflow.ExecuteActivity(vcsCloseCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
 								RepoPath: in.RepoPath,
@@ -1434,45 +1551,267 @@ taskLoop:
 						res = RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "CANCELLED", ChangeID: snap.ChangeID, HeadSHA: snap.HeadSHA, Attempts: snap.Attempts, Reason: drainWhy, Proof: proof}
 						return res, nil
 					}
-					snap.State = "ESCALATED"
-					emitTrace(shortCtx, "AbortStaleMerge", "ESCALATED", snap.Attempts, epoch)
-					_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
-						RepoPath:    in.RepoPath,
-						ChangeID:    snap.ChangeID,
-						ReviewerIDs: in.ReviewerIDs,
-					}).Get(ctx, nil)
-					res = RepoTaskResult{
-						RunID:    in.Order.RunID,
-						RepoPath: in.RepoPath,
-						Outcome:  "ESCALATED",
-						ChangeID: snap.ChangeID,
-						HeadSHA:  snap.HeadSHA,
-						Attempts: snap.Attempts,
-						Reason:   drainWhy,
-						Proof:    proof,
+					if drainAct == "pause" {
+						if termRes, err := waitWhilePaused("PUBLISHED", snap.Attempts, drainWhy); err != nil {
+							return RepoTaskResult{}, err
+						} else if termRes != nil {
+							return *termRes, nil
+						}
+						if len(pendingSteers) > 0 {
+							drainAct = "steer"
+						} else {
+							if err := workflow.ExecuteActivity(shortCtx, actRef.CheckControlFlags).Get(ctx, &flags); err != nil {
+								return RepoTaskResult{}, err
+							}
+							wantAutoMerge = in.EffectiveTier == converge.AutonomyTier0Automated &&
+								in.Order.AllowAutoMerge &&
+								policy.AllowAutoMerge &&
+								!flags.AutoMergePaused
+						}
 					}
-					return res, nil
+					if drainAct == "steer" && snap.Attempts < hardMaxAttempts {
+						ciPassed = false
+						ciSourceSHA = ""
+						hasReview = false
+						reviewDecision = converge.ReviewDecision{}
+						lastFailureDigest = ""
+						if !in.CodemodOnly && in.Order.BudgetCentsUSD > 0 {
+							if err := workflow.ExecuteActivity(shortCtx, actRef.RefreshTaskBudget, activities.TaskBudgetRequest{
+								RunID:          in.Order.RunID,
+								BudgetCentsUSD: in.Order.BudgetCentsUSD,
+							}).Get(ctx, nil); err != nil {
+								return RepoTaskResult{}, err
+							}
+						}
+						startAttempt = snap.Attempts + 1
+						if startAttempt > attemptLimit {
+							attemptLimit = startAttempt
+							if attemptLimit > hardMaxAttempts {
+								attemptLimit = hardMaxAttempts
+							}
+						}
+						nextBuildIsPreempt = true
+						continue taskLoop
+					}
 				}
 			}
 
-			decision := converge.EvaluateAutoMerge(converge.AutoMergeInput{
-				EffectiveTier: in.EffectiveTier,
-				Policy:        policy,
-				Order:         in.Order,
-				Proof:         proof,
-				Review:        reviewDecision,
-				LiveChange:    liveState,
-			})
-			if decision.Allowed {
-				err = workflow.ExecuteActivity(vcsCtx, actRef.AtomicMerge, activities.AtomicMergeRequest{
-					RepoPath:        in.RepoPath,
-					ChangeID:        snap.ChangeID,
-					ExpectedHeadSHA: liveState.ChangeHeadSHA,
-				}).Get(ctx, nil)
-				releaseLease(ctx)
+			if wantAutoMerge {
+				epoch, abortReason, err := acquireLease("MERGING")
 				if err != nil {
+					snap.State = "CANCELLED"
+					emitTrace(shortCtx, "CancelRun", "CANCELLED", snap.Attempts, 0)
+					res = RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "CANCELLED", ChangeID: snap.ChangeID, Attempts: snap.Attempts, Reason: abortReason, Proof: proof}
+					return res, nil
+				}
+				snap.State = "MERGING"
+				emitTrace(shortCtx, "BeginAutoMerge", "MERGING", snap.Attempts, epoch)
+
+				var liveState converge.MergeState
+				err = workflow.ExecuteActivity(vcsCtx, actRef.GetLiveMergeState, activities.PollChangeStatusRequest{
+					RepoPath: in.RepoPath,
+					ChangeID: snap.ChangeID,
+				}).Get(ctx, &liveState)
+				if err != nil {
+					releaseLease(ctx)
+					return RepoTaskResult{}, err
+				}
+
+				if liveControlEnabled {
+					if drainAct, drainWhy := drainControlSignalsBeforeMerge(); drainAct != "" {
+						releaseLease(ctx)
+						if drainAct == "abort" {
+							if drainWhy == "" {
+								drainWhy = "operator_abort"
+							}
+							snap.State = "CANCELLED"
+							emitTrace(shortCtx, "CancelRun", "CANCELLED", snap.Attempts, epoch)
+							if snap.ChangeID != "" {
+								_ = workflow.ExecuteActivity(vcsCloseCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
+									RepoPath: in.RepoPath,
+									ChangeID: snap.ChangeID,
+									Branch:   branchForCleanup(workingBranch),
+									Reason:   drainWhy,
+								}).Get(vcsCloseCtx, nil)
+							}
+							res = RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "CANCELLED", ChangeID: snap.ChangeID, HeadSHA: snap.HeadSHA, Attempts: snap.Attempts, Reason: drainWhy, Proof: proof}
+							return res, nil
+						}
+						snap.State = "ESCALATED"
+						emitTrace(shortCtx, "AbortStaleMerge", "ESCALATED", snap.Attempts, epoch)
+						_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+							RepoPath:    in.RepoPath,
+							ChangeID:    snap.ChangeID,
+							ReviewerIDs: in.ReviewerIDs,
+						}).Get(ctx, nil)
+						res = RepoTaskResult{
+							RunID:    in.Order.RunID,
+							RepoPath: in.RepoPath,
+							Outcome:  "ESCALATED",
+							ChangeID: snap.ChangeID,
+							HeadSHA:  snap.HeadSHA,
+							Attempts: snap.Attempts,
+							Reason:   drainWhy,
+							Proof:    proof,
+						}
+						return res, nil
+					}
+				}
+
+				decision := converge.EvaluateAutoMerge(converge.AutoMergeInput{
+					EffectiveTier: in.EffectiveTier,
+					Policy:        policy,
+					Order:         in.Order,
+					Proof:         proof,
+					Review:        reviewDecision,
+					LiveChange:    liveState,
+				})
+				if decision.Allowed {
+					err = workflow.ExecuteActivity(vcsCtx, actRef.AtomicMerge, activities.AtomicMergeRequest{
+						RepoPath:        in.RepoPath,
+						ChangeID:        snap.ChangeID,
+						ExpectedHeadSHA: liveState.ChangeHeadSHA,
+					}).Get(ctx, nil)
+					releaseLease(ctx)
+					if err != nil {
+						snap.State = "ESCALATED"
+						emitTrace(shortCtx, "AbortStaleMerge", "ESCALATED", snap.Attempts, epoch)
+						_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+							RepoPath:    in.RepoPath,
+							ChangeID:    snap.ChangeID,
+							ReviewerIDs: in.ReviewerIDs,
+						}).Get(ctx, nil)
+						res = RepoTaskResult{
+							RunID:    in.Order.RunID,
+							RepoPath: in.RepoPath,
+							Outcome:  "ESCALATED",
+							ChangeID: snap.ChangeID,
+							HeadSHA:  snap.HeadSHA,
+							Attempts: snap.Attempts,
+							Reason:   fmt.Sprintf("atomic_merge_failed:%v", err),
+							Proof:    proof,
+						}
+						return res, nil
+					}
+					snap.State = "MERGED"
+					emitTrace(shortCtx, "CommitAutoMerge", "MERGED", snap.Attempts, epoch)
+					res = RepoTaskResult{
+						RunID:    in.Order.RunID,
+						RepoPath: in.RepoPath,
+						Outcome:  "MERGED",
+						MergedBy: "bot",
+						ChangeID: snap.ChangeID,
+						HeadSHA:  snap.HeadSHA,
+						Attempts: snap.Attempts,
+						Reason:   "allowed",
+						Proof:    proof,
+					}
+					return res, nil
+				}
+
+				releaseLease(ctx)
+
+				if outerLoopEnabled && decision.Reason == "main_branch_drifted" && rebaseGuard.CanRebase(false) {
+					pubEpoch, rebAbortWhy, rebLeaseErr := acquireLease("PUBLISHING")
+					if rebLeaseErr != nil {
+						snap.State = "CANCELLED"
+						emitTrace(shortCtx, "CancelRun", "CANCELLED", snap.Attempts, 0)
+						res = RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "CANCELLED", ChangeID: snap.ChangeID, HeadSHA: snap.HeadSHA, Attempts: snap.Attempts, Reason: rebAbortWhy, Proof: proof}
+						return res, nil
+					}
+					snap.State = "PUBLISHING"
+					emitTrace(shortCtx, "BeginCleanRebase", "PUBLISHING", snap.Attempts, pubEpoch)
+
+					var rebRes converge.RebaseResult
+					rebErr := workflow.ExecuteActivity(vcsCtx, actRef.TryCleanRebase, activities.TryCleanRebaseRequest{
+						RepoPath:        in.RepoPath,
+						Branch:          workingBranch,
+						ExpectedHeadSHA: snap.HeadSHA,
+						TargetMainSHA:   liveState.LiveMainHeadSHA,
+					}).Get(ctx, &rebRes)
+					releaseLease(ctx)
+
+					if rebErr == nil && rebRes.Rebased && !rebRes.HasConflict && rebRes.NewHeadSHA != "" && rebRes.NewMainSHA != "" {
+						rebaseGuard.RecordRebase()
+						proof.MainBaseSHA = rebRes.NewMainSHA
+						proof.BaseSHA = rebRes.NewMainSHA
+						proof.HeadSHA = rebRes.NewHeadSHA
+						snap.HeadSHA = rebRes.NewHeadSHA
+						proof.CISourceSHA = ""
+						proof.Results = []converge.CriterionProof{{
+							CriterionID: "out-of-band-guard",
+							ProofKind:   "ci",
+							Status:      converge.ProofProven,
+						}}
+						ciPassed = false
+						ciSourceSHA = ""
+						hasReview = false
+						reviewDecision = converge.ReviewDecision{}
+						snap.State = "PUBLISHED"
+						emitTrace(shortCtx, "CommitCleanRebase", "PUBLISHED", snap.Attempts, pubEpoch)
+
+						waitOut, waitErr := waitForCIAndReview(snap.Attempts)
+						if waitErr != nil {
+							return RepoTaskResult{}, waitErr
+						}
+						if waitOut.termRes != nil {
+							return *waitOut.termRes, nil
+						}
+						if waitOut.aborted {
+							traceCtx := shortCtx
+							closeActCtx := vcsCloseCtx
+							if ctx.Err() != nil {
+								disconnCtx, _ := workflow.NewDisconnectedContext(ctx)
+								traceCtx = workflow.WithActivityOptions(disconnCtx, shortOpts)
+								closeActCtx = workflow.WithActivityOptions(disconnCtx, vcsCloseOpts)
+							}
+							snap.State = "CANCELLED"
+							emitTrace(traceCtx, "CancelRun", "CANCELLED", snap.Attempts, 0)
+							if snap.ChangeID != "" {
+								_ = workflow.ExecuteActivity(closeActCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
+									RepoPath: in.RepoPath,
+									ChangeID: snap.ChangeID,
+									Branch:   branchForCleanup(workingBranch),
+									Reason:   waitOut.abortMsg,
+								}).Get(closeActCtx, nil)
+							}
+							res = RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "CANCELLED", ChangeID: snap.ChangeID, HeadSHA: snap.HeadSHA, Attempts: snap.Attempts, Reason: waitOut.abortMsg, Proof: proof}
+							return res, nil
+						}
+						if waitOut.steeredInPublished && snap.Attempts < hardMaxAttempts {
+							ciPassed = false
+							ciSourceSHA = ""
+							hasReview = false
+							reviewDecision = converge.ReviewDecision{}
+							lastFailureDigest = ""
+							if !in.CodemodOnly && in.Order.BudgetCentsUSD > 0 {
+								if err := workflow.ExecuteActivity(shortCtx, actRef.RefreshTaskBudget, activities.TaskBudgetRequest{
+									RunID:          in.Order.RunID,
+									BudgetCentsUSD: in.Order.BudgetCentsUSD,
+								}).Get(ctx, nil); err != nil {
+									return RepoTaskResult{}, err
+								}
+							}
+							startAttempt = snap.Attempts + 1
+							if startAttempt > attemptLimit {
+								attemptLimit = startAttempt
+								if attemptLimit > hardMaxAttempts {
+									attemptLimit = hardMaxAttempts
+								}
+							}
+							nextBuildIsPreempt = true
+							continue taskLoop
+						}
+						if ciPassed && ciSourceSHA != "" {
+							proof.CISourceSHA = ciSourceSHA
+						} else if !ciPassed {
+							lastFailureDigest = waitOut.failDigest
+						}
+						continue verifyAndMergeLoop
+					}
+
 					snap.State = "ESCALATED"
-					emitTrace(shortCtx, "AbortStaleMerge", "ESCALATED", snap.Attempts, epoch)
+					emitTrace(shortCtx, "AbortStaleMerge", "ESCALATED", snap.Attempts, pubEpoch)
 					_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
 						RepoPath:    in.RepoPath,
 						ChangeID:    snap.ChangeID,
@@ -1485,35 +1824,42 @@ taskLoop:
 						ChangeID: snap.ChangeID,
 						HeadSHA:  snap.HeadSHA,
 						Attempts: snap.Attempts,
-						Reason:   fmt.Sprintf("atomic_merge_failed:%v", err),
+						Reason:   decision.Reason,
 						Proof:    proof,
 					}
 					return res, nil
 				}
-				snap.State = "MERGED"
-				emitTrace(shortCtx, "CommitAutoMerge", "MERGED", snap.Attempts, epoch)
+
+				snap.State = "ESCALATED"
+				emitTrace(shortCtx, "AbortStaleMerge", "ESCALATED", snap.Attempts, epoch)
+				_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+					RepoPath:    in.RepoPath,
+					ChangeID:    snap.ChangeID,
+					ReviewerIDs: in.ReviewerIDs,
+				}).Get(ctx, nil)
 				res = RepoTaskResult{
 					RunID:    in.Order.RunID,
 					RepoPath: in.RepoPath,
-					Outcome:  "MERGED",
-					MergedBy: "bot",
+					Outcome:  "ESCALATED",
 					ChangeID: snap.ChangeID,
 					HeadSHA:  snap.HeadSHA,
 					Attempts: snap.Attempts,
-					Reason:   "allowed",
+					Reason:   decision.Reason,
 					Proof:    proof,
 				}
 				return res, nil
 			}
 
-			releaseLease(ctx)
-			snap.State = "ESCALATED"
-			emitTrace(shortCtx, "AbortStaleMerge", "ESCALATED", snap.Attempts, epoch)
-			_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+			// Non-auto-merge path: strip draft and hand off to human reviewers.
+			if err := workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
 				RepoPath:    in.RepoPath,
 				ChangeID:    snap.ChangeID,
 				ReviewerIDs: in.ReviewerIDs,
-			}).Get(ctx, nil)
+			}).Get(ctx, nil); err != nil {
+				return RepoTaskResult{}, err
+			}
+			snap.State = "ESCALATED"
+			emitTrace(shortCtx, "EscalateDraft", "ESCALATED", snap.Attempts, 0)
 			res = RepoTaskResult{
 				RunID:    in.Order.RunID,
 				RepoPath: in.RepoPath,
@@ -1521,33 +1867,11 @@ taskLoop:
 				ChangeID: snap.ChangeID,
 				HeadSHA:  snap.HeadSHA,
 				Attempts: snap.Attempts,
-				Reason:   decision.Reason,
+				Reason:   escalationReason(flags, reviewDecision),
 				Proof:    proof,
 			}
 			return res, nil
 		}
-
-		// Non-auto-merge path: strip draft and hand off to human reviewers.
-		if err := workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
-			RepoPath:    in.RepoPath,
-			ChangeID:    snap.ChangeID,
-			ReviewerIDs: in.ReviewerIDs,
-		}).Get(ctx, nil); err != nil {
-			return RepoTaskResult{}, err
-		}
-		snap.State = "ESCALATED"
-		emitTrace(shortCtx, "EscalateDraft", "ESCALATED", snap.Attempts, 0)
-		res = RepoTaskResult{
-			RunID:    in.Order.RunID,
-			RepoPath: in.RepoPath,
-			Outcome:  "ESCALATED",
-			ChangeID: snap.ChangeID,
-			HeadSHA:  snap.HeadSHA,
-			Attempts: snap.Attempts,
-			Reason:   escalationReason(flags, reviewDecision),
-			Proof:    proof,
-		}
-		return res, nil
 	}
 }
 

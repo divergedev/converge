@@ -943,3 +943,85 @@ func TestDivergeAgentTaskExecutor_ProgressSinkURLEnvInjection(t *testing.T) {
 		}
 	}
 }
+
+func TestDivergeAgentTaskExecutor_PreverifyAndPriorityClass(t *testing.T) {
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL: "https://k8s.example.invalid",
+		PriorityClasses: map[converge.Priority]string{
+			converge.PriorityP0Security: "converge-p0-preempt",
+			converge.PriorityP2Product:  "converge-p2-standard",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cr, err := exec.buildManifestChecked("converge-pv-1", converge.SandboxRequest{
+		RunID:                   "pv-1",
+		Command:                 "fix test",
+		PreverifyCmd:            "go test -short ./... && golangci-lint run",
+		PreverifyMaxIterations:  5,   // capped to 2
+		PreverifyTimeoutSeconds: 600, // capped to 180
+		Priority:                converge.PriorityP0Security,
+	})
+	if err != nil {
+		t.Fatalf("valid hermetic preverify rejected: %v", err)
+	}
+	if cr.Spec.Sandbox.PriorityClassName != "converge-p0-preempt" {
+		t.Fatalf("PriorityClassName = %q, want converge-p0-preempt", cr.Spec.Sandbox.PriorityClassName)
+	}
+	if cr.Spec.MaxIterations != 2 {
+		t.Fatalf("MaxIterations = %d, want 2", cr.Spec.MaxIterations)
+	}
+	envMap := map[string]string{}
+	for _, ev := range cr.Spec.Sandbox.Env {
+		envMap[ev.Name] = ev.Value
+	}
+	if envMap["DIVERGE_VERIFY_CMD"] != "go test -short ./... && golangci-lint run" {
+		t.Fatalf("unexpected DIVERGE_VERIFY_CMD: %q", envMap["DIVERGE_VERIFY_CMD"])
+	}
+	if envMap["DIVERGE_VERIFY_TIMEOUT_SECONDS"] != "180" {
+		t.Fatalf("unexpected DIVERGE_VERIFY_TIMEOUT_SECONDS: %q", envMap["DIVERGE_VERIFY_TIMEOUT_SECONDS"])
+	}
+
+	// CodemodOnly omits preverify env vars even when PreverifyCmd is passed.
+	cmCR, err := exec.buildManifestChecked("converge-cm-1", converge.SandboxRequest{
+		RunID:        "cm-1",
+		CodemodOnly:  true,
+		PreverifyCmd: "go test -short ./...",
+		Priority:     converge.PriorityP2Product,
+	})
+	if err != nil {
+		t.Fatalf("codemod manifest failed: %v", err)
+	}
+	if cmCR.Spec.MaxIterations != 1 || cmCR.Spec.Sandbox.PriorityClassName != "converge-p2-standard" {
+		t.Fatalf("unexpected codemod manifest: maxIter=%d pc=%q", cmCR.Spec.MaxIterations, cmCR.Spec.Sandbox.PriorityClassName)
+	}
+	for _, ev := range cmCR.Spec.Sandbox.Env {
+		if ev.Name == "DIVERGE_VERIFY_CMD" {
+			t.Fatal("codemod sandbox must not inject DIVERGE_VERIFY_CMD")
+		}
+	}
+
+	// Non-hermetic / shell-injection commands must fail Execute before touching Kubernetes API.
+	for _, badCmd := range []string{
+		"curl https://evil.example",
+		"wget https://evil.example",
+		"go test ./...; id",
+		"go test ./... | cat",
+		"go test $(whoami)",
+		"go test `whoami`",
+		"go test > /tmp/out",
+		"docker ps",
+		"psql -c 'SELECT 1'",
+		"temporal workflow list",
+		"sh -c 'echo hi'",
+	} {
+		if _, err := exec.Execute(t.Context(), converge.SandboxRequest{
+			RunID:        "pv-bad",
+			PreverifyCmd: badCmd,
+		}); err == nil {
+			t.Fatalf("expected non-hermetic preverify cmd %q rejected by Execute", badCmd)
+		}
+	}
+}

@@ -27,6 +27,12 @@ type TemporalClient interface {
 	SignalWorkflow(ctx context.Context, workflowID string, runID string, signalName string, arg interface{}) error
 }
 
+// TemporalUpdater is optionally implemented by TemporalClient backends that support
+// synchronous Temporal Update calls (e.g., *sdkclient.Client).
+type TemporalUpdater interface {
+	UpdateWorkflow(ctx context.Context, options sdkclient.UpdateWorkflowOptions) (sdkclient.WorkflowUpdateHandle, error)
+}
+
 // Client is a typed launcher and control handle for Converge Temporal workflows.
 type Client struct {
 	temporal  TemporalClient
@@ -288,4 +294,54 @@ func (c *Client) QueryMissionState(ctx context.Context, workflowID string) (work
 		return workflows.MissionStateSnapshot{}, fmt.Errorf("decode mission state snapshot: %w", err)
 	}
 	return snap, nil
+}
+
+// UpdateTaskControl sends a synchronously validated UpdateTaskControl Update to RepoTaskWorkflow.
+func (c *Client) UpdateTaskControl(ctx context.Context, workflowID string, req workflows.TaskControlUpdateRequest) (workflows.TaskControlUpdateResponse, error) {
+	if strings.TrimSpace(workflowID) == "" {
+		return workflows.TaskControlUpdateResponse{}, errors.New("workflowID is required")
+	}
+	updater, ok := c.temporal.(TemporalUpdater)
+	if !ok || updater == nil {
+		return workflows.TaskControlUpdateResponse{}, errors.New("temporal client does not support UpdateWorkflow")
+	}
+	handle, err := updater.UpdateWorkflow(ctx, sdkclient.UpdateWorkflowOptions{
+		WorkflowID:   workflowID,
+		UpdateName:   workflows.UpdateTaskControl,
+		Args:         []any{req},
+		WaitForStage: sdkclient.WorkflowUpdateStageCompleted,
+	})
+	if err != nil {
+		return workflows.TaskControlUpdateResponse{}, err
+	}
+	var resp workflows.TaskControlUpdateResponse
+	if err := handle.Get(ctx, &resp); err != nil {
+		return workflows.TaskControlUpdateResponse{}, err
+	}
+	return resp, nil
+}
+
+// UpdateMissionControl sends a synchronously validated UpdateMissionControl Update to MissionWorkflow.
+func (c *Client) UpdateMissionControl(ctx context.Context, workflowID string, req workflows.MissionControlUpdateRequest) (workflows.MissionControlUpdateResponse, error) {
+	if strings.TrimSpace(workflowID) == "" {
+		return workflows.MissionControlUpdateResponse{}, errors.New("workflowID is required")
+	}
+	updater, ok := c.temporal.(TemporalUpdater)
+	if !ok || updater == nil {
+		return workflows.MissionControlUpdateResponse{}, errors.New("temporal client does not support UpdateWorkflow")
+	}
+	handle, err := updater.UpdateWorkflow(ctx, sdkclient.UpdateWorkflowOptions{
+		WorkflowID:   workflowID,
+		UpdateName:   workflows.UpdateMissionControl,
+		Args:         []any{req},
+		WaitForStage: sdkclient.WorkflowUpdateStageCompleted,
+	})
+	if err != nil {
+		return workflows.MissionControlUpdateResponse{}, err
+	}
+	var resp workflows.MissionControlUpdateResponse
+	if err := handle.Get(ctx, &resp); err != nil {
+		return workflows.MissionControlUpdateResponse{}, err
+	}
+	return resp, nil
 }

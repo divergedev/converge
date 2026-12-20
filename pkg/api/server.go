@@ -27,6 +27,7 @@ import (
 	"github.com/divergedev/converge/pkg/residency"
 	"github.com/divergedev/converge/pkg/workflows"
 	sdkclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 )
 
 const (
@@ -64,12 +65,45 @@ type RolloutController interface {
 	ControlRollout(ctx context.Context, workflowID, action string, sig workflows.RolloutControlSignal) error
 }
 
+// TaskUpdateController is optionally implemented by WorkflowController backends that support
+// synchronous Temporal Update calls on RepoTaskWorkflow.
+type TaskUpdateController interface {
+	UpdateTaskControl(ctx context.Context, workflowID string, req workflows.TaskControlUpdateRequest) (workflows.TaskControlUpdateResponse, error)
+}
+
+// MissionUpdateController is optionally implemented by MissionController backends that support
+// synchronous Temporal Update calls on MissionWorkflow.
+type MissionUpdateController interface {
+	UpdateMissionControl(ctx context.Context, workflowID string, req workflows.MissionControlUpdateRequest) (workflows.MissionControlUpdateResponse, error)
+}
+
 var (
-	_ WorkflowController = (*convergeclient.Client)(nil)
-	_ ChangeAborter      = (*convergeclient.Client)(nil)
-	_ TaskController     = (*convergeclient.Client)(nil)
-	_ RolloutController  = (*convergeclient.Client)(nil)
+	_ WorkflowController      = (*convergeclient.Client)(nil)
+	_ ChangeAborter           = (*convergeclient.Client)(nil)
+	_ TaskController          = (*convergeclient.Client)(nil)
+	_ RolloutController       = (*convergeclient.Client)(nil)
+	_ TaskUpdateController    = (*convergeclient.Client)(nil)
+	_ MissionUpdateController = (*convergeclient.Client)(nil)
 )
+
+func mapUpdateError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var appErr *temporal.ApplicationError
+	if errors.As(err, &appErr) {
+		switch appErr.Type() {
+		case workflows.UpdateErrSelfApprovalForbidden:
+			return connect.NewError(connect.CodePermissionDenied, err)
+		case workflows.UpdateErrSpecSHAMismatch,
+			workflows.UpdateErrHeadSHAStale,
+			workflows.UpdateErrAlreadyPaused,
+			workflows.UpdateErrInvalidState:
+			return connect.NewError(connect.CodeFailedPrecondition, err)
+		}
+	}
+	return connect.NewError(connect.CodeInternal, err)
+}
 
 // PreflightError describes a domain preflight rejection with explicit ConnectRPC and HTTP semantics.
 type PreflightError struct {
@@ -123,6 +157,7 @@ type Config struct {
 	MissionRepoTaskWorkflowName   string
 	MissionFactoryRunWorkflowName string
 	MissionTaskQueues             workflows.TaskQueues
+	UseTemporalUpdates            bool
 	ReadBroker          *ingest.ReadBroker
 	SpecPlanner         planner.SpecPlanner
 	MergeExecutor       MergeExecutor

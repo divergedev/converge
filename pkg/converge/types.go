@@ -51,6 +51,65 @@ type RepoPolicy struct {
 	AllowAutoMerge        bool
 	AllowLLMAutoMerge     bool
 	MinConfidence         int
+	SandboxPreverifyCmd   string
+	AutoEscalateOnStuck   bool
+}
+
+// ValidateSandboxPreverifyCmd enforces that an optional in-sandbox pre-verify command
+// contains only simple hermetic unit/static checks with zero network, shell redirection,
+// subshell, or integration-tool patterns.
+func ValidateSandboxPreverifyCmd(cmd string) error {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return nil
+	}
+	for _, tok := range []string{";", "|", "$(", "`", "\n", "\r", ">", "<"} {
+		if strings.Contains(trimmed, tok) {
+			return fmt.Errorf("sandbox preverify command contains forbidden token %q", tok)
+		}
+	}
+	forbiddenBins := map[string]struct{}{
+		"curl":     {},
+		"wget":     {},
+		"nc":       {},
+		"netcat":   {},
+		"ssh":      {},
+		"scp":      {},
+		"docker":   {},
+		"podman":   {},
+		"kubectl":  {},
+		"psql":     {},
+		"mysql":    {},
+		"temporal": {},
+		"sudo":     {},
+		"eval":     {},
+	}
+	shellBins := map[string]struct{}{
+		"sh":   {},
+		"bash": {},
+		"zsh":  {},
+	}
+	segments := strings.Split(trimmed, "&&")
+	for _, seg := range segments {
+		s := strings.TrimSpace(seg)
+		if s == "" {
+			return fmt.Errorf("sandbox preverify command contains empty segment in %q", cmd)
+		}
+		fields := strings.Fields(s)
+		for i, f := range fields {
+			base := strings.ToLower(f)
+			if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
+				base = base[slash+1:]
+			}
+			if _, banned := forbiddenBins[base]; banned {
+				return fmt.Errorf("sandbox preverify command contains forbidden non-hermetic command %q", base)
+			}
+			if _, isShell := shellBins[base]; isShell && i == 0 {
+				return fmt.Errorf("sandbox preverify command cannot invoke shell %q directly", base)
+			}
+		}
+	}
+	return nil
 }
 
 // WorkOrder describes a bounded, scrubbed unit of autonomous engineering work.

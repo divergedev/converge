@@ -44,6 +44,9 @@ var controlPlaneRules = map[string]transitionRule{
 	"FinishBuildAndTriggerCI": {from: []string{"BUILDING"}, to: "VERIFYING"},
 	"BeginPublishMR":          {from: []string{"VERIFYING", "PUBLISHED"}, to: "PUBLISHING"},
 	"CommitPublishMR":         {from: []string{"PUBLISHING"}, to: "PUBLISHED"},
+	"BeginCleanRebase":        {from: []string{"MERGING"}, to: "PUBLISHING"},
+	"CommitCleanRebase":       {from: []string{"PUBLISHING"}, to: "PUBLISHED"},
+	"AutoEscalateStuckLoop":   {from: []string{"PUBLISHED"}, to: "PUBLISHED"},
 	"RecordReview":            {from: []string{"PUBLISHED"}, to: "PUBLISHED"},
 	"PauseRun":                {from: []string{"INIT", "BUILDING", "VERIFYING", "PUBLISHED"}, to: "PAUSED"},
 	"ResumeRun":               {from: []string{"PAUSED"}, to: ""},
@@ -52,7 +55,7 @@ var controlPlaneRules = map[string]transitionRule{
 	"CommitAutoMerge":         {from: []string{"MERGING"}, to: "MERGED"},
 	"LeaseExpires":            {from: []string{"MERGING"}, to: "ZOMBIE_MERGING"},
 	"ZombieCommitAutoMerge":   {from: []string{"ZOMBIE_MERGING"}, to: "MERGED"},
-	"AbortStaleMerge":         {from: []string{"MERGING", "ZOMBIE_MERGING", "PUBLISHED"}, to: "ESCALATED"},
+	"AbortStaleMerge":         {from: []string{"MERGING", "ZOMBIE_MERGING", "PUBLISHED", "PUBLISHING"}, to: "ESCALATED"},
 	"EscalateDraft":           {from: []string{"INIT", "BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED", "PAUSED", "MERGING"}, to: "ESCALATED"},
 	"CancelRun":               {from: []string{"INIT", "BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED", "PAUSED", "MERGING", "ZOMBIE_MERGING"}, to: "CANCELLED"},
 	"CancelBlockedDownstream": {from: []string{"INIT"}, to: "CANCELLED"},
@@ -111,6 +114,17 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 			}
 			publishEpoch = ev.Epoch
 		case "CommitPublishMR":
+			if ev.Epoch == 0 || ev.Epoch != publishEpoch {
+				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, publishEpoch)
+			}
+		case "BeginCleanRebase":
+			if ev.Epoch == 0 {
+				return fmt.Errorf("event %d (%s): lease epoch must be > 0", i, ev.Action)
+			}
+			publishEpoch = ev.Epoch
+			mergeEpoch = 0
+			reviewRecorded = false
+		case "CommitCleanRebase":
 			if ev.Epoch == 0 || ev.Epoch != publishEpoch {
 				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, publishEpoch)
 			}

@@ -35,6 +35,18 @@ const (
 	SignalRolloutAbort = "converge.rollout.abort"
 	// QueryRolloutState returns progress counters for FleetRolloutWorkflow or FactoryRunWorkflow.
 	QueryRolloutState = "converge.rollout.state"
+
+	// UpdateTaskControl is the synchronous Temporal Update name for RepoTaskWorkflow control actions.
+	UpdateTaskControl = "update_task_control"
+	// UpdateMissionControl is the synchronous Temporal Update name for MissionWorkflow control actions.
+	UpdateMissionControl = "update_mission_control"
+
+	// Synchronous Update rejection error codes returned via temporal.NewNonRetryableApplicationError.
+	UpdateErrSpecSHAMismatch       = "SPEC_SHA_MISMATCH"
+	UpdateErrHeadSHAStale          = "HEAD_SHA_STALE"
+	UpdateErrSelfApprovalForbidden = "SELF_APPROVAL_FORBIDDEN"
+	UpdateErrInvalidState          = "INVALID_STATE"
+	UpdateErrAlreadyPaused         = "ALREADY_PAUSED"
 )
 
 // LeaseAcquireSignal requests the short-lived per-repo mutation lock.
@@ -147,4 +159,55 @@ type RolloutStateSnapshot struct {
 	HaltedReason       string   `json:"haltedReason,omitempty"`
 	Paused             bool     `json:"paused,omitempty"`
 	StaleUpstreamRepos []string `json:"staleUpstreamRepos,omitempty"`
+}
+
+// TaskControlUpdateRequest carries a synchronously validated control command for RepoTaskWorkflow.
+type TaskControlUpdateRequest struct {
+	Action             string `json:"action"` // pause | resume | steer | abort
+	Reason             string `json:"reason,omitempty"`
+	Actor              string `json:"actor,omitempty"`
+	Instructions       string `json:"instructions,omitempty"`
+	PreemptCurrent     bool   `json:"preemptCurrent,omitempty"`
+	PreserveCheckpoint bool   `json:"preserveCheckpoint,omitempty"`
+	ExpectedHeadSHA    string `json:"expectedHeadSha,omitempty"`
+}
+
+// TaskControlUpdateResponse reports accepted execution metadata from UpdateTaskControl.
+type TaskControlUpdateResponse struct {
+	Accepted    bool   `json:"accepted"`
+	State       string `json:"state"`
+	HeadSHA     string `json:"headSha,omitempty"`
+	Attempt     int    `json:"attempt"`
+	DispatchSeq int    `json:"dispatchSeq"`
+}
+
+// MissionControlUpdateRequest carries a synchronously validated governance command for MissionWorkflow.
+type MissionControlUpdateRequest struct {
+	Action             string `json:"action"` // pause | resume | approve_plan | approve_and_merge | steer | abort
+	SpecVersion        int32  `json:"specVersion,omitempty"`
+	SpecSHA256         string `json:"specSha256,omitempty"`
+	ExpectedHeadSHA    string `json:"expectedHeadSha,omitempty"`
+	RepoPath           string `json:"repoPath,omitempty"`
+	TargetWorkflowID   string `json:"targetWorkflowId,omitempty"`
+	Mode               string `json:"mode,omitempty"`
+	Reason             string `json:"reason,omitempty"`
+	Actor              string `json:"actor,omitempty"`
+	CallerKind         string `json:"callerKind,omitempty"`
+	CallerChannel      string `json:"callerChannel,omitempty"`
+	Instructions       string `json:"instructions,omitempty"`
+	PreemptCurrent     bool   `json:"preemptCurrent,omitempty"`
+	PreserveCheckpoint bool   `json:"preserveCheckpoint,omitempty"`
+	CodemodOnly        bool   `json:"codemodOnly,omitempty"`
+	Command            string `json:"command,omitempty"`
+	Model              string `json:"model,omitempty"`
+	Concurrency        int    `json:"concurrency,omitempty"`
+	TrainMode          string `json:"trainMode,omitempty"`
+}
+
+// MissionControlUpdateResponse reports accepted mission governance metadata from UpdateMissionControl.
+type MissionControlUpdateResponse struct {
+	Accepted    bool   `json:"accepted"`
+	State       string `json:"state"`
+	SpecVersion int32  `json:"specVersion,omitempty"`
+	SpecSHA256  string `json:"specSha256,omitempty"`
 }

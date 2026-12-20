@@ -830,6 +830,24 @@ func (s *Server) ApprovePlan(ctx context.Context, req *connect.Request[convergev
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 	if s.cfg.MissionController != nil && m.WorkflowID != "" {
+		if s.cfg.UseTemporalUpdates {
+			if mu, ok := s.cfg.MissionController.(MissionUpdateController); ok && mu != nil {
+				if _, err := mu.UpdateMissionControl(ctx, m.WorkflowID, workflows.MissionControlUpdateRequest{
+					Action:        "approve_plan",
+					SpecVersion:   latest.Version,
+					SpecSHA256:    latest.SpecSHA256,
+					Actor:         p.ID,
+					CallerKind:    string(p.Kind),
+					CallerChannel: string(p.Channel),
+				}); err != nil {
+					return nil, mapUpdateError(err)
+				}
+				return connect.NewResponse(&convergev1.ApprovePlanResponse{
+					Summary:    missionRecordToProto(m),
+					WorkflowId: m.WorkflowID,
+				}), nil
+			}
+		}
 		if err := s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionApprovePlan, workflows.MissionApprovePlanSignal{
 			SpecVersion:   latest.Version,
 			SpecSHA256:    latest.SpecSHA256,
@@ -1061,6 +1079,29 @@ func (s *Server) SteerTask(ctx context.Context, req *connect.Request[convergev1.
 		wfID = m.WorkflowID
 	}
 	if s.cfg.MissionController != nil && m.WorkflowID != "" {
+		if s.cfg.UseTemporalUpdates {
+			if mu, ok := s.cfg.MissionController.(MissionUpdateController); ok && mu != nil {
+				if _, err := mu.UpdateMissionControl(ctx, m.WorkflowID, workflows.MissionControlUpdateRequest{
+					Action:             "steer",
+					RepoPath:           repoPath,
+					TargetWorkflowID:   wfID,
+					Instructions:       instr,
+					ExpectedHeadSHA:    strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+					Actor:              p.ID,
+					CallerKind:         string(p.Kind),
+					CallerChannel:      string(p.Channel),
+					PreemptCurrent:     preemptCurrent,
+					PreserveCheckpoint: preserveCheckpoint,
+				}); err != nil {
+					return nil, mapUpdateError(err)
+				}
+				s.recordAuthzAudit(ctx, p, auth.ActionTaskSteer, "mission:"+m.MissionID, nil)
+				return connect.NewResponse(&convergev1.SteerTaskResponse{
+					WorkflowId: wfID,
+					RunId:      m.MissionID + "-steer",
+				}), nil
+			}
+		}
 		if err := s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionSteerTask, workflows.MissionSteerTaskSignal{
 			RepoPath:           repoPath,
 			TargetWorkflowID:   wfID,
@@ -1120,6 +1161,25 @@ func (s *Server) steerStandaloneTask(ctx context.Context, p auth.Principal, msg 
 	}); fail != nil {
 		s.recordAuthzAudit(ctx, p, auth.ActionTaskSteer, "run:"+wfID, fail)
 		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+	if s.cfg.UseTemporalUpdates {
+		if tu, ok := s.cfg.Controller.(TaskUpdateController); ok && tu != nil {
+			if _, err := tu.UpdateTaskControl(ctx, wfID, workflows.TaskControlUpdateRequest{
+				Action:             "steer",
+				Instructions:       instr,
+				ExpectedHeadSHA:    strings.TrimSpace(msg.GetExpectedHeadSha()),
+				Actor:              p.ID,
+				PreemptCurrent:     preemptCurrent,
+				PreserveCheckpoint: preserveCheckpoint,
+			}); err != nil {
+				return nil, mapUpdateError(err)
+			}
+			s.recordAuthzAudit(ctx, p, auth.ActionTaskSteer, "run:"+wfID, nil)
+			return connect.NewResponse(&convergev1.SteerTaskResponse{
+				WorkflowId: wfID,
+				RunId:      rec.RunID,
+			}), nil
+		}
 	}
 	tc, ok := s.cfg.Controller.(TaskController)
 	if !ok || tc == nil {
@@ -1195,6 +1255,26 @@ func (s *Server) ControlTask(ctx context.Context, req *connect.Request[convergev
 			if runRec.MissionID != m.MissionID {
 				return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
 			}
+			if s.cfg.UseTemporalUpdates {
+				if tu, ok := s.cfg.Controller.(TaskUpdateController); ok && tu != nil {
+					if _, err := tu.UpdateTaskControl(ctx, wfID, workflows.TaskControlUpdateRequest{
+						Action:          act,
+						Reason:          reason,
+						Actor:           p.ID,
+						Instructions:    instr,
+						ExpectedHeadSHA: strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+					}); err != nil {
+						return nil, mapUpdateError(err)
+					}
+					s.setPauseBrakeBestEffort(ctx, runRec.RunID, wfID, act == "pause")
+					s.recordAuthzAudit(ctx, p, authAction, "run:"+wfID, nil)
+					var pbSnap *convergev1.TaskStateSnapshot
+					if snap, qErr := s.cfg.Controller.QueryTaskState(ctx, wfID); qErr == nil {
+						pbSnap = TaskStateSnapshotToProto(snap)
+					}
+					return connect.NewResponse(&convergev1.ControlTaskResponse{Applied: true, Snapshot: pbSnap}), nil
+				}
+			}
 			if tc, ok := s.cfg.Controller.(TaskController); ok && tc != nil {
 				if act == "pause" {
 					err = tc.PauseTask(ctx, wfID, reason, p.ID)
@@ -1219,6 +1299,24 @@ func (s *Server) ControlTask(ctx context.Context, req *connect.Request[convergev
 			}
 		}
 		if s.cfg.MissionController != nil && m.WorkflowID != "" {
+			if s.cfg.UseTemporalUpdates {
+				if mu, ok := s.cfg.MissionController.(MissionUpdateController); ok && mu != nil {
+					if _, err := mu.UpdateMissionControl(ctx, m.WorkflowID, workflows.MissionControlUpdateRequest{
+						Action:          act,
+						Reason:          reason,
+						Actor:           p.ID,
+						CallerKind:      string(p.Kind),
+						CallerChannel:   string(p.Channel),
+						Instructions:    instr,
+						ExpectedHeadSHA: strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+					}); err != nil {
+						return nil, mapUpdateError(err)
+					}
+					s.setPauseBrakeBestEffort(ctx, "", wfID, act == "pause")
+					s.recordAuthzAudit(ctx, p, authAction, "mission:"+m.MissionID, nil)
+					return connect.NewResponse(&convergev1.ControlTaskResponse{Applied: true}), nil
+				}
+			}
 			sigName := workflows.SignalMissionPause
 			if act == "resume" {
 				sigName = workflows.SignalMissionResume
@@ -1265,6 +1363,26 @@ func (s *Server) ControlTask(ctx context.Context, req *connect.Request[convergev
 	}); fail != nil {
 		s.recordAuthzAudit(ctx, p, authAction, "run:"+wfID, fail)
 		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+	if s.cfg.UseTemporalUpdates {
+		if tu, ok := s.cfg.Controller.(TaskUpdateController); ok && tu != nil {
+			if _, err := tu.UpdateTaskControl(ctx, wfID, workflows.TaskControlUpdateRequest{
+				Action:          act,
+				Reason:          reason,
+				Actor:           p.ID,
+				Instructions:    instr,
+				ExpectedHeadSHA: strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+			}); err != nil {
+				return nil, mapUpdateError(err)
+			}
+			s.setPauseBrakeBestEffort(ctx, rec.RunID, wfID, act == "pause")
+			s.recordAuthzAudit(ctx, p, authAction, "run:"+wfID, nil)
+			var pbSnap *convergev1.TaskStateSnapshot
+			if snap, qErr := s.cfg.Controller.QueryTaskState(ctx, wfID); qErr == nil {
+				pbSnap = TaskStateSnapshotToProto(snap)
+			}
+			return connect.NewResponse(&convergev1.ControlTaskResponse{Applied: true, Snapshot: pbSnap}), nil
+		}
 	}
 	tc, ok := s.cfg.Controller.(TaskController)
 	if !ok || tc == nil {
@@ -1364,6 +1482,25 @@ func (s *Server) ControlRollout(ctx context.Context, req *connect.Request[conver
 	}
 
 	if s.cfg.MissionController != nil && m.WorkflowID != "" {
+		if s.cfg.UseTemporalUpdates {
+			if mu, ok := s.cfg.MissionController.(MissionUpdateController); ok && mu != nil {
+				if _, err := mu.UpdateMissionControl(ctx, m.WorkflowID, workflows.MissionControlUpdateRequest{
+					Action:        act,
+					Mode:          mode,
+					Reason:        reason,
+					Actor:         p.ID,
+					CallerKind:    string(p.Kind),
+					CallerChannel: string(p.Channel),
+				}); err != nil {
+					return nil, mapUpdateError(err)
+				}
+				s.recordAuthzAudit(ctx, p, auth.ActionFleetControlWave, "mission:"+m.MissionID, nil)
+				return connect.NewResponse(&convergev1.ControlRolloutResponse{
+					Applied: true,
+					Summary: missionRecordToProto(m),
+				}), nil
+			}
+		}
 		switch act {
 		case "pause":
 			err = s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionPause, workflows.MissionControlSignal{
@@ -1556,6 +1693,28 @@ func (s *Server) ApproveAndMerge(ctx context.Context, req *connect.Request[conve
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
 		if s.cfg.MissionController != nil && m.WorkflowID != "" {
+			if s.cfg.UseTemporalUpdates {
+				if mu, ok := s.cfg.MissionController.(MissionUpdateController); ok && mu != nil {
+					if _, err := mu.UpdateMissionControl(ctx, m.WorkflowID, workflows.MissionControlUpdateRequest{
+						Action:           "approve_and_merge",
+						RepoPath:         repoPath,
+						TargetWorkflowID: wfID,
+						ExpectedHeadSHA:  out.HeadSHA,
+						Actor:            p.ID,
+						CallerKind:       string(p.Kind),
+						CallerChannel:    string(p.Channel),
+					}); err != nil {
+						return nil, mapUpdateError(err)
+					}
+					return connect.NewResponse(&convergev1.ApproveAndMergeResponse{
+						Merged:                   out.Merged,
+						RequiresManualForgeMerge: out.RequiresManualForgeMerge,
+						ChangeUrl:                out.ChangeURL,
+						Message:                  out.Message,
+						Summary:                  missionRecordToProto(m),
+					}), nil
+				}
+			}
 			if err := s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionApproveAndMerge, workflows.MissionApproveAndMergeSignal{
 				RepoPath:        repoPath,
 				WorkflowID:      wfID,

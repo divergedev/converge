@@ -150,6 +150,7 @@ type Activities struct {
 	Inspector                DiffInspector
 	Poller                   ChangeStatusPoller
 	CIRetrier                TransientCIRetrier
+	Rebaser                  converge.BranchRebaser
 	Digest                   DigestReporter
 	Auditor                  AuditArchiver
 	LeaseEnsurer             LeaseEnsurer
@@ -483,6 +484,22 @@ func (a *Activities) TryRetryTransientCI(ctx context.Context, req RetryTransient
 		return false, nil
 	}
 	return retrier.RetryTransientCI(ctx, req.RepoPath, req.ChangeID, req.HeadSHA)
+}
+
+// TryCleanRebaseRequest asks a BranchRebaser to rebase a drifted working branch onto main.
+type TryCleanRebaseRequest struct {
+	RepoPath        string `json:"repoPath"`
+	Branch          string `json:"branch"`
+	ExpectedHeadSHA string `json:"expectedHeadSha,omitempty"`
+	TargetMainSHA   string `json:"targetMainSha,omitempty"`
+}
+
+// TryCleanRebase performs a zero-LLM clean rebase against the default branch when Rebaser is configured.
+func (a *Activities) TryCleanRebase(ctx context.Context, req TryCleanRebaseRequest) (converge.RebaseResult, error) {
+	if a.Rebaser == nil {
+		return converge.RebaseResult{Rebased: false, Reason: "rebaser_not_configured"}, nil
+	}
+	return a.Rebaser.TryCleanRebase(ctx, req.RepoPath, req.Branch, req.ExpectedHeadSHA, req.TargetMainSHA)
 }
 
 // GetLiveMergeState fetches live change head, CI source SHA, and default branch HEAD.

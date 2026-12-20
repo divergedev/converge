@@ -288,6 +288,131 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 		return MissionResult{}, err
 	}
 
+	updMissionCh := workflow.NewBufferedChannel(ctx, 16)
+	if err := workflow.SetUpdateHandlerWithOptions(
+		ctx,
+		UpdateMissionControl,
+		func(_ workflow.Context, req MissionControlUpdateRequest) (MissionControlUpdateResponse, error) {
+			updMissionCh.SendAsync(req)
+			return MissionControlUpdateResponse{
+				Accepted:    true,
+				State:       snap.State,
+				SpecVersion: snap.SpecVersion,
+				SpecSHA256:  snap.SpecSHA256,
+			}, nil
+		},
+		workflow.UpdateHandlerOptions{
+			Validator: func(_ workflow.Context, req MissionControlUpdateRequest) error {
+				if snap.State == MissionStateConverged || snap.State == MissionStateAborted {
+					return temporal.NewNonRetryableApplicationError(
+						fmt.Sprintf("mission is in terminal state %s", snap.State),
+						UpdateErrInvalidState,
+						nil,
+					)
+				}
+				switch strings.ToLower(strings.TrimSpace(req.Action)) {
+				case "pause":
+					if snap.State == MissionStatePaused {
+						return temporal.NewNonRetryableApplicationError("mission is already paused", UpdateErrAlreadyPaused, nil)
+					}
+					if snap.State != MissionStateExecuting {
+						return temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("cannot pause mission in state %s", snap.State),
+							UpdateErrInvalidState,
+							nil,
+						)
+					}
+				case "resume":
+					if snap.State != MissionStatePaused {
+						return temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("cannot resume mission in state %s", snap.State),
+							UpdateErrInvalidState,
+							nil,
+						)
+					}
+				case "approve_plan":
+					if snap.State != MissionStatePlanReview {
+						return temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("cannot approve plan in state %s", snap.State),
+							UpdateErrInvalidState,
+							nil,
+						)
+					}
+					if !snap.SpecFrozen || req.SpecSHA256 != snap.SpecSHA256 || (req.SpecVersion > 0 && req.SpecVersion != snap.SpecVersion) {
+						return temporal.NewNonRetryableApplicationError(
+							"spec SHA or version does not match frozen spec",
+							UpdateErrSpecSHAMismatch,
+							nil,
+						)
+					}
+					proposer := strings.TrimSpace(snap.ProposerActor)
+					if proposer == "" {
+						proposer = strings.TrimSpace(in.CreatedBy)
+					}
+					if snap.Lane == "HIGH_ASSURANCE" && req.Actor != "" && strings.EqualFold(req.Actor, proposer) {
+						return temporal.NewNonRetryableApplicationError(
+							"HIGH_ASSURANCE mission forbids self plan approval",
+							UpdateErrSelfApprovalForbidden,
+							nil,
+						)
+					}
+				case "approve_and_merge":
+					if snap.State != MissionStateReviewing {
+						return temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("cannot approve merge in state %s", snap.State),
+							UpdateErrInvalidState,
+							nil,
+						)
+					}
+					proposer := strings.TrimSpace(snap.ProposerActor)
+					if proposer == "" {
+						proposer = strings.TrimSpace(in.CreatedBy)
+					}
+					if req.Actor != "" && strings.EqualFold(req.Actor, proposer) {
+						return temporal.NewNonRetryableApplicationError(
+							"author cannot self-approve merge",
+							UpdateErrSelfApprovalForbidden,
+							nil,
+						)
+					}
+					if expected := strings.TrimSpace(req.ExpectedHeadSHA); expected != "" && snap.ActiveHeadSHA != "" && expected != snap.ActiveHeadSHA {
+						return temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("expected head SHA %s does not match active %s", expected, snap.ActiveHeadSHA),
+							UpdateErrHeadSHAStale,
+							nil,
+						)
+					}
+				case "steer":
+					if snap.State != MissionStateExecuting && snap.State != MissionStateReviewing {
+						return temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("cannot steer mission in state %s", snap.State),
+							UpdateErrInvalidState,
+							nil,
+						)
+					}
+					if expected := strings.TrimSpace(req.ExpectedHeadSHA); expected != "" && snap.ActiveHeadSHA != "" && expected != snap.ActiveHeadSHA {
+						return temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("expected head SHA %s does not match active %s", expected, snap.ActiveHeadSHA),
+							UpdateErrHeadSHAStale,
+							nil,
+						)
+					}
+				case "abort":
+					// Allowed in any non-terminal state.
+				default:
+					return temporal.NewNonRetryableApplicationError(
+						fmt.Sprintf("unsupported mission control action %q", req.Action),
+						UpdateErrInvalidState,
+						nil,
+					)
+				}
+				return nil
+			},
+		},
+	); err != nil {
+		return MissionResult{}, err
+	}
+
 	isTerminal := func() bool {
 		return snap.State == MissionStateConverged || snap.State == MissionStateAborted
 	}
@@ -600,8 +725,366 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 		}
 	}
 
+	handlePause := func(sig MissionControlSignal) {
+		if isTerminal() || snap.State != MissionStateExecuting {
+			return
+		}
+		snap.State = MissionStatePaused
+		snap.LastRejectCode = ""
+		projectMission("rollout_paused")
+		if activeChild != nil {
+			if activeChild.kind == "factory_run" {
+				_ = workflow.SignalExternalWorkflow(ctx, activeChild.childID, "", SignalRolloutPause, RolloutControlSignal{
+					Mode:   sig.Mode,
+					Reason: sig.Reason,
+					Actor:  sig.Actor,
+				}).Get(ctx, nil)
+			} else {
+				_ = workflow.SignalExternalWorkflow(ctx, activeChild.childID, "", SignalTaskPause, PauseSignal{
+					Reason: sig.Reason,
+					Actor:  sig.Actor,
+				}).Get(ctx, nil)
+			}
+		}
+		emitSystemMsg(sig.Actor, fmt.Sprintf("Mission execution paused (%s).", sig.Reason))
+	}
+
+	handleResume := func(sig MissionControlSignal) {
+		if isTerminal() || snap.State != MissionStatePaused {
+			return
+		}
+		snap.State = MissionStateExecuting
+		snap.LastRejectCode = ""
+		projectMission("execution")
+		if activeChild != nil {
+			if activeChild.kind == "factory_run" {
+				_ = workflow.SignalExternalWorkflow(ctx, activeChild.childID, "", SignalRolloutResume, RolloutControlSignal{
+					Reason: sig.Reason,
+					Actor:  sig.Actor,
+				}).Get(ctx, nil)
+			} else {
+				_ = workflow.SignalExternalWorkflow(ctx, activeChild.childID, "", SignalTaskResume, ResumeSignal{
+					Reason: sig.Reason,
+					Actor:  sig.Actor,
+				}).Get(ctx, nil)
+			}
+		}
+		emitSystemMsg(sig.Actor, "Mission execution resumed.")
+	}
+
+	handleApprovePlan := func(sig MissionApprovePlanSignal) {
+		if isTerminal() {
+			return
+		}
+		if snap.State != MissionStatePlanReview && snap.State != MissionStateReadyForBuild {
+			snap.LastRejectCode = "INVALID_STATE"
+			return
+		}
+		if !snap.SpecFrozen || strings.TrimSpace(snap.SpecSHA256) == "" {
+			snap.LastRejectCode = "SPEC_NOT_FROZEN"
+			return
+		}
+		if strings.TrimSpace(sig.SpecSHA256) == "" {
+			snap.LastRejectCode = "SPEC_SHA_REQUIRED"
+			return
+		}
+		if sig.SpecSHA256 != snap.SpecSHA256 {
+			snap.LastRejectCode = "SPEC_SHA_MISMATCH"
+			return
+		}
+		if sig.CallerKind != "HUMAN" || sig.CallerChannel != "WEB_INTERACTIVE" {
+			snap.LastRejectCode = "HUMAN_CONFIRMATION_REQUIRED"
+			emitSystemMsg("converge-policy", "Plan approval requires interactive WEB_INTERACTIVE human session.")
+			return
+		}
+		requiresSoD := snap.Lane == "HIGH_ASSURANCE" || currentPlan.EffectiveTier >= converge.AutonomyTier3HighAssurance || in.RequestedTier >= converge.AutonomyTier3HighAssurance
+		if requiresSoD {
+			proposer := strings.TrimSpace(snap.ProposerActor)
+			if proposer == "" {
+				proposer = strings.TrimSpace(in.CreatedBy)
+			}
+			if proposer == "" || strings.EqualFold(sig.ApproverActor, proposer) {
+				snap.LastRejectCode = "SELF_APPROVAL_FORBIDDEN"
+				emitSystemMsg("converge-policy", "HIGH_ASSURANCE / Tier 3 missions forbid self plan approval.")
+				return
+			}
+		}
+		snap.PlanApproverActor = sig.ApproverActor
+		executePlan(sig)
+	}
+
+	handleSteer := func(sig MissionSteerTaskSignal) {
+		if isTerminal() {
+			return
+		}
+		if snap.State != MissionStateReviewing && snap.State != MissionStateExecuting && snap.State != MissionStatePaused {
+			snap.LastRejectCode = "INVALID_STATE"
+			return
+		}
+		if nonBlocking && activeChild != nil {
+			targetWF := strings.TrimSpace(sig.TargetWorkflowID)
+			if activeChild.kind == "repo_task" {
+				targetWF = activeChild.childID
+			}
+			if targetWF == "" {
+				snap.LastRejectCode = "TARGET_WORKFLOW_REQUIRED"
+				return
+			}
+			_ = workflow.SignalExternalWorkflow(ctx, targetWF, "", SignalTaskSteer, TaskSteerSignal{
+				Instructions:       sig.Instructions,
+				ExpectedHeadSHA:    strings.TrimSpace(sig.ExpectedHeadSHA),
+				Actor:              sig.Actor,
+				PreemptCurrent:     sig.PreemptCurrent,
+				PreserveCheckpoint: sig.PreserveCheckpoint,
+			}).Get(ctx, nil)
+			snap.LastRejectCode = ""
+			emitSystemMsg(sig.Actor, fmt.Sprintf("Forwarded live steer to `%s`.", targetWF))
+			return
+		}
+		targetRepo := strings.TrimSpace(sig.RepoPath)
+		if targetRepo == "" && len(in.TargetRepos) == 1 {
+			targetRepo = in.TargetRepos[0]
+		}
+		activeRef, hasRepoRef := snap.ActiveChanges[targetRepo]
+		expectedSHA := strings.TrimSpace(sig.ExpectedHeadSHA)
+		if expectedSHA == "" {
+			snap.LastRejectCode = "HEAD_SHA_REQUIRED"
+			emitSystemMsg("converge-mission", "Steer rejected: expected_head_sha is required.")
+			return
+		}
+		currentSHA := snap.ActiveHeadSHA
+		if hasRepoRef && activeRef.HeadSHA != "" {
+			currentSHA = activeRef.HeadSHA
+		}
+		if currentSHA != "" && expectedSHA != currentSHA {
+			snap.LastRejectCode = "HEAD_SHA_STALE"
+			emitSystemMsg("converge-mission", "Steer rejected due to stale head SHA.")
+			return
+		}
+		existingChangeID := snap.ActiveChangeID
+		existingBranch := ""
+		if hasRepoRef {
+			if activeRef.ChangeID != "" {
+				existingChangeID = activeRef.ChangeID
+			}
+			existingBranch = activeRef.Branch
+		}
+		if existingBranch == "" && existingChangeID != "" {
+			if activeRef.RunID != "" {
+				existingBranch = "converge/" + activeRef.RunID
+			} else {
+				existingBranch = fmt.Sprintf("converge/%s-exec-%d", snap.MissionID, max(execAttempt, 1))
+			}
+		}
+		execAttempt++
+		snap.State = MissionStateExecuting
+		snap.LastRejectCode = ""
+		projectMission("steering_execution")
+		order := currentOrder
+		order.RunID = fmt.Sprintf("%s-steer-%d", snap.MissionID, execAttempt)
+		order.MissionID = snap.MissionID
+		if order.DataRegion == "" {
+			order.DataRegion = in.DataRegion
+		}
+		if order.Team == "" {
+			order.Team = in.Team
+		}
+		if order.TenantID == "" {
+			order.TenantID = in.TenantID
+		}
+		childID := fmt.Sprintf("%s/steer-%d", wfID, execAttempt)
+		snap.ChildWorkflowIDs = append(snap.ChildWorkflowIDs, childID)
+		cCtx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+			WorkflowID:        childID,
+			ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+		})
+		fut := workflow.ExecuteChildWorkflow(cCtx, resolveChildWorkflow(in.RepoTaskWorkflowName, RepoTaskWorkflow), RepoTaskInput{
+			Order:            order,
+			RepoPath:         targetRepo,
+			EffectiveTier:    currentPlan.EffectiveTier,
+			Command:          sig.Command,
+			Model:            sig.Model,
+			ExistingChangeID: existingChangeID,
+			ExistingBranch:   existingBranch,
+			ExpectedHeadSHA:  expectedSHA,
+			FixInstructions:  sig.Instructions,
+			FixActor:         sig.Actor,
+			TaskQueues:       in.TaskQueues,
+		})
+		ac := &activeMissionChild{
+			future:         fut,
+			childID:        childID,
+			kind:           "repo_task",
+			repo:           targetRepo,
+			orderRunID:     order.RunID,
+			existingBranch: existingBranch,
+			isSteer:        true,
+			actor:          sig.Actor,
+		}
+		if nonBlocking {
+			activeChild = ac
+			return
+		}
+		var taskRes RepoTaskResult
+		err := fut.Get(ctx, &taskRes)
+		finalizeRepoTaskChild(ac, taskRes, err)
+	}
+
+	handleApproveAndMerge := func(sig MissionApproveAndMergeSignal) {
+		if isTerminal() {
+			return
+		}
+		if snap.State != MissionStateReviewing {
+			snap.LastRejectCode = "INVALID_STATE"
+			return
+		}
+		if sig.CallerKind != "HUMAN" || sig.CallerChannel != "WEB_INTERACTIVE" {
+			snap.LastRejectCode = "HUMAN_CONFIRMATION_REQUIRED"
+			emitSystemMsg("converge-policy", "Merge approval requires interactive WEB_INTERACTIVE human session.")
+			return
+		}
+		author := strings.TrimSpace(sig.AuthorActor)
+		if author == "" {
+			author = strings.TrimSpace(snap.ProposerActor)
+		}
+		if author == "" {
+			author = strings.TrimSpace(in.CreatedBy)
+		}
+		if author == "" || strings.EqualFold(author, sig.ApproverActor) {
+			snap.LastRejectCode = "SELF_APPROVAL_FORBIDDEN"
+			emitSystemMsg("converge-policy", "Author cannot self-approve merge.")
+			return
+		}
+		expectedSHA := strings.TrimSpace(sig.ExpectedHeadSHA)
+		if expectedSHA == "" {
+			snap.LastRejectCode = "HEAD_SHA_REQUIRED"
+			emitSystemMsg("converge-policy", "Merge approval requires expected_head_sha.")
+			return
+		}
+		currentSHA := snap.ActiveHeadSHA
+		if ref, ok := snap.ActiveChanges[strings.TrimSpace(sig.RepoPath)]; ok && ref.HeadSHA != "" {
+			currentSHA = ref.HeadSHA
+		}
+		if currentSHA != "" && expectedSHA != currentSHA {
+			snap.LastRejectCode = "HEAD_SHA_STALE"
+			emitSystemMsg("converge-policy", "Merge approval head SHA is stale.")
+			return
+		}
+		snap.MergeApproverActor = sig.ApproverActor
+		snap.State = MissionStateConverged
+		snap.LastRejectCode = ""
+		projectMission("")
+		emitSystemMsg(sig.ApproverActor, "Mission converged and approved.")
+		_ = workflow.ExecuteActivity(shortCtx, actRef.NotifyMilestone, activities.MilestoneEvent{
+			EventID:    fmt.Sprintf("%s-converged", snap.MissionID),
+			MissionID:  snap.MissionID,
+			WorkflowID: wfID,
+			RepoPath:   sig.RepoPath,
+			Stage:      activities.MilestoneStageConverged,
+			Outcome:    "CONVERGED",
+			DataRegion: in.DataRegion,
+			OccurredAt: workflow.Now(ctx),
+		}).Get(ctx, nil)
+	}
+
+	handleAbort := func(sig MissionAbortSignal) {
+		if isTerminal() {
+			return
+		}
+		if sig.CallerKind != "HUMAN" || sig.CallerChannel != "WEB_INTERACTIVE" {
+			snap.LastRejectCode = "HUMAN_CONFIRMATION_REQUIRED"
+			return
+		}
+		if nonBlocking && activeChild != nil {
+			if activeChild.kind == "factory_run" {
+				_ = workflow.SignalExternalWorkflow(ctx, activeChild.childID, "", SignalRolloutAbort, RolloutControlSignal{
+					Reason: sig.Reason,
+					Actor:  sig.Actor,
+				}).Get(ctx, nil)
+			} else {
+				_ = workflow.SignalExternalWorkflow(ctx, activeChild.childID, "", SignalAbort, AbortSignal{
+					Reason: sig.Reason,
+					Actor:  sig.Actor,
+				}).Get(ctx, nil)
+			}
+			activeChild = nil
+		}
+		abortReason = sig.Reason
+		snap.State = MissionStateAborted
+		snap.LastRejectCode = ""
+		projectMission("")
+		emitSystemMsg(sig.Actor, fmt.Sprintf("Mission aborted: %s", sig.Reason))
+	}
+
+	dispatchUpdateReq := func(req MissionControlUpdateRequest) {
+		switch strings.ToLower(strings.TrimSpace(req.Action)) {
+		case "pause":
+			handlePause(MissionControlSignal{
+				Mode:          req.Mode,
+				Reason:        req.Reason,
+				Actor:         req.Actor,
+				CallerKind:    req.CallerKind,
+				CallerChannel: req.CallerChannel,
+			})
+		case "resume":
+			handleResume(MissionControlSignal{
+				Reason:        req.Reason,
+				Actor:         req.Actor,
+				CallerKind:    req.CallerKind,
+				CallerChannel: req.CallerChannel,
+			})
+		case "approve_plan":
+			handleApprovePlan(MissionApprovePlanSignal{
+				SpecVersion:   req.SpecVersion,
+				SpecSHA256:    req.SpecSHA256,
+				ApproverActor: req.Actor,
+				CallerKind:    req.CallerKind,
+				CallerChannel: req.CallerChannel,
+				CodemodOnly:   req.CodemodOnly,
+				Command:       req.Command,
+				Model:         req.Model,
+				Concurrency:   req.Concurrency,
+				TrainMode:     req.TrainMode,
+			})
+		case "steer":
+			handleSteer(MissionSteerTaskSignal{
+				RepoPath:           req.RepoPath,
+				TargetWorkflowID:   req.TargetWorkflowID,
+				Instructions:       req.Instructions,
+				ExpectedHeadSHA:    req.ExpectedHeadSHA,
+				Actor:              req.Actor,
+				Command:            req.Command,
+				Model:              req.Model,
+				PreemptCurrent:     req.PreemptCurrent,
+				PreserveCheckpoint: req.PreserveCheckpoint,
+			})
+		case "approve_and_merge":
+			handleApproveAndMerge(MissionApproveAndMergeSignal{
+				RepoPath:        req.RepoPath,
+				WorkflowID:      req.TargetWorkflowID,
+				ExpectedHeadSHA: req.ExpectedHeadSHA,
+				ApproverActor:   req.Actor,
+				CallerKind:      req.CallerKind,
+				CallerChannel:   req.CallerChannel,
+			})
+		case "abort":
+			handleAbort(MissionAbortSignal{
+				Reason:        req.Reason,
+				Actor:         req.Actor,
+				CallerKind:    req.CallerKind,
+				CallerChannel: req.CallerChannel,
+			})
+		}
+	}
+
 	for !isTerminal() {
 		sel := workflow.NewSelector(ctx)
+
+		sel.AddReceive(updMissionCh, func(c workflow.ReceiveChannel, _ bool) {
+			var req MissionControlUpdateRequest
+			c.Receive(ctx, &req)
+			dispatchUpdateReq(req)
+		})
 
 		if nonBlocking && activeChild != nil {
 			ac := activeChild
@@ -623,52 +1106,13 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 			sel.AddReceive(pauseCh, func(c workflow.ReceiveChannel, _ bool) {
 				var sig MissionControlSignal
 				c.Receive(ctx, &sig)
-				if isTerminal() || snap.State != MissionStateExecuting {
-					return
-				}
-				snap.State = MissionStatePaused
-				snap.LastRejectCode = ""
-				projectMission("rollout_paused")
-				if activeChild != nil {
-					if activeChild.kind == "factory_run" {
-						_ = workflow.SignalExternalWorkflow(ctx, activeChild.childID, "", SignalRolloutPause, RolloutControlSignal{
-							Mode:   sig.Mode,
-							Reason: sig.Reason,
-							Actor:  sig.Actor,
-						}).Get(ctx, nil)
-					} else {
-						_ = workflow.SignalExternalWorkflow(ctx, activeChild.childID, "", SignalTaskPause, PauseSignal{
-							Reason: sig.Reason,
-							Actor:  sig.Actor,
-						}).Get(ctx, nil)
-					}
-				}
-				emitSystemMsg(sig.Actor, fmt.Sprintf("Mission execution paused (%s).", sig.Reason))
+				handlePause(sig)
 			})
 
 			sel.AddReceive(resumeCh, func(c workflow.ReceiveChannel, _ bool) {
 				var sig MissionControlSignal
 				c.Receive(ctx, &sig)
-				if isTerminal() || snap.State != MissionStatePaused {
-					return
-				}
-				snap.State = MissionStateExecuting
-				snap.LastRejectCode = ""
-				projectMission("execution")
-				if activeChild != nil {
-					if activeChild.kind == "factory_run" {
-						_ = workflow.SignalExternalWorkflow(ctx, activeChild.childID, "", SignalRolloutResume, RolloutControlSignal{
-							Reason: sig.Reason,
-							Actor:  sig.Actor,
-						}).Get(ctx, nil)
-					} else {
-						_ = workflow.SignalExternalWorkflow(ctx, activeChild.childID, "", SignalTaskResume, ResumeSignal{
-							Reason: sig.Reason,
-							Actor:  sig.Actor,
-						}).Get(ctx, nil)
-					}
-				}
-				emitSystemMsg(sig.Actor, "Mission execution resumed.")
+				handleResume(sig)
 			})
 		}
 
@@ -774,253 +1218,25 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 		sel.AddReceive(approvePlanCh, func(c workflow.ReceiveChannel, _ bool) {
 			var sig MissionApprovePlanSignal
 			c.Receive(ctx, &sig)
-			if isTerminal() {
-				return
-			}
-			if snap.State != MissionStatePlanReview && snap.State != MissionStateReadyForBuild {
-				snap.LastRejectCode = "INVALID_STATE"
-				return
-			}
-			if !snap.SpecFrozen || strings.TrimSpace(snap.SpecSHA256) == "" {
-				snap.LastRejectCode = "SPEC_NOT_FROZEN"
-				return
-			}
-			if strings.TrimSpace(sig.SpecSHA256) == "" {
-				snap.LastRejectCode = "SPEC_SHA_REQUIRED"
-				return
-			}
-			if sig.SpecSHA256 != snap.SpecSHA256 {
-				snap.LastRejectCode = "SPEC_SHA_MISMATCH"
-				return
-			}
-			if sig.CallerKind != "HUMAN" || sig.CallerChannel != "WEB_INTERACTIVE" {
-				snap.LastRejectCode = "HUMAN_CONFIRMATION_REQUIRED"
-				emitSystemMsg("converge-policy", "Plan approval requires interactive WEB_INTERACTIVE human session.")
-				return
-			}
-			requiresSoD := snap.Lane == "HIGH_ASSURANCE" || currentPlan.EffectiveTier >= converge.AutonomyTier3HighAssurance || in.RequestedTier >= converge.AutonomyTier3HighAssurance
-			if requiresSoD {
-				proposer := strings.TrimSpace(snap.ProposerActor)
-				if proposer == "" {
-					proposer = strings.TrimSpace(in.CreatedBy)
-				}
-				if proposer == "" || strings.EqualFold(sig.ApproverActor, proposer) {
-					snap.LastRejectCode = "SELF_APPROVAL_FORBIDDEN"
-					emitSystemMsg("converge-policy", "HIGH_ASSURANCE / Tier 3 missions forbid self plan approval.")
-					return
-				}
-			}
-			snap.PlanApproverActor = sig.ApproverActor
-			executePlan(sig)
+			handleApprovePlan(sig)
 		})
 
 		sel.AddReceive(steerCh, func(c workflow.ReceiveChannel, _ bool) {
 			var sig MissionSteerTaskSignal
 			c.Receive(ctx, &sig)
-			if isTerminal() {
-				return
-			}
-			if snap.State != MissionStateReviewing && snap.State != MissionStateExecuting && snap.State != MissionStatePaused {
-				snap.LastRejectCode = "INVALID_STATE"
-				return
-			}
-			if nonBlocking && activeChild != nil {
-				targetWF := strings.TrimSpace(sig.TargetWorkflowID)
-				if activeChild.kind == "repo_task" {
-					targetWF = activeChild.childID
-				}
-				if targetWF == "" {
-					snap.LastRejectCode = "TARGET_WORKFLOW_REQUIRED"
-					return
-				}
-				_ = workflow.SignalExternalWorkflow(ctx, targetWF, "", SignalTaskSteer, TaskSteerSignal{
-					Instructions:       sig.Instructions,
-					ExpectedHeadSHA:    strings.TrimSpace(sig.ExpectedHeadSHA),
-					Actor:              sig.Actor,
-					PreemptCurrent:     sig.PreemptCurrent,
-					PreserveCheckpoint: sig.PreserveCheckpoint,
-				}).Get(ctx, nil)
-				snap.LastRejectCode = ""
-				emitSystemMsg(sig.Actor, fmt.Sprintf("Forwarded live steer to `%s`.", targetWF))
-				return
-			}
-			targetRepo := strings.TrimSpace(sig.RepoPath)
-			if targetRepo == "" && len(in.TargetRepos) == 1 {
-				targetRepo = in.TargetRepos[0]
-			}
-			activeRef, hasRepoRef := snap.ActiveChanges[targetRepo]
-			expectedSHA := strings.TrimSpace(sig.ExpectedHeadSHA)
-			if expectedSHA == "" {
-				snap.LastRejectCode = "HEAD_SHA_REQUIRED"
-				emitSystemMsg("converge-mission", "Steer rejected: expected_head_sha is required.")
-				return
-			}
-			currentSHA := snap.ActiveHeadSHA
-			if hasRepoRef && activeRef.HeadSHA != "" {
-				currentSHA = activeRef.HeadSHA
-			}
-			if currentSHA != "" && expectedSHA != currentSHA {
-				snap.LastRejectCode = "HEAD_SHA_STALE"
-				emitSystemMsg("converge-mission", "Steer rejected due to stale head SHA.")
-				return
-			}
-			existingChangeID := snap.ActiveChangeID
-			existingBranch := ""
-			if hasRepoRef {
-				if activeRef.ChangeID != "" {
-					existingChangeID = activeRef.ChangeID
-				}
-				existingBranch = activeRef.Branch
-			}
-			if existingBranch == "" && existingChangeID != "" {
-				if activeRef.RunID != "" {
-					existingBranch = "converge/" + activeRef.RunID
-				} else {
-					existingBranch = fmt.Sprintf("converge/%s-exec-%d", snap.MissionID, max(execAttempt, 1))
-				}
-			}
-			execAttempt++
-			snap.State = MissionStateExecuting
-			snap.LastRejectCode = ""
-			projectMission("steering_execution")
-			order := currentOrder
-			order.RunID = fmt.Sprintf("%s-steer-%d", snap.MissionID, execAttempt)
-			order.MissionID = snap.MissionID
-			if order.DataRegion == "" {
-				order.DataRegion = in.DataRegion
-			}
-			if order.Team == "" {
-				order.Team = in.Team
-			}
-			if order.TenantID == "" {
-				order.TenantID = in.TenantID
-			}
-			childID := fmt.Sprintf("%s/steer-%d", wfID, execAttempt)
-			snap.ChildWorkflowIDs = append(snap.ChildWorkflowIDs, childID)
-			cCtx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
-				WorkflowID:        childID,
-				ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
-			})
-			fut := workflow.ExecuteChildWorkflow(cCtx, resolveChildWorkflow(in.RepoTaskWorkflowName, RepoTaskWorkflow), RepoTaskInput{
-				Order:            order,
-				RepoPath:         targetRepo,
-				EffectiveTier:    currentPlan.EffectiveTier,
-				Command:          sig.Command,
-				Model:            sig.Model,
-				ExistingChangeID: existingChangeID,
-				ExistingBranch:   existingBranch,
-				ExpectedHeadSHA:  expectedSHA,
-				FixInstructions:  sig.Instructions,
-				FixActor:         sig.Actor,
-				TaskQueues:       in.TaskQueues,
-			})
-			ac := &activeMissionChild{
-				future:         fut,
-				childID:        childID,
-				kind:           "repo_task",
-				repo:           targetRepo,
-				orderRunID:     order.RunID,
-				existingBranch: existingBranch,
-				isSteer:        true,
-				actor:          sig.Actor,
-			}
-			if nonBlocking {
-				activeChild = ac
-				return
-			}
-			var taskRes RepoTaskResult
-			err := fut.Get(ctx, &taskRes)
-			finalizeRepoTaskChild(ac, taskRes, err)
+			handleSteer(sig)
 		})
 
 		sel.AddReceive(approveMergeCh, func(c workflow.ReceiveChannel, _ bool) {
 			var sig MissionApproveAndMergeSignal
 			c.Receive(ctx, &sig)
-			if isTerminal() {
-				return
-			}
-			if snap.State != MissionStateReviewing {
-				snap.LastRejectCode = "INVALID_STATE"
-				return
-			}
-			if sig.CallerKind != "HUMAN" || sig.CallerChannel != "WEB_INTERACTIVE" {
-				snap.LastRejectCode = "HUMAN_CONFIRMATION_REQUIRED"
-				emitSystemMsg("converge-policy", "Merge approval requires interactive WEB_INTERACTIVE human session.")
-				return
-			}
-			author := strings.TrimSpace(sig.AuthorActor)
-			if author == "" {
-				author = strings.TrimSpace(snap.ProposerActor)
-			}
-			if author == "" {
-				author = strings.TrimSpace(in.CreatedBy)
-			}
-			if author == "" || strings.EqualFold(author, sig.ApproverActor) {
-				snap.LastRejectCode = "SELF_APPROVAL_FORBIDDEN"
-				emitSystemMsg("converge-policy", "Author cannot self-approve merge.")
-				return
-			}
-			expectedSHA := strings.TrimSpace(sig.ExpectedHeadSHA)
-			if expectedSHA == "" {
-				snap.LastRejectCode = "HEAD_SHA_REQUIRED"
-				emitSystemMsg("converge-policy", "Merge approval requires expected_head_sha.")
-				return
-			}
-			currentSHA := snap.ActiveHeadSHA
-			if ref, ok := snap.ActiveChanges[strings.TrimSpace(sig.RepoPath)]; ok && ref.HeadSHA != "" {
-				currentSHA = ref.HeadSHA
-			}
-			if currentSHA != "" && expectedSHA != currentSHA {
-				snap.LastRejectCode = "HEAD_SHA_STALE"
-				emitSystemMsg("converge-policy", "Merge approval head SHA is stale.")
-				return
-			}
-			snap.MergeApproverActor = sig.ApproverActor
-			snap.State = MissionStateConverged
-			snap.LastRejectCode = ""
-			projectMission("")
-			emitSystemMsg(sig.ApproverActor, "Mission converged and approved.")
-			_ = workflow.ExecuteActivity(shortCtx, actRef.NotifyMilestone, activities.MilestoneEvent{
-				EventID:    fmt.Sprintf("%s-converged", snap.MissionID),
-				MissionID:  snap.MissionID,
-				WorkflowID: wfID,
-				RepoPath:   sig.RepoPath,
-				Stage:      activities.MilestoneStageConverged,
-				Outcome:    "CONVERGED",
-				DataRegion: in.DataRegion,
-				OccurredAt: workflow.Now(ctx),
-			}).Get(ctx, nil)
+			handleApproveAndMerge(sig)
 		})
 
 		sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
 			var sig MissionAbortSignal
 			c.Receive(ctx, &sig)
-			if isTerminal() {
-				return
-			}
-			if sig.CallerKind != "HUMAN" || sig.CallerChannel != "WEB_INTERACTIVE" {
-				snap.LastRejectCode = "HUMAN_CONFIRMATION_REQUIRED"
-				return
-			}
-			if nonBlocking && activeChild != nil {
-				if activeChild.kind == "factory_run" {
-					_ = workflow.SignalExternalWorkflow(ctx, activeChild.childID, "", SignalRolloutAbort, RolloutControlSignal{
-						Reason: sig.Reason,
-						Actor:  sig.Actor,
-					}).Get(ctx, nil)
-				} else {
-					_ = workflow.SignalExternalWorkflow(ctx, activeChild.childID, "", SignalAbort, AbortSignal{
-						Reason: sig.Reason,
-						Actor:  sig.Actor,
-					}).Get(ctx, nil)
-				}
-				activeChild = nil
-			}
-			abortReason = sig.Reason
-			snap.State = MissionStateAborted
-			snap.LastRejectCode = ""
-			projectMission("")
-			emitSystemMsg(sig.Actor, fmt.Sprintf("Mission aborted: %s", sig.Reason))
+			handleAbort(sig)
 		})
 
 		sel.Select(ctx)
@@ -1037,6 +1253,16 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 			info := workflow.GetInfo(ctx)
 			hitCustomSignalLimit := in.ContinueAsNewThreshold > 0 && signalCount >= in.ContinueAsNewThreshold
 			if info.GetContinueAsNewSuggested() || info.GetCurrentHistoryLength() >= threshold || hitCustomSignalLimit {
+				for !isTerminal() {
+					var req MissionControlUpdateRequest
+					if !updMissionCh.ReceiveAsync(&req) {
+						break
+					}
+					dispatchUpdateReq(req)
+				}
+				if isTerminal() {
+					break
+				}
 				nextIn := in
 				nextIn.Carryover = &MissionCarryoverState{
 					Snapshot:     snap,

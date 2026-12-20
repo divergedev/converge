@@ -45,12 +45,37 @@ type recordedCall struct {
 	arg        interface{}
 }
 
+type fakeUpdateHandle struct {
+	sdkclient.WorkflowUpdateHandle
+	val any
+	err error
+}
+
+func (h fakeUpdateHandle) Get(_ context.Context, valuePtr interface{}) error {
+	if h.err != nil {
+		return h.err
+	}
+	raw, err := json.Marshal(h.val)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, valuePtr)
+}
+
 type fakeTemporal struct {
-	execs     []recordedCall
-	execErr   error
-	signals   []recordedCall
-	querySnap interface{}
-	queryErr  error
+	execs      []recordedCall
+	execErr    error
+	signals    []recordedCall
+	querySnap  interface{}
+	queryErr   error
+	updateOpts []sdkclient.UpdateWorkflowOptions
+	updateVal  any
+	updateErr  error
+}
+
+func (f *fakeTemporal) UpdateWorkflow(_ context.Context, opts sdkclient.UpdateWorkflowOptions) (sdkclient.WorkflowUpdateHandle, error) {
+	f.updateOpts = append(f.updateOpts, opts)
+	return fakeUpdateHandle{val: f.updateVal, err: f.updateErr}, nil
 }
 
 func (f *fakeTemporal) ExecuteWorkflow(ctx context.Context, options sdkclient.StartWorkflowOptions, workflow interface{}, args ...interface{}) (sdkclient.WorkflowRun, error) {
@@ -249,5 +274,28 @@ func TestClient_EnsureRepoLease(t *testing.T) {
 	ft.execErr = errors.New("temporal unavailable")
 	if err := c.EnsureRepoLease(ctx, "org/app", ""); err == nil {
 		t.Fatal("expected non-already-started error to propagate")
+	}
+}
+
+func TestClient_Updates(t *testing.T) {
+	ft := &fakeTemporal{
+		updateVal: workflows.TaskControlUpdateResponse{Accepted: true, State: "PAUSED", Attempt: 1, DispatchSeq: 2},
+	}
+	c, err := New(ft, "converge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.UpdateTaskControl(t.Context(), "converge-task-r1", workflows.TaskControlUpdateRequest{Action: "pause", Actor: "alice"})
+	if err != nil || !resp.Accepted || resp.State != "PAUSED" {
+		t.Fatalf("UpdateTaskControl got resp=%+v err=%v", resp, err)
+	}
+	if len(ft.updateOpts) != 1 || ft.updateOpts[0].UpdateName != workflows.UpdateTaskControl || ft.updateOpts[0].WaitForStage != sdkclient.WorkflowUpdateStageCompleted {
+		t.Fatalf("unexpected update opts: %+v", ft.updateOpts)
+	}
+
+	ft.updateVal = workflows.MissionControlUpdateResponse{Accepted: true, State: workflows.MissionStateExecuting, SpecVersion: 2, SpecSHA256: "abc"}
+	mResp, err := c.UpdateMissionControl(t.Context(), "wf-m1", workflows.MissionControlUpdateRequest{Action: "approve_plan", SpecSHA256: "abc"})
+	if err != nil || !mResp.Accepted || mResp.SpecSHA256 != "abc" {
+		t.Fatalf("UpdateMissionControl got resp=%+v err=%v", mResp, err)
 	}
 }
