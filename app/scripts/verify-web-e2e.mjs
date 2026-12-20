@@ -549,11 +549,30 @@ try {
   // 3. Mission Workspace (all 4 tabs)
   await page.getByRole('button', { name: /Unify Mobile & Web Studio/ }).click();
   await page.waitForTimeout(400);
-  for (const tabName of ['Spec Chat', 'Sources', 'Plan & Flight Check', 'Review & Steering']) {
-    await page.getByRole('tab', { name: tabName }).click();
+  const workspaceTabs = [
+    { name: 'Spec Chat', marker: 'Conversation' },
+    { name: 'Sources', marker: 'Attach External Context Source' },
+    { name: 'Plan & Flight Check', marker: 'Revise Plan' },
+    { name: 'Review & Steering', marker: 'Anchored Review Threads' },
+  ];
+  let allTabsVerified = true;
+  const workspaceTabDetails = {};
+  for (const { name, marker } of workspaceTabs) {
+    const tab = page.getByRole('tab', { name });
+    await tab.click();
     await page.waitForTimeout(200);
+    const ariaSelected = await tab.getAttribute('aria-selected');
+    const bodyText = await page.textContent('body');
+    const hasMarker = Boolean(bodyText?.includes(marker));
+    workspaceTabDetails[name] = { ariaSelected, hasMarker };
+    if (ariaSelected !== 'true' || !hasMarker) {
+      allTabsVerified = false;
+    }
   }
-  report.checks.missionWorkspace4Tabs = true;
+  report.checks.missionWorkspace4Tabs = allTabsVerified;
+  if (!allTabsVerified) {
+    report.workspaceTabDetails = workspaceTabDetails;
+  }
   await runAxe(page, 'desktop-mission-workspace');
 
   // 3b. Floor & Catalog tabs

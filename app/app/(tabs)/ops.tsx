@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { openAuthUrl } from '@/src/utils/open-auth-url';
 import {
   formatTimestamp,
+  generateWorkOrderRunId,
   useCallerIdentity,
   useConnectedOAuth,
   useControlFlags,
@@ -129,6 +130,7 @@ export default function OpsScreen() {
   const [woCodemodOnly, setWoCodemodOnly] = useState(false);
   const [woAutoMerge, setWoAutoMerge] = useState(false);
   const [lastWorkflowId, setLastWorkflowId] = useState('');
+  const [pendingRunId, setPendingRunId] = useState(() => generateWorkOrderRunId());
 
   const capabilities = identity?.capabilities;
   const canWriteFlags = Boolean(capabilities?.canWriteFlags);
@@ -514,6 +516,7 @@ export default function OpsScreen() {
           disabled={!canSubmit || !woRepo.trim() || !woTeam.trim() || !woIntent.trim() || submitWorkOrder.isPending}
           onPress={async () => {
             const res = await submitWorkOrder.mutateAsync({
+              runId: pendingRunId,
               repoPath: woRepo.trim(),
               team: woTeam.trim(),
               tenantId: woTenant.trim(),
@@ -527,6 +530,7 @@ export default function OpsScreen() {
               allowAutoMerge: woAutoMerge,
             });
             setLastWorkflowId(res.workflowId);
+            setPendingRunId(generateWorkOrderRunId());
           }}
           style={[
             styles.btn,

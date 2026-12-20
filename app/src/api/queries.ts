@@ -379,7 +379,16 @@ export function useRevokeConnectedOAuth() {
   });
 }
 
+export function generateWorkOrderRunId(): string {
+  const randomUuid = globalThis.crypto?.randomUUID?.();
+  if (randomUuid) {
+    return `run-${randomUuid}`;
+  }
+  return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export interface SubmitWorkOrderInput {
+  runId?: string;
   repoPath: string;
   team: string;
   tenantId: string;
@@ -401,6 +410,7 @@ export function useSubmitWorkOrder() {
   return useMutation({
     mutationFn: async (input: SubmitWorkOrderInput) => {
       if (!client) throw new Error('UNAUTHENTICATED: No active cell.');
+      const runId = input.runId?.trim() || generateWorkOrderRunId();
       return client.submitWorkOrder({
         spec: {
           case: 'task',
@@ -410,6 +420,7 @@ export function useSubmitWorkOrder() {
             codemodOnly: input.codemodOnly,
             command: input.command,
             order: create(WorkOrderSchema, {
+              runId,
               kind: WorkOrderKind.TICKET,
               tier: input.tier,
               priority: input.priority,

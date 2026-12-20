@@ -144,4 +144,59 @@ describe('PairScreen anti-phishing trust confirmation', () => {
     expect(useSessionStore.getState().pairedCells).toHaveLength(1);
     expect(mockReplace).not.toHaveBeenCalled();
   });
+
+  it('ignores stale Trust & Sign In completion when sessionEpoch changes mid-signIn', async () => {
+    const existing = {
+      id: 'https://existing.example.com',
+      apiBaseUrl: 'https://existing.example.com',
+      webBaseUrl: 'https://existing-web.example.com',
+      universalLinkHost: 'existing-events.example.com',
+      issuer: 'https://id.example.com',
+      mobileClientId: 'converge-mobile',
+      scopes: ['openid'],
+      redirectUri: 'https://existing-events.example.com/auth/mobile/callback',
+      cellRegion: 'eu',
+      displayName: 'Existing EU',
+    };
+    useSessionStore.setState({
+      pairedCells: [existing],
+      activeCellUrl: existing.apiBaseUrl,
+      sessionEpoch: 2,
+    });
+    let resolveSignIn!: () => void;
+    (authAdapter.signIn as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSignIn = resolve;
+        }),
+    );
+
+    const qc = new QueryClient();
+    const view = await render(
+      <QueryClientProvider client={qc}>
+        <PairScreen />
+      </QueryClientProvider>,
+    );
+
+    await fireEvent.changeText(
+      view.getByLabelText('Pairing JSON or API URL'),
+      'https://api.example.com',
+    );
+    await fireEvent.press(view.getByLabelText('Discover and connect cell'));
+    await waitFor(() => {
+      expect(view.getByLabelText('Trust & Sign In')).toBeTruthy();
+    });
+    await fireEvent.press(view.getByLabelText('Trust & Sign In'));
+
+    // Simulate a concurrent session switch advancing sessionEpoch while signIn is in flight.
+    useSessionStore.setState({ sessionEpoch: 3, activeCellUrl: existing.apiBaseUrl });
+    resolveSignIn();
+
+    await waitFor(() => {
+      expect(authAdapter.signIn).toHaveBeenCalledTimes(1);
+    });
+    expect(useSessionStore.getState().activeCellUrl).toBe(existing.apiBaseUrl);
+    expect(useSessionStore.getState().pairedCells).toHaveLength(1);
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
 });

@@ -91,7 +91,7 @@ export default function MissionWorkspaceScreen() {
   const [statusNote, setStatusNote] = useState('');
 
   const { data: identity } = useCallerIdentity();
-  const { data: detail, isLoading } = useMissionDetail(missionId);
+  const { data: detail, isLoading, refetch } = useMissionDetail(missionId);
   const { liveMessages, liveSummary, connected } = useMissionStream(missionId);
 
   const draft = useUIStore((s) => s.missionDrafts[missionId] ?? '');
@@ -140,7 +140,10 @@ export default function MissionWorkspaceScreen() {
 
   const specVersions = detail?.specVersions ?? [];
   const latestSpec = specVersions.length > 0 ? specVersions[specVersions.length - 1] : undefined;
-  const activeSha = summary?.activeSpecSha256 || latestSpec?.specSha256 || '';
+  const displayedSha = latestSpec?.specSha256 || detail?.summary?.activeSpecSha256 || '';
+  const liveSha = summary?.activeSpecSha256 || '';
+  const specDrifted = Boolean(liveSha && displayedSha && liveSha !== displayedSha);
+  const isPlanReview = summary?.state === MissionState.PLAN_REVIEW;
   const activeRun = detail?.runs?.[0];
   const defaultWfId = activeRun?.workflowId || summary?.workflowId || '';
   const defaultRepo = activeRun?.repoPath || summary?.targetRepos?.[0] || '';
@@ -202,6 +205,7 @@ export default function MissionWorkspaceScreen() {
               key={tab.id}
               accessibilityRole="tab"
               accessibilityState={{ selected }}
+              aria-selected={selected}
               onPress={() => setActiveTab(tab.id)}
               style={[styles.tabBtn, selected ? { backgroundColor: theme.primary } : undefined]}
             >
@@ -479,7 +483,7 @@ export default function MissionWorkspaceScreen() {
             </View>
 
             <Text style={[styles.mono, { color: theme.textMuted }]}>
-              Active Spec SHA-256: {activeSha || 'unpinned'} · Versions: {specVersions.length}
+              Active Spec SHA-256: {displayedSha || 'unpinned'} · Versions: {specVersions.length}
             </Text>
 
             {latestSpec?.draft ? (
@@ -525,21 +529,47 @@ export default function MissionWorkspaceScreen() {
               </View>
             ) : null}
 
+            {specDrifted ? (
+              <View
+                accessibilityRole="alert"
+                style={[styles.statusCard, { borderColor: theme.warn, backgroundColor: theme.warnBg }]}
+              >
+                <Text style={{ color: theme.warnText, fontWeight: '700', fontSize: 13 }}>
+                  Specification updated remotely — reload latest spec before approving.
+                </Text>
+                <Text style={{ color: theme.warnText, fontSize: 12 }}>
+                  Displayed SHA: {displayedSha.slice(0, 12)} · Live SHA: {liveSha.slice(0, 12)}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void refetch()}
+                  style={[styles.secondaryBtn, { borderColor: theme.warn, alignSelf: 'flex-start' }]}
+                >
+                  <Text style={{ color: theme.warnText, fontWeight: '700', fontSize: 12 }}>Reload Spec</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
             <SlideToConfirm
               label="Approve Plan & Execute"
               confirmLabel="Approve"
-              disabled={!canApprovePlan || !activeSha}
+              disabled={!canApprovePlan || !displayedSha || !isPlanReview || specDrifted}
               danger={false}
               busy={approvePlan.isPending}
               onConfirm={async (comment) => {
                 await approvePlan.mutateAsync({
                   missionId,
-                  expectedSpecSha256: activeSha,
+                  expectedSpecSha256: displayedSha,
                   comment: comment || 'Verified spec and execution plan',
                 });
                 setStatusNote('Approved execution plan.');
               }}
             />
+            {!isPlanReview ? (
+              <Text style={[styles.meta, { color: theme.textMuted }]}>
+                Plan approval is available only while mission state is PLAN_REVIEW.
+              </Text>
+            ) : null}
             {!canApprovePlan && approveHint ? (
               <Text style={[styles.meta, { color: theme.textMuted }]}>{approveHint}</Text>
             ) : null}

@@ -66,9 +66,14 @@ export default function PairScreen() {
     inFlightRef.current = true;
     setError(null);
     setBusy(true);
+    const startEpoch = useSessionStore.getState().sessionEpoch;
     try {
       if (Platform.OS !== 'web' && !pendingCell.devBypassToken) {
         await authAdapter.signIn(pendingCell);
+      }
+      if (useSessionStore.getState().sessionEpoch !== startEpoch) {
+        setPendingCell(null);
+        return;
       }
       addOrUpdateCell(pendingCell, qc, true);
       setPendingCell(null);
@@ -266,11 +271,12 @@ export default function PairScreen() {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={`Switch to ${cell.displayName}`}
+                    disabled={busy}
                     onPress={() => {
                       switchCell(cell.apiBaseUrl, qc);
                       router.replace('/(tabs)/inbox');
                     }}
-                    style={[styles.secondaryBtn, { borderColor: theme.primary }]}
+                    style={[styles.secondaryBtn, { borderColor: busy ? theme.border : theme.primary, opacity: busy ? 0.5 : 1 }]}
                   >
                     <Text style={{ color: theme.primary, fontWeight: '600' }}>Switch</Text>
                   </Pressable>
