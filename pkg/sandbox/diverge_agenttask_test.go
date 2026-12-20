@@ -890,3 +890,56 @@ func TestDivergeAgentTaskExecutor_RequirePatchSHA256MissingReturnsError(t *testi
 		t.Fatalf("expected missing patchSha256 error, got %v", err)
 	}
 }
+
+func TestDivergeAgentTaskExecutor_ProgressSinkURLEnvInjection(t *testing.T) {
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL:        "https://k8s.example.invalid",
+		ProgressSinkBaseURL: "https://converge.example.invalid/",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Base URL fallback appends /internal/v1/sandbox-progress/<escaped RunID>.
+	crDefault := exec.buildManifest("converge-prog-1", converge.SandboxRequest{
+		RunID:   "prog/run 1",
+		Command: "go test ./...",
+	})
+	envDefault := map[string]string{}
+	for _, ev := range crDefault.Spec.Sandbox.Env {
+		envDefault[ev.Name] = ev.Value
+	}
+	wantDefault := "https://converge.example.invalid/internal/v1/sandbox-progress/prog%2Frun%201"
+	if envDefault["CONVERGE_PROGRESS_SINK_URL"] != wantDefault {
+		t.Fatalf("CONVERGE_PROGRESS_SINK_URL = %q, want %q", envDefault["CONVERGE_PROGRESS_SINK_URL"], wantDefault)
+	}
+
+	// Explicit per-request ProgressSinkURL overrides base URL.
+	explicit := "https://override.example.invalid/custom/sink/prog-2"
+	crOverride := exec.buildManifest("converge-prog-2", converge.SandboxRequest{
+		RunID:           "prog-2",
+		ProgressSinkURL: explicit,
+		Command:         "go test ./...",
+	})
+	envOverride := map[string]string{}
+	for _, ev := range crOverride.Spec.Sandbox.Env {
+		envOverride[ev.Name] = ev.Value
+	}
+	if envOverride["CONVERGE_PROGRESS_SINK_URL"] != explicit {
+		t.Fatalf("override CONVERGE_PROGRESS_SINK_URL = %q, want %q", envOverride["CONVERGE_PROGRESS_SINK_URL"], explicit)
+	}
+
+	// Empty base and request omit CONVERGE_PROGRESS_SINK_URL.
+	execEmpty, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL: "https://k8s.example.invalid",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crEmpty := execEmpty.buildManifest("converge-prog-3", converge.SandboxRequest{RunID: "prog-3", Command: "test"})
+	for _, ev := range crEmpty.Spec.Sandbox.Env {
+		if ev.Name == "CONVERGE_PROGRESS_SINK_URL" {
+			t.Fatalf("expected CONVERGE_PROGRESS_SINK_URL omitted when unconfigured, got %q", ev.Value)
+		}
+	}
+}

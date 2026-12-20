@@ -45,6 +45,7 @@ type DivergeAgentTaskConfig struct {
 	TTLSecondsAfterFinished int32
 	PollInterval            time.Duration
 	EgressBaseURL           string
+	ProgressSinkBaseURL     string
 	NonceLookup             func(runID string) (string, bool)
 	UseSecretEnv            bool
 	EnableNetworkProfile    bool
@@ -94,6 +95,7 @@ type DivergeAgentTaskExecutor struct {
 	ttlSec                 int32
 	pollInterval           time.Duration
 	egressBase             string
+	progressSinkBase       string
 	nonceLookup            func(runID string) (string, bool)
 	useSecretEnv           bool
 	enableNetworkProfile   bool
@@ -200,6 +202,7 @@ func NewDivergeAgentTaskExecutor(cfg DivergeAgentTaskConfig) (*DivergeAgentTaskE
 		ttlSec:                 ttl,
 		pollInterval:           poll,
 		egressBase:             strings.TrimRight(strings.TrimSpace(cfg.EgressBaseURL), "/"),
+		progressSinkBase:       strings.TrimRight(strings.TrimSpace(cfg.ProgressSinkBaseURL), "/"),
 		nonceLookup:            cfg.NonceLookup,
 		useSecretEnv:           cfg.UseSecretEnv,
 		enableNetworkProfile:   cfg.EnableNetworkProfile,
@@ -615,6 +618,13 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	}
 	if req.DispatchSeq > 0 {
 		envs = append(envs, envVarJSON{Name: "CONVERGE_DISPATCH_SEQ", Value: fmt.Sprintf("%d", req.DispatchSeq)})
+	}
+	progressSinkURL := strings.TrimSpace(req.ProgressSinkURL)
+	if progressSinkURL == "" && e.progressSinkBase != "" {
+		progressSinkURL = e.progressSinkBase + "/internal/v1/sandbox-progress/" + url.PathEscape(req.RunID)
+	}
+	if progressSinkURL != "" {
+		envs = append(envs, envVarJSON{Name: "CONVERGE_PROGRESS_SINK_URL", Value: progressSinkURL})
 	}
 	if req.Driver != "" {
 		envs = append(envs,

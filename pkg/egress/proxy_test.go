@@ -233,3 +233,94 @@ func TestNonceBudgetStore_RefreshTaskBudgetRotatesNonceAndPreservesSpend(t *test
 		t.Fatalf("expected ErrBudgetExhausted (45+10 > 50), got %v", err)
 	}
 }
+
+func TestProxy_SetRunPausedReturns429WithoutChargingAndResumes(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	upURL, _ := url.Parse(upstream.URL)
+
+	store := NewNonceBudgetStore()
+	var statuses []string
+	proxy, err := NewProxy(ProxyConfig{
+		UpstreamURL:         upURL,
+		UpstreamAPIKey:      "real-key",
+		AllowedPathPrefixes: []string{"/v1/chat/completions"},
+		CostPerRequestCents: 10,
+		Store:               store,
+		OnRequest:           func(status string) { statuses = append(statuses, status) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nonce, err := store.MintTaskNonce(t.Context(), "run-pause", 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pause run -> immediate 429 with Retry-After: 5 and zero spend charged.
+	if err := store.SetRunPaused(t.Context(), "run-pause", true); err != nil {
+		t.Fatal(err)
+	}
+	reqPaused := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	reqPaused.Header.Set("Authorization", "Bearer "+nonce)
+	recPaused := httptest.NewRecorder()
+	proxy.ServeHTTP(recPaused, reqPaused)
+	if recPaused.Code != http.StatusTooManyRequests || recPaused.Header().Get("Retry-After") != "5" {
+		t.Fatalf("expected 429 Retry-After: 5 while paused, got code=%d retry-after=%q", recPaused.Code, recPaused.Header().Get("Retry-After"))
+	}
+	snap, ok := store.Snapshot("run-pause")
+	if !ok || !snap.Paused || snap.SpentCents != 0 {
+		t.Fatalf("expected paused entry with 0 spent cents, got %+v ok=%v", snap, ok)
+	}
+
+	// Explicit resume -> 200 and spend charged.
+	if err := store.SetRunPaused(t.Context(), "run-pause", false); err != nil {
+		t.Fatal(err)
+	}
+	reqResume := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	reqResume.Header.Set("Authorization", "Bearer "+nonce)
+	recResume := httptest.NewRecorder()
+	proxy.ServeHTTP(recResume, reqResume)
+	if recResume.Code != http.StatusOK {
+		t.Fatalf("expected 200 after resume, got %d", recResume.Code)
+	}
+	snap, _ = store.Snapshot("run-pause")
+	if snap.Paused || snap.SpentCents != 10 {
+		t.Fatalf("expected unpaused entry with 10 spent cents, got %+v", snap)
+	}
+
+	// Pause again and verify RefreshTaskBudget clears paused state and rotates nonce.
+	if err := store.SetRunPaused(t.Context(), "run-pause", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RefreshTaskBudget(t.Context(), "run-pause", 30); err != nil {
+		t.Fatal(err)
+	}
+	newNonce, ok := store.NonceForRun("run-pause")
+	if !ok || newNonce == nonce {
+		t.Fatalf("expected rotated nonce after refresh, ok=%v", ok)
+	}
+	reqRefreshed := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	reqRefreshed.Header.Set("Authorization", "Bearer "+newNonce)
+	recRefreshed := httptest.NewRecorder()
+	proxy.ServeHTTP(recRefreshed, reqRefreshed)
+	if recRefreshed.Code != http.StatusOK {
+		t.Fatalf("expected 200 after RefreshTaskBudget, got %d", recRefreshed.Code)
+	}
+	if len(statuses) != 3 || statuses[0] != "429" || statuses[1] != "200" || statuses[2] != "200" {
+		t.Fatalf("unexpected statuses: %v", statuses)
+	}
+
+	// Defensive nil-map guard on zero-value NonceBudgetStore.
+	zeroStore := &NonceBudgetStore{
+		byRun:      make(map[string]*BudgetEntry),
+		runNonce:   make(map[string]string),
+		nonceToRun: make(map[string]string),
+	}
+	if err := zeroStore.SetRunPaused(t.Context(), "pre-mint", true); err != nil {
+		t.Fatalf("expected SetRunPaused on zero pausedRuns map to succeed, got %v", err)
+	}
+}

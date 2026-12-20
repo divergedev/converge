@@ -1,9 +1,11 @@
 package egress
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -167,5 +169,90 @@ func TestStatelessProxy_DispatchSeqGenerationEnforcement(t *testing.T) {
 	proxy.ServeHTTP(recOK, reqOK)
 	if recOK.Code != http.StatusOK || gotJobID != SanitizeTaskID("run-seq/1") {
 		t.Fatalf("expected 200 and run-scoped jobID for seq=2, got code=%d jobID=%q", recOK.Code, gotJobID)
+	}
+}
+
+func TestStatelessProxy_PauseBrakeAndTTLCache(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+	now := fixedNow
+	var paused atomic.Bool
+	var lookupCalls atomic.Int32
+	var statuses []string
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	upURL, _ := url.Parse(upstream.URL)
+
+	proxy, err := NewStatelessProxy(StatelessProxyConfig{
+		UpstreamURL:    upURL,
+		UpstreamAPIKey: "real-key",
+		SigningKey:     "shared-secret-key",
+		Now:            func() time.Time { return now },
+		PausedCacheTTL: 2 * time.Second,
+		IsRunPaused: func(_ context.Context, taskID string) bool {
+			lookupCalls.Add(1)
+			return taskID == SanitizeTaskID("run-brake/1") && paused.Load()
+		},
+		OnRequest: func(status string) { statuses = append(statuses, status) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tok := SignNonceForDispatch("shared-secret-key", "run-brake/1", 1, fixedNow.Add(15*time.Minute))
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		proxy.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Initially unpaused -> 200 (lookup #1).
+	if rec := send(); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 unpaused, got %d", rec.Code)
+	}
+	// Flip paused=true within 2s TTL -> cached false still returns 200 without backend lookup.
+	paused.Store(true)
+	now = fixedNow.Add(1500 * time.Millisecond)
+	if rec := send(); rec.Code != http.StatusOK {
+		t.Fatalf("expected cached 200 within TTL, got %d", rec.Code)
+	}
+	if lookupCalls.Load() != 1 {
+		t.Fatalf("expected 1 backend lookup within TTL, got %d", lookupCalls.Load())
+	}
+
+	// After 2s TTL -> lookup #2 observes paused=true and returns 429 Retry-After: 5.
+	now = fixedNow.Add(2 * time.Second)
+	recPaused := send()
+	if recPaused.Code != http.StatusTooManyRequests || recPaused.Header().Get("Retry-After") != "5" {
+		t.Fatalf("expected 429 Retry-After: 5 after TTL refresh, got code=%d retry-after=%q", recPaused.Code, recPaused.Header().Get("Retry-After"))
+	}
+	if lookupCalls.Load() != 2 {
+		t.Fatalf("expected 2 backend lookups after TTL refresh, got %d", lookupCalls.Load())
+	}
+
+	// Repeated request within new 2s window hits cache (still lookup #2).
+	now = fixedNow.Add(3 * time.Second)
+	if rec := send(); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected cached 429 within TTL, got %d", rec.Code)
+	}
+	if lookupCalls.Load() != 2 {
+		t.Fatalf("expected lookup count to stay 2, got %d", lookupCalls.Load())
+	}
+
+	// Flip paused=false and advance past TTL -> lookup #3 returns 200.
+	paused.Store(false)
+	now = fixedNow.Add(4 * time.Second)
+	if rec := send(); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 after resume + TTL expiry, got %d", rec.Code)
+	}
+	if lookupCalls.Load() != 3 {
+		t.Fatalf("expected 3 backend lookups after resume, got %d", lookupCalls.Load())
+	}
+	if len(statuses) != 5 || statuses[2] != "429" || statuses[3] != "429" || statuses[4] != "200" {
+		t.Fatalf("unexpected statuses: %v", statuses)
 	}
 }

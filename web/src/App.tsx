@@ -417,6 +417,67 @@ export function App() {
     [filters, refreshRuns, reportError, selectRun],
   );
 
+  const handleRunControlTask = useCallback(
+    async (input: {
+      workflowId: string;
+      missionId: string;
+      action: 'pause' | 'resume';
+      reason: string;
+      instructions?: string;
+    }) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        await convergeClient.controlTask({
+          workflowId: input.workflowId,
+          missionId: input.missionId,
+          action: input.action,
+          reason: input.reason,
+          instructions: input.instructions ?? '',
+        });
+        setLiveStatus(`Signaled ${input.action} for ${input.workflowId}.`);
+        await refreshRuns(filters);
+        await selectRun(input.workflowId);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [filters, refreshRuns, reportError, selectRun],
+  );
+
+  const handleRunSteerTask = useCallback(
+    async (input: {
+      workflowId: string;
+      missionId: string;
+      instructions: string;
+      preemptCurrent: boolean;
+    }) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        await convergeClient.steerTask({
+          missionId: input.missionId,
+          workflowId: input.workflowId,
+          instructions: input.instructions,
+          preemptCurrent: input.preemptCurrent,
+          preserveCheckpoint: false,
+        });
+        setLiveStatus(
+          input.preemptCurrent
+            ? `Sent interrupt steer to ${input.workflowId}.`
+            : `Queued steering instructions for ${input.workflowId}.`,
+        );
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
   const handleRedactContent = useCallback(
     async (targetId: string, reason: string) => {
       setLoading(true);
@@ -1325,6 +1386,8 @@ export function App() {
                 onAnnotateScreenshot={handleAnnotateScreenshot}
                 onCommentOnChange={handleCommentOnChange}
                 onApproveAndMerge={handleRunApproveAndMerge}
+                onControlTask={handleRunControlTask}
+                onSteerTask={handleRunSteerTask}
               />
             ) : null}
           </div>
@@ -1375,6 +1438,8 @@ export function App() {
                 onAnnotateScreenshot={handleAnnotateScreenshot}
                 onCommentOnChange={handleCommentOnChange}
                 onApproveAndMerge={handleRunApproveAndMerge}
+                onControlTask={handleRunControlTask}
+                onSteerTask={handleRunSteerTask}
               />
             ) : null}
           </div>

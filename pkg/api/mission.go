@@ -1209,6 +1209,7 @@ func (s *Server) ControlTask(ctx context.Context, req *connect.Request[convergev
 				if err != nil {
 					return nil, connect.NewError(connect.CodeInternal, err)
 				}
+				s.setPauseBrakeBestEffort(ctx, runRec.RunID, wfID, act == "pause")
 				s.recordAuthzAudit(ctx, p, authAction, "run:"+wfID, nil)
 				var pbSnap *convergev1.TaskStateSnapshot
 				if snap, qErr := s.cfg.Controller.QueryTaskState(ctx, wfID); qErr == nil {
@@ -1231,6 +1232,7 @@ func (s *Server) ControlTask(ctx context.Context, req *connect.Request[convergev
 				return nil, connect.NewError(connect.CodeInternal, err)
 			}
 		}
+		s.setPauseBrakeBestEffort(ctx, "", wfID, act == "pause")
 		s.recordAuthzAudit(ctx, p, authAction, "mission:"+m.MissionID, nil)
 		return connect.NewResponse(&convergev1.ControlTaskResponse{Applied: true}), nil
 	}
@@ -1281,12 +1283,27 @@ func (s *Server) ControlTask(ctx context.Context, req *connect.Request[convergev
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
+	s.setPauseBrakeBestEffort(ctx, rec.RunID, wfID, act == "pause")
 	s.recordAuthzAudit(ctx, p, authAction, "run:"+wfID, nil)
 	var pbSnap *convergev1.TaskStateSnapshot
 	if snap, qErr := s.cfg.Controller.QueryTaskState(ctx, wfID); qErr == nil {
 		pbSnap = TaskStateSnapshotToProto(snap)
 	}
 	return connect.NewResponse(&convergev1.ControlTaskResponse{Applied: true, Snapshot: pbSnap}), nil
+}
+
+func (s *Server) setPauseBrakeBestEffort(ctx context.Context, runID, fallbackWFID string, paused bool) {
+	if s.cfg.RunPauseBrake == nil {
+		return
+	}
+	brakeRunID := strings.TrimSpace(runID)
+	if brakeRunID == "" {
+		brakeRunID = strings.TrimSpace(fallbackWFID)
+	}
+	if brakeRunID == "" {
+		return
+	}
+	_ = s.cfg.RunPauseBrake.SetRunPaused(ctx, brakeRunID, paused)
 }
 
 // ControlRollout enforces WEB_INTERACTIVE + fresh-auth + CSRF to pause, resume, or abort a mission or standalone rollout.

@@ -19,10 +19,11 @@ type SandboxRequest struct {
 	DispatchSeq    int `json:"dispatchSeq,omitempty"`
 	RepoPath       string
 	BaseSHA        string
-	TarballURL     string
-	UploadPatchURL string
-	UploadMetaURL  string
-	CodemodOnly    bool
+	TarballURL      string
+	UploadPatchURL  string
+	UploadMetaURL   string
+	ProgressSinkURL string `json:"progressSinkUrl,omitempty"`
+	CodemodOnly     bool
 	Driver         string
 	Model          string
 	Command        string
@@ -73,4 +74,10 @@ type BudgetManager interface {
 // and refreshes budget TTLs while preserving cumulative spend across pause/resume or preempt-steer.
 type BudgetRefresher interface {
 	RefreshTaskBudget(ctx context.Context, runID string, totalLimitCents int) error
+}
+
+// BudgetPauser is an optional extension to BudgetManager that instantaneously pauses
+// or resumes outbound LLM egress for a run (HTTP 429 Retry-After: 5).
+type BudgetPauser interface {
+	SetRunPaused(ctx context.Context, runID string, paused bool) error
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/driver"
+	"github.com/divergedev/converge/pkg/egress"
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/ingest"
 	"github.com/divergedev/converge/pkg/planner"
@@ -130,6 +131,10 @@ type Config struct {
 	ChangeCommenter     ChangeCommenter
 	EscalationLadder    *driver.EscalationLadder
 	RunEscalator        RunEscalator
+	RunPauseBrake       converge.BudgetPauser
+	ProgressSigningKey  string
+	ProgressNonceStore  *egress.NonceBudgetStore
+	ProgressNow         func() time.Time
 	PreflightChecks     []TaskPreflightCheck
 	MaxBodyBytes        int64
 }
@@ -194,6 +199,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.Handle("/ui/", http.StripPrefix("/ui", s.UIHandler()))
 	mux.Handle("/api/v1/oauth/callback", s.OAuthCallbackHandler())
 	mux.Handle("/api/v1/workorders", s.LegacyWorkOrderHandler())
+	mux.Handle("/internal/v1/sandbox-progress/", s.SandboxProgressHandler())
 }
 
 func (s *Server) withHTTPContext(next http.Handler) http.Handler {

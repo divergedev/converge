@@ -1,5 +1,16 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowUpCircle, BookPlus, CheckCircle2, ExternalLink, ShieldAlert, Trash2, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  ArrowUpCircle,
+  BookPlus,
+  CheckCircle2,
+  ExternalLink,
+  MessageSquarePlus,
+  Pause,
+  Play,
+  ShieldAlert,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { Capabilities } from '../gen/converge/v1/auth_pb.js';
 import type {
   ApproveAndMergeResponse,
@@ -55,6 +66,144 @@ export interface RunWorkbenchProps {
     expectedHeadSha: string;
     comment: string;
   }) => Promise<void>;
+  onControlTask?: (input: {
+    workflowId: string;
+    missionId: string;
+    action: 'pause' | 'resume';
+    reason: string;
+    instructions?: string;
+  }) => Promise<void>;
+  onSteerTask?: (input: {
+    workflowId: string;
+    missionId: string;
+    instructions: string;
+    preemptCurrent: boolean;
+  }) => Promise<void>;
+}
+
+interface SandboxProgressTelemetry {
+  event_type: string;
+  turn?: number;
+  tool_category?: string;
+  files_touched_count?: number;
+  command_class?: string;
+  exit_code?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_ratio?: number;
+  spend_cents_usd?: number;
+  directory?: string;
+}
+
+const TERMINAL_RUN_STATES = new Set(['MERGED', 'FAILED', 'ABORTED', 'CANCELLED', 'COMPLETED']);
+
+function parseSandboxProgress(payloadJson: string): SandboxProgressTelemetry | null {
+  try {
+    const parsed: unknown = JSON.parse(payloadJson);
+    if (!parsed || typeof parsed !== 'object') {
+      return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.event_type !== 'string' || !obj.event_type) {
+      return null;
+    }
+    return obj as unknown as SandboxProgressTelemetry;
+  } catch {
+    return null;
+  }
+}
+
+interface SteerTaskModalProps {
+  open: boolean;
+  workflowId: string;
+  loading: boolean;
+  onSubmit: (instructions: string, preemptCurrent: boolean) => Promise<void>;
+  onCancel: () => void;
+}
+
+function SteerTaskModal({ open, workflowId, loading, onSubmit, onCancel }: SteerTaskModalProps) {
+  const dlgRef = useRef<HTMLDialogElement>(null);
+  const [instructions, setInstructions] = useState('');
+  const [preemptCurrent, setPreemptCurrent] = useState(false);
+
+  const ids = {
+    title: useId(),
+    instructions: useId(),
+    preempt: useId(),
+    preemptHint: useId(),
+  };
+
+  useEffect(() => {
+    const dlg = dlgRef.current;
+    if (!dlg) return;
+    if (open && !dlg.open && typeof dlg.showModal === 'function') {
+      dlg.showModal();
+    } else if (!open && dlg.open && typeof dlg.close === 'function') {
+      dlg.close();
+    }
+  }, [open]);
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = instructions.trim();
+    if (!trimmed) return;
+    await onSubmit(trimmed, preemptCurrent);
+    setInstructions('');
+    setPreemptCurrent(false);
+  }
+
+  return (
+    <dialog
+      ref={dlgRef}
+      aria-labelledby={ids.title}
+      onCancel={(e) => {
+        e.preventDefault();
+        onCancel();
+      }}
+    >
+      <h1 id={ids.title} className="dialog-title">
+        Steer Task
+      </h1>
+      <p className="field-hint">
+        Send live steering instructions to <code>{workflowId}</code>. Default mode queues for the next attempt to preserve prompt cache.
+      </p>
+      <form method="dialog" onSubmit={(e) => void handleSubmit(e)}>
+        <div className="field">
+          <label htmlFor={ids.instructions}>Steering Instructions</label>
+          <textarea
+            id={ids.instructions}
+            rows={4}
+            value={instructions}
+            onChange={(e) => setInstructions(e.target.value)}
+            required
+          />
+        </div>
+        <div className="field" style={{ marginBlockStart: '0.75rem' }}>
+          <label htmlFor={ids.preempt} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <input
+              id={ids.preempt}
+              type="checkbox"
+              checked={preemptCurrent}
+              aria-describedby={ids.preemptHint}
+              onChange={(e) => setPreemptCurrent(e.target.checked)}
+            />
+            Interrupt &amp; steer now
+          </label>
+          <p id={ids.preemptHint} className="field-hint">
+            Cancels active pod without closing the MR.
+          </p>
+        </div>
+        <div className="dialog-actions">
+          <button type="button" className="btn" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="submit" className={preemptCurrent ? 'btn btn-danger' : 'btn btn-primary'} disabled={loading}>
+            {preemptCurrent ? 'Interrupt & Steer' : 'Queue Steering'}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
 }
 
 const WORKBENCH_TABS = [
@@ -94,20 +243,24 @@ export function RunWorkbench({
   onAnnotateScreenshot,
   onCommentOnChange,
   onApproveAndMerge,
+  onControlTask,
+  onSteerTask,
 }: RunWorkbenchProps) {
   const [activeTab, setActiveTab] = useState<TabId>('diff');
   const [artifactIdInput, setArtifactIdInput] = useState('preview-shot');
   const [designIdInput, setDesignIdInput] = useState('');
-  const [confirmKind, setConfirmKind] = useState<'abort' | 'redact' | 'merge' | null>(null);
+  const [confirmKind, setConfirmKind] = useState<'abort' | 'redact' | 'merge' | 'pause' | 'resume' | null>(null);
   const [confirmReason, setConfirmReason] = useState('');
   const [ruleDlgOpen, setRuleDlgOpen] = useState(false);
   const [escalateDlgOpen, setEscalateDlgOpen] = useState(false);
+  const [steerDlgOpen, setSteerDlgOpen] = useState(false);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const baseId = useId();
   const abortHintId = useId();
   const redactHintId = useId();
   const ruleHintId = useId();
+  const pauseHintId = useId();
   const steerHintId = useId();
   const mergeHintId = useId();
   const artifactFieldId = useId();
@@ -135,13 +288,18 @@ export function RunWorkbench({
   const canAbort = Boolean(capabilities?.canAbortTask);
   const canRedact = Boolean(capabilities?.canRedactContent) && !summary.contentRedacted;
   const canProposeRule = Boolean(capabilities?.canProposeRule);
+  const canPause = Boolean(capabilities?.canPauseTask);
   const canSteer = Boolean(capabilities?.canSteerTask);
-  const isMerged = summary.state.toUpperCase() === 'MERGED';
+  const upperState = summary.state.toUpperCase();
+  const isPaused = upperState === 'PAUSED';
+  const isMerged = upperState === 'MERGED';
+  const isTerminal = TERMINAL_RUN_STATES.has(upperState);
   const mergeHeadSha = diff?.headSha || summary.headSha || '';
   const canMerge = Boolean(capabilities?.canMergeChange) && !isMerged && Boolean(mergeHeadSha);
   const abortHint = capabilities?.elevationHints?.['task:abort'] ?? '';
   const redactHint = capabilities?.elevationHints?.['mission:redact'] ?? '';
   const ruleHint = capabilities?.elevationHints?.['rule:propose'] ?? '';
+  const pauseHint = capabilities?.elevationHints?.['task:pause'] ?? '';
   const steerHint = capabilities?.elevationHints?.['task:steer'] ?? '';
   const mergeHint = capabilities?.elevationHints?.['change:merge'] ?? '';
 
@@ -286,6 +444,62 @@ export function RunWorkbench({
           >
             Open Live Preview ↗ <ExternalLink size={14} aria-hidden="true" />
           </a>
+        ) : null}
+
+        {onControlTask && isPaused ? (
+          <>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!canSteer || loading}
+              aria-describedby={!canSteer && steerHint ? steerHintId : undefined}
+              onClick={() => {
+                setConfirmReason('');
+                setConfirmKind('resume');
+              }}
+            >
+              <Play size={16} aria-hidden="true" /> Resume
+            </button>
+            {!canSteer && steerHint ? (
+              <span id={steerHintId} className="field-hint">
+                {steerHint}
+              </span>
+            ) : null}
+          </>
+        ) : onControlTask && !isTerminal ? (
+          <>
+            <button
+              type="button"
+              className="btn"
+              disabled={!canPause || loading}
+              aria-describedby={!canPause && pauseHint ? pauseHintId : undefined}
+              onClick={() => {
+                setConfirmReason('');
+                setConfirmKind('pause');
+              }}
+            >
+              <Pause size={16} aria-hidden="true" /> Pause
+            </button>
+            {!canPause && pauseHint ? (
+              <span id={pauseHintId} className="field-hint">
+                {pauseHint}
+              </span>
+            ) : null}
+          </>
+        ) : null}
+
+        {onSteerTask ? (
+          <>
+            <button
+              type="button"
+              className="btn"
+              disabled={!canSteer || loading}
+              aria-describedby={!canSteer && steerHint ? steerHintId : undefined}
+              onClick={() => setSteerDlgOpen(true)}
+            >
+              <MessageSquarePlus size={16} aria-hidden="true" /> Steer Task
+            </button>
+          </>
         ) : null}
 
         <button
@@ -533,15 +747,58 @@ export function RunWorkbench({
           </button>
         </div>
         {events.length === 0 ? (
-          <p className="field-hint">No execution events recorded yet.</p>
+          <p className="field-hint" aria-live="polite">
+            No execution events recorded yet.
+          </p>
         ) : (
-          <ol>
-            {events.map((ev) => (
-              <li key={`${ev.workflowId}-${ev.seq.toString()}`}>
-                <strong>#{ev.seq.toString()}</strong> [{ev.eventType}] ({formatTimestamp(ev.createdAt)}){' '}
-                <code>{ev.payloadJson}</code>
-              </li>
-            ))}
+          <ol aria-live="polite">
+            {events.map((ev) => {
+              const progress = ev.eventType === 'sandbox_progress' ? parseSandboxProgress(ev.payloadJson) : null;
+              if (progress) {
+                return (
+                  <li key={`${ev.workflowId}-${ev.seq.toString()}`}>
+                    <div className="card" style={{ padding: '0.5rem 0.75rem', marginBlockEnd: '0.5rem' }}>
+                      <div className="action-row" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <strong>#{ev.seq.toString()}</strong>
+                        <span className="pill" data-tone="ok">
+                          {progress.event_type}
+                        </span>
+                        {progress.turn !== undefined ? <span>Turn {progress.turn}</span> : null}
+                        {progress.command_class ? <span>cmd: <code>{progress.command_class}</code></span> : null}
+                        {progress.tool_category ? <span>tool: <code>{progress.tool_category}</code></span> : null}
+                        {progress.exit_code !== undefined ? (
+                          <span className="pill" data-tone={progress.exit_code === 0 ? 'ok' : 'danger'}>
+                            exit {progress.exit_code}
+                          </span>
+                        ) : null}
+                        {progress.files_touched_count !== undefined ? (
+                          <span>{progress.files_touched_count} files</span>
+                        ) : null}
+                        {progress.input_tokens !== undefined || progress.output_tokens !== undefined ? (
+                          <span>
+                            tokens {progress.input_tokens ?? 0} in / {progress.output_tokens ?? 0} out
+                          </span>
+                        ) : null}
+                        {progress.cache_read_ratio !== undefined ? (
+                          <span>cache {Math.round(progress.cache_read_ratio * 100)}%</span>
+                        ) : null}
+                        {progress.spend_cents_usd !== undefined ? (
+                          <span>${(progress.spend_cents_usd / 100).toFixed(2)}</span>
+                        ) : null}
+                        {progress.directory ? <code>{progress.directory}</code> : null}
+                        <span className="field-hint">{formatTimestamp(ev.createdAt)}</span>
+                      </div>
+                    </div>
+                  </li>
+                );
+              }
+              return (
+                <li key={`${ev.workflowId}-${ev.seq.toString()}`}>
+                  <strong>#{ev.seq.toString()}</strong> [{ev.eventType}] ({formatTimestamp(ev.createdAt)}){' '}
+                  <code>{ev.payloadJson}</code>
+                </li>
+              );
+            })}
           </ol>
         )}
       </div>
@@ -642,6 +899,77 @@ export function RunWorkbench({
           }}
           onCancel={() => setEscalateDlgOpen(false)}
         />
+      ) : null}
+
+      {onSteerTask ? (
+        <SteerTaskModal
+          open={steerDlgOpen}
+          workflowId={wfId}
+          loading={loading}
+          onSubmit={async (instructions, preemptCurrent) => {
+            setSteerDlgOpen(false);
+            await onSteerTask({
+              workflowId: wfId,
+              missionId: summary.missionId || '',
+              instructions,
+              preemptCurrent,
+            });
+          }}
+          onCancel={() => setSteerDlgOpen(false)}
+        />
+      ) : null}
+
+      {onControlTask ? (
+        <>
+          <ConfirmDialog
+            open={confirmKind === 'pause'}
+            title={`Pause run ${wfId}?`}
+            description="Pauses execution and immediately brakes outbound LLM egress (HTTP 429) while releasing the repository lease."
+            confirmLabel="Confirm Pause"
+            cancelLabel="Cancel"
+            destructive={false}
+            requireReason
+            reasonLabel="Pause Reason"
+            reasonValue={confirmReason}
+            onReasonChange={setConfirmReason}
+            onCancel={() => setConfirmKind(null)}
+            onConfirm={async () => {
+              const reason = confirmReason.trim() || 'operator_pause';
+              setConfirmKind(null);
+              await onControlTask({
+                workflowId: wfId,
+                missionId: summary.missionId || '',
+                action: 'pause',
+                reason,
+              });
+            }}
+          />
+          <ConfirmDialog
+            open={confirmKind === 'resume'}
+            title={`Resume run ${wfId}?`}
+            description="Resumes execution and lifts the outbound LLM egress brake."
+            confirmLabel="Confirm Resume"
+            cancelLabel="Cancel"
+            destructive={false}
+            showReason
+            requireReason={false}
+            reasonLabel="Resume Instructions (optional)"
+            reasonValue={confirmReason}
+            onReasonChange={setConfirmReason}
+            onCancel={() => setConfirmKind(null)}
+            onConfirm={async () => {
+              const instructions = confirmReason.trim();
+              setConfirmKind(null);
+              await onControlTask({
+                workflowId: wfId,
+                missionId: summary.missionId || '',
+                action: 'resume',
+                reason: 'operator_resume',
+                instructions: instructions || undefined,
+              });
+            }}
+          />
+        </>
       ) : null}
 
       <ConfirmDialog

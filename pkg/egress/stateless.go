@@ -13,14 +13,17 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
-	defaultJobIDHeader  = "X-Converge-Job-Id"
-	maxSanitizedTaskLen = 128
-	statelessNonceVer   = "cvg1"
-	statelessNonceVer2  = "cvg2"
+	defaultJobIDHeader      = "X-Converge-Job-Id"
+	maxSanitizedTaskLen     = 128
+	statelessNonceVer       = "cvg1"
+	statelessNonceVer2      = "cvg2"
+	defaultPausedCacheTTL   = 2 * time.Second
+	maxPausedCacheEntries   = 4096
 )
 
 type jobIDContextKey struct{}
@@ -202,9 +205,77 @@ type StatelessProxyConfig struct {
 	StripHeaderPrefixes []string
 	AllowedPathPrefixes []string
 	MinDispatchSeq      func(taskID string) int
+	IsRunPaused         func(ctx context.Context, taskID string) bool
+	PausedCacheTTL      time.Duration
 	OnRequest           func(status string)
 	Now                 func() time.Time
 	Transport           http.RoundTripper
+}
+
+type pausedCacheEntry struct {
+	paused    bool
+	expiresAt time.Time
+}
+
+type pausedCache struct {
+	mu      sync.Mutex
+	entries map[string]pausedCacheEntry
+	ttl     time.Duration
+	maxSize int
+	nowFn   func() time.Time
+	lookup  func(ctx context.Context, taskID string) bool
+}
+
+func newPausedCache(lookup func(ctx context.Context, taskID string) bool, ttl time.Duration, nowFn func() time.Time) *pausedCache {
+	if lookup == nil {
+		return nil
+	}
+	if ttl <= 0 {
+		ttl = defaultPausedCacheTTL
+	}
+	return &pausedCache{
+		entries: make(map[string]pausedCacheEntry),
+		ttl:     ttl,
+		maxSize: maxPausedCacheEntries,
+		nowFn:   nowFn,
+		lookup:  lookup,
+	}
+}
+
+func (c *pausedCache) isPaused(ctx context.Context, taskID string) bool {
+	if c == nil {
+		return false
+	}
+	now := c.nowFn().UTC()
+	c.mu.Lock()
+	if ent, ok := c.entries[taskID]; ok && now.Before(ent.expiresAt) {
+		c.mu.Unlock()
+		return ent.paused
+	}
+	c.mu.Unlock()
+
+	paused := c.lookup(ctx, taskID)
+
+	c.mu.Lock()
+	if len(c.entries) >= c.maxSize {
+		for k, v := range c.entries {
+			if !now.Before(v.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= c.maxSize {
+			for k := range c.entries {
+				delete(c.entries, k)
+				break
+			}
+		}
+	}
+	c.entries[taskID] = pausedCacheEntry{
+		paused:    paused,
+		expiresAt: now.Add(c.ttl),
+	}
+	c.mu.Unlock()
+	return paused
 }
 
 // NewStatelessProxy constructs a stateless HMAC-authenticated outbound LLM egress reverse proxy.
@@ -249,6 +320,7 @@ func NewStatelessProxy(cfg StatelessProxyConfig) (http.Handler, error) {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 	upstreamKey := strings.TrimSpace(cfg.UpstreamAPIKey)
+	pauseCheck := newPausedCache(cfg.IsRunPaused, cfg.PausedCacheTTL, nowFn)
 
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -311,6 +383,12 @@ func NewStatelessProxy(cfg StatelessProxyConfig) (http.Handler, error) {
 				http.Error(w, "stale sandbox generation token", http.StatusUnauthorized)
 				return
 			}
+		}
+		if pauseCheck != nil && pauseCheck.isPaused(r.Context(), taskID) {
+			w.Header().Set("Retry-After", "5")
+			record("429")
+			http.Error(w, ErrRunPaused.Error(), http.StatusTooManyRequests)
+			return
 		}
 
 		record("200")

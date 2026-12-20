@@ -21,7 +21,7 @@ export interface LiveFloorViewProps {
   onSelectRun: (workflowId: string) => void;
 }
 
-const KANBAN_STATES = ['QUEUED', 'RUNNING', 'WAITING_APPROVAL', 'ESCALATED', 'MERGED', 'FAILED'] as const;
+const KANBAN_STATES = ['QUEUED', 'RUNNING', 'PAUSED', 'WAITING_APPROVAL', 'ESCALATED', 'MERGED', 'FAILED'] as const;
 
 export function LiveFloorView({
   summary,
@@ -79,6 +79,10 @@ export function LiveFloorView({
           <div className="kpi-card">
             <div className="kpi-label">Active Runs</div>
             <div className="kpi-value">{summary.activeRuns}</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Paused</div>
+            <div className="kpi-value">{summary.pausedRuns}</div>
           </div>
           <div className="kpi-card">
             <div className="kpi-label">Escalated</div>
