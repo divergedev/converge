@@ -124,7 +124,7 @@ export function SlideToConfirm({
         {Platform.OS === 'web' ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={label}
+            accessibilityLabel={`${confirmLabel}: ${label}`}
             accessibilityState={{ disabled: isBlocked, busy }}
             disabled={isBlocked}
             onPress={fireConfirm}

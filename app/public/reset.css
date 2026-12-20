@@ -8,6 +8,11 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
+#root {
+  display: flex;
+  flex-direction: column;
+}
+
 body {
   background-color: #f8fafc;
   color: #0f172a;

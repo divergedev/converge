@@ -92,6 +92,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   setPrincipalId(principalId) {
+    const prev = get().principalId;
+    if (prev !== null && prev !== principalId) {
+      useUIStore.getState().resetTransientState();
+      set((s) => ({ principalId, sessionEpoch: s.sessionEpoch + 1 }));
+      return;
+    }
     set({ principalId });
   },
 

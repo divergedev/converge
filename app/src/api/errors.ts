@@ -183,3 +183,30 @@ export function parseConvergeError(err: unknown): ParsedConvergeError {
     requiresPasskey: false,
   };
 }
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/**
+ * Pure-JS base64 encoder (no Node Buffer dependency; identical across Hermes, Chromium, and WebKit).
+ */
+export function bytesToBase64(bytes: Uint8Array): string {
+  if (bytes.length === 0) {
+    return '';
+  }
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const hasB1 = i + 1 < bytes.length;
+    const hasB2 = i + 2 < bytes.length;
+    const b1 = hasB1 ? bytes[i + 1] : 0;
+    const b2 = hasB2 ? bytes[i + 2] : 0;
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    chunks.push(
+      BASE64_ALPHABET[(triple >> 18) & 0x3f],
+      BASE64_ALPHABET[(triple >> 12) & 0x3f],
+      hasB1 ? BASE64_ALPHABET[(triple >> 6) & 0x3f] : '=',
+      hasB2 ? BASE64_ALPHABET[triple & 0x3f] : '=',
+    );
+  }
+  return chunks.join('');
+}

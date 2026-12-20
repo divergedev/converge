@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -10,10 +10,15 @@ import {
 import { Slot, usePathname, useRouter } from 'expo-router';
 import { authAdapter } from '@/src/api/auth';
 import { useCallerIdentity } from '@/src/api/queries';
-import { CellPill } from '@/src/components/CellPill';
+import { CellSwitcher } from '@/src/components/CellSwitcher';
 import { ConnectionBanner } from '@/src/components/ConnectionBanner';
+import { QrPairModal } from '@/src/components/QrPairModal';
 import { useSessionStore } from '@/src/stores/session-store';
 import { useTheme } from '@/src/theme/tokens';
+
+export const unstable_settings = {
+  initialRouteName: 'inbox',
+};
 
 const NAV_ITEMS = [
   { href: '/(tabs)/inbox', match: '/inbox', label: 'Inbox' },
@@ -34,6 +39,7 @@ export default function TabsLayout() {
   const lastError = useSessionStore((s) => s.lastError);
   const setLastError = useSessionStore((s) => s.setLastError);
   const { data: identity, refetch: refetchIdentity } = useCallerIdentity();
+  const [qrOpen, setQrOpen] = useState(false);
 
   const handleBannerAction = async () => {
     if (!lastError) {
@@ -78,14 +84,41 @@ export default function TabsLayout() {
       >
         <View style={styles.headerLeft}>
           <Text style={[styles.brand, { color: theme.text }]}>Converge</Text>
-          <CellPill cell={activeCell} onPress={() => router.push('/pair')} />
+          <CellSwitcher
+            currentRegion={identity?.cellRegion ?? activeCell?.cellRegion ?? ''}
+            currentDisplayName={identity?.cellDisplayName || activeCell?.displayName || undefined}
+            cells={identity?.availableCells ?? []}
+            activeCell={activeCell}
+            onPressPair={() => router.push('/pair')}
+          />
         </View>
-        {identity ? (
-          <Text style={[styles.identity, { color: theme.textMuted }]} numberOfLines={1}>
-            {identity.email || identity.id}
-          </Text>
-        ) : null}
+        <View style={styles.headerRight}>
+          {Platform.OS === 'web' ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Connect Phone"
+              onPress={() => setQrOpen(true)}
+              style={[styles.connectBtn, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}
+            >
+              <Text style={[styles.connectBtnText, { color: theme.text }]}>Connect Phone</Text>
+            </Pressable>
+          ) : null}
+          {identity && isWide ? (
+            <Text style={[styles.identity, { color: theme.textMuted }]} numberOfLines={1}>
+              {identity.email || identity.id}
+            </Text>
+          ) : null}
+        </View>
       </View>
+
+      {Platform.OS === 'web' ? (
+        <QrPairModal
+          open={qrOpen}
+          onClose={() => setQrOpen(false)}
+          defaultRegion={identity?.cellRegion || 'us'}
+          defaultDisplayName={identity?.cellDisplayName || ''}
+        />
+      ) : null}
 
       <View style={[styles.body, isWide ? styles.bodyWide : styles.bodyNarrow]}>
         {isWide ? (
@@ -174,15 +207,38 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderBottomWidth: 1,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
+    zIndex: 40,
   },
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    flex: 1,
+    gap: 10,
+    flexShrink: 1,
+    minWidth: 0,
+    zIndex: 40,
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flexShrink: 0,
+  },
+  connectBtn: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    minHeight: 32,
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  connectBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   brand: {
     fontSize: 17,

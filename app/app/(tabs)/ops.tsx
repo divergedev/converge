@@ -1,41 +1,93 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import {
+  formatTimestamp,
   useCallerIdentity,
+  useConnectedOAuth,
   useControlFlags,
   useExplainAuthz,
   useFactorySummary,
   useResetCanaryCircuit,
+  useRevokeConnectedOAuth,
   useSetControlFlags,
+  useSubmitWorkOrder,
   useVerifyAuditChain,
 } from '@/src/api/queries';
 import { SlideToConfirm } from '@/src/components/SlideToConfirm';
+import { AutonomyTier, Priority } from '@/src/gen/converge/v1/converge_pb';
 import { useTheme } from '@/src/theme/tokens';
+
+const TIERS = [
+  { value: AutonomyTier.AUTONOMY_TIER_0_AUTOMATED, label: 'Tier 0' },
+  { value: AutonomyTier.AUTONOMY_TIER_1_SCOPED, label: 'Tier 1' },
+  { value: AutonomyTier.AUTONOMY_TIER_2_MULTI_REPO, label: 'Tier 2' },
+  { value: AutonomyTier.AUTONOMY_TIER_3_HIGH_ASSURANCE, label: 'Tier 3' },
+] as const;
+
+const PRIORITIES = [
+  { value: Priority.P0_SECURITY, label: 'P0 Security' },
+  { value: Priority.P1_FLEET, label: 'P1 Fleet' },
+  { value: Priority.P2_PRODUCT, label: 'P2 Product' },
+] as const;
 
 export default function OpsScreen() {
   const theme = useTheme();
+  const router = useRouter();
   const { data: identity } = useCallerIdentity();
   const { data: flags } = useControlFlags();
   const { data: summary } = useFactorySummary();
+  const { data: oauthData, refetch: refetchOAuth } = useConnectedOAuth();
 
   const setFlags = useSetControlFlags();
   const resetCanary = useResetCanaryCircuit();
   const verifyAudit = useVerifyAuditChain();
   const explainAuthz = useExplainAuthz();
+  const revokeOAuth = useRevokeConnectedOAuth();
+  const submitWorkOrder = useSubmitWorkOrder();
 
   const [auditDate, setAuditDate] = useState(new Date().toISOString().slice(0, 10));
-  const [expAction, setExpAction] = useState('flags:write');
-  const [expResult, setExpResult] = useState<string | null>(null);
+  const [auditMax, setAuditMax] = useState('100');
   const [auditResult, setAuditResult] = useState<string | null>(null);
 
-  const canWriteFlags = Boolean(identity?.capabilities?.canWriteFlags);
-  const canResetCanary = Boolean(identity?.capabilities?.canResetCanary);
-  const canVerifyAudit = Boolean(identity?.capabilities?.canVerifyAudit);
+  const [expAction, setExpAction] = useState('flags:write');
+  const [expResource, setExpResource] = useState('');
+  const [expTeam, setExpTeam] = useState('');
+  const [expTenant, setExpTenant] = useState('');
+  const [expRegion, setExpRegion] = useState('');
+  const [expRepo, setExpRepo] = useState('');
+  const [expResult, setExpResult] = useState<string | null>(null);
+
+  const [woRepo, setWoRepo] = useState('');
+  const [woTeam, setWoTeam] = useState('');
+  const [woTenant, setWoTenant] = useState('');
+  const [woRegion, setWoRegion] = useState('');
+  const [woTier, setWoTier] = useState<AutonomyTier>(AutonomyTier.AUTONOMY_TIER_1_SCOPED);
+  const [woPriority, setWoPriority] = useState<Priority>(Priority.P1_FLEET);
+  const [woIntent, setWoIntent] = useState('');
+  const [woSource, setWoSource] = useState('');
+  const [woCommand, setWoCommand] = useState('');
+  const [woCodemodOnly, setWoCodemodOnly] = useState(false);
+  const [woAutoMerge, setWoAutoMerge] = useState(false);
+  const [lastWorkflowId, setLastWorkflowId] = useState('');
+
+  const capabilities = identity?.capabilities;
+  const canWriteFlags = Boolean(capabilities?.canWriteFlags);
+  const canResetCanary = Boolean(capabilities?.canResetCanary);
+  const canVerifyAudit = Boolean(capabilities?.canVerifyAudit);
+  const canSubmit = Boolean(capabilities?.canSubmitTask);
+
+  const flagsHint = capabilities?.elevationHints?.['flags:write'] ?? '';
+  const canaryHint = capabilities?.elevationHints?.['canary:reset'] ?? '';
+  const auditHint = capabilities?.elevationHints?.['audit:verify'] ?? '';
+  const submitHint = capabilities?.elevationHints?.['task:submit'] ?? '';
+
+  const oauthAccounts = oauthData?.accounts ?? [];
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
       <Text accessibilityRole="header" style={[styles.heading, { color: theme.text }]}>
-        Operations & Controls
+        Operations & Audit
       </Text>
 
       <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -61,6 +113,7 @@ export default function OpsScreen() {
             });
           }}
         />
+        {!canWriteFlags && flagsHint ? <Text style={[styles.meta, { color: theme.textMuted }]}>{flagsHint}</Text> : null}
 
         <SlideToConfirm
           label={flags?.autoMergePaused ? 'Resume Auto-Merge' : 'Pause Auto-Merge'}
@@ -89,23 +142,39 @@ export default function OpsScreen() {
             await resetCanary.mutateAsync(reason);
           }}
         />
+        {!canResetCanary && canaryHint ? <Text style={[styles.meta, { color: theme.textMuted }]}>{canaryHint}</Text> : null}
       </View>
 
       <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <Text style={[styles.sectionTitle, { color: theme.text }]}>Verify WORM Audit Chain</Text>
-        <TextInput
-          value={auditDate}
-          onChangeText={setAuditDate}
-          placeholder="YYYY-MM-DD"
-          placeholderTextColor={theme.textMuted}
-          accessibilityLabel="Audit date"
-          style={[styles.input, { borderColor: theme.border, color: theme.text }]}
-        />
+        <View style={styles.fieldRow}>
+          <TextInput
+            value={auditDate}
+            onChangeText={setAuditDate}
+            placeholder="YYYY-MM-DD"
+            placeholderTextColor={theme.textMuted}
+            accessibilityLabel="Audit date"
+            style={[styles.inputInline, { borderColor: theme.border, color: theme.text }]}
+          />
+          <TextInput
+            value={auditMax}
+            onChangeText={setAuditMax}
+            keyboardType="numeric"
+            placeholder="Max records"
+            placeholderTextColor={theme.textMuted}
+            accessibilityLabel="Audit max records"
+            style={[styles.inputSmall, { borderColor: theme.border, color: theme.text }]}
+          />
+        </View>
         <Pressable
           accessibilityRole="button"
           disabled={!canVerifyAudit || verifyAudit.isPending}
           onPress={async () => {
-            const res = await verifyAudit.mutateAsync({ date: auditDate.trim() });
+            const parsedMax = Number.parseInt(auditMax, 10);
+            const res = await verifyAudit.mutateAsync({
+              date: auditDate.trim(),
+              maxRecords: Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 100,
+            });
             setAuditResult(
               `${res.valid ? 'VALID' : 'INVALID'} · checked=${res.recordsChecked}${res.firstError ? ` · error=${res.firstError}` : ''}`,
             );
@@ -119,6 +188,7 @@ export default function OpsScreen() {
             {verifyAudit.isPending ? 'Verifying...' : 'Verify Audit Chain'}
           </Text>
         </Pressable>
+        {!canVerifyAudit && auditHint ? <Text style={[styles.meta, { color: theme.textMuted }]}>{auditHint}</Text> : null}
         {auditResult ? <Text style={{ color: theme.text, fontSize: 13 }}>{auditResult}</Text> : null}
       </View>
 
@@ -133,11 +203,67 @@ export default function OpsScreen() {
           accessibilityLabel="Action to explain"
           style={[styles.input, { borderColor: theme.border, color: theme.text }]}
         />
+        <View style={styles.fieldRow}>
+          <TextInput
+            value={expResource}
+            onChangeText={setExpResource}
+            placeholder="Resource ID (optional)"
+            placeholderTextColor={theme.textMuted}
+            autoCapitalize="none"
+            accessibilityLabel="Explain resource ID"
+            style={[styles.inputInline, { borderColor: theme.border, color: theme.text }]}
+          />
+          <TextInput
+            value={expTeam}
+            onChangeText={setExpTeam}
+            placeholder="Team (optional)"
+            placeholderTextColor={theme.textMuted}
+            autoCapitalize="none"
+            accessibilityLabel="Explain team"
+            style={[styles.inputInline, { borderColor: theme.border, color: theme.text }]}
+          />
+        </View>
+        <View style={styles.fieldRow}>
+          <TextInput
+            value={expTenant}
+            onChangeText={setExpTenant}
+            placeholder="Tenant ID (optional)"
+            placeholderTextColor={theme.textMuted}
+            autoCapitalize="none"
+            accessibilityLabel="Explain tenant ID"
+            style={[styles.inputInline, { borderColor: theme.border, color: theme.text }]}
+          />
+          <TextInput
+            value={expRegion}
+            onChangeText={setExpRegion}
+            placeholder="Data Region (optional)"
+            placeholderTextColor={theme.textMuted}
+            autoCapitalize="none"
+            accessibilityLabel="Explain data region"
+            style={[styles.inputInline, { borderColor: theme.border, color: theme.text }]}
+          />
+        </View>
+        <TextInput
+          value={expRepo}
+          onChangeText={setExpRepo}
+          placeholder="Repository Path (optional)"
+          placeholderTextColor={theme.textMuted}
+          autoCapitalize="none"
+          accessibilityLabel="Explain repository path"
+          style={[styles.input, { borderColor: theme.border, color: theme.text }]}
+        />
         <Pressable
           accessibilityRole="button"
           disabled={!expAction.trim() || explainAuthz.isPending}
           onPress={async () => {
-            const res = await explainAuthz.mutateAsync({ action: expAction.trim() });
+            const res = await explainAuthz.mutateAsync({
+              action: expAction.trim(),
+              resourceId: expResource.trim(),
+              team: expTeam.trim(),
+              tenantId: expTenant.trim(),
+              dataRegion: expRegion.trim(),
+              repoPath: expRepo.trim(),
+            });
             setExpResult(`${res.allowed ? 'ALLOWED' : 'DENIED'} (${res.code}) — ${res.reason}`);
           }}
           style={[styles.btn, { backgroundColor: theme.primary }]}
@@ -145,6 +271,248 @@ export default function OpsScreen() {
           <Text style={{ color: theme.primaryText, fontWeight: '700' }}>Explain Policy</Text>
         </Pressable>
         {expResult ? <Text style={{ color: theme.text, fontSize: 13 }}>{expResult}</Text> : null}
+      </View>
+
+      <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>Submit Work Order</Text>
+        <TextInput
+          value={woRepo}
+          onChangeText={setWoRepo}
+          placeholder="Repository path"
+          placeholderTextColor={theme.textMuted}
+          autoCapitalize="none"
+          accessibilityLabel="Work order repository path"
+          style={[styles.input, { borderColor: theme.border, color: theme.text }]}
+        />
+        <View style={styles.fieldRow}>
+          <TextInput
+            value={woTeam}
+            onChangeText={setWoTeam}
+            placeholder="Team"
+            placeholderTextColor={theme.textMuted}
+            autoCapitalize="none"
+            accessibilityLabel="Work order team"
+            style={[styles.inputInline, { borderColor: theme.border, color: theme.text }]}
+          />
+          <TextInput
+            value={woTenant}
+            onChangeText={setWoTenant}
+            placeholder="Tenant ID (optional)"
+            placeholderTextColor={theme.textMuted}
+            autoCapitalize="none"
+            accessibilityLabel="Work order tenant ID"
+            style={[styles.inputInline, { borderColor: theme.border, color: theme.text }]}
+          />
+          <TextInput
+            value={woRegion}
+            onChangeText={setWoRegion}
+            placeholder="Data region"
+            placeholderTextColor={theme.textMuted}
+            autoCapitalize="none"
+            accessibilityLabel="Work order data region"
+            style={[styles.inputInline, { borderColor: theme.border, color: theme.text }]}
+          />
+        </View>
+        <View style={styles.chipRow}>
+          {TIERS.map((t) => {
+            const active = woTier === t.value;
+            return (
+              <Pressable
+                key={t.value}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => setWoTier(t.value)}
+                style={[
+                  styles.chip,
+                  {
+                    borderColor: active ? theme.primary : theme.border,
+                    backgroundColor: active ? theme.primary : theme.surfaceAlt,
+                  },
+                ]}
+              >
+                <Text style={{ color: active ? theme.primaryText : theme.text, fontSize: 12, fontWeight: '600' }}>
+                  {t.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <View style={styles.chipRow}>
+          {PRIORITIES.map((p) => {
+            const active = woPriority === p.value;
+            return (
+              <Pressable
+                key={p.value}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => setWoPriority(p.value)}
+                style={[
+                  styles.chip,
+                  {
+                    borderColor: active ? theme.primary : theme.border,
+                    backgroundColor: active ? theme.primary : theme.surfaceAlt,
+                  },
+                ]}
+              >
+                <Text style={{ color: active ? theme.primaryText : theme.text, fontSize: 12, fontWeight: '600' }}>
+                  {p.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <TextInput
+          value={woSource}
+          onChangeText={setWoSource}
+          placeholder="Source reference (optional)"
+          placeholderTextColor={theme.textMuted}
+          accessibilityLabel="Work order source reference"
+          style={[styles.input, { borderColor: theme.border, color: theme.text }]}
+        />
+        <TextInput
+          value={woCommand}
+          onChangeText={setWoCommand}
+          placeholder="Command override (optional)"
+          placeholderTextColor={theme.textMuted}
+          autoCapitalize="none"
+          accessibilityLabel="Work order command override"
+          style={[styles.input, { borderColor: theme.border, color: theme.text }]}
+        />
+        <TextInput
+          value={woIntent}
+          onChangeText={setWoIntent}
+          placeholder="Intent summary"
+          placeholderTextColor={theme.textMuted}
+          multiline
+          accessibilityLabel="Work order intent summary"
+          style={[styles.textarea, { borderColor: theme.border, color: theme.text }]}
+        />
+        <View style={styles.chipRow}>
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: woCodemodOnly }}
+            aria-checked={woCodemodOnly}
+            onPress={() => setWoCodemodOnly((v) => !v)}
+            style={styles.checkboxRow}
+          >
+            <View
+              style={[
+                styles.checkboxBox,
+                {
+                  borderColor: woCodemodOnly ? theme.primary : theme.border,
+                  backgroundColor: woCodemodOnly ? theme.primary : theme.surface,
+                },
+              ]}
+            >
+              {woCodemodOnly ? <Text style={{ color: theme.primaryText, fontSize: 11, fontWeight: '700' }}>✓</Text> : null}
+            </View>
+            <Text style={{ color: theme.text, fontSize: 13 }}>Codemod Only</Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: woAutoMerge }}
+            aria-checked={woAutoMerge}
+            onPress={() => setWoAutoMerge((v) => !v)}
+            style={styles.checkboxRow}
+          >
+            <View
+              style={[
+                styles.checkboxBox,
+                {
+                  borderColor: woAutoMerge ? theme.primary : theme.border,
+                  backgroundColor: woAutoMerge ? theme.primary : theme.surface,
+                },
+              ]}
+            >
+              {woAutoMerge ? <Text style={{ color: theme.primaryText, fontSize: 11, fontWeight: '700' }}>✓</Text> : null}
+            </View>
+            <Text style={{ color: theme.text, fontSize: 13 }}>Allow Auto-Merge</Text>
+          </Pressable>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          disabled={!canSubmit || !woRepo.trim() || !woTeam.trim() || !woIntent.trim() || submitWorkOrder.isPending}
+          onPress={async () => {
+            const res = await submitWorkOrder.mutateAsync({
+              repoPath: woRepo.trim(),
+              team: woTeam.trim(),
+              tenantId: woTenant.trim(),
+              dataRegion: woRegion.trim(),
+              tier: woTier,
+              priority: woPriority,
+              intentSummary: woIntent.trim(),
+              sourceRef: woSource.trim(),
+              command: woCommand.trim(),
+              codemodOnly: woCodemodOnly,
+              allowAutoMerge: woAutoMerge,
+            });
+            setLastWorkflowId(res.workflowId);
+          }}
+          style={[
+            styles.btn,
+            { backgroundColor: !canSubmit || !woRepo.trim() || !woTeam.trim() || !woIntent.trim() ? theme.border : theme.primary },
+          ]}
+        >
+          <Text style={{ color: theme.primaryText, fontWeight: '700' }}>
+            {submitWorkOrder.isPending ? 'Submitting...' : 'Submit Work Order'}
+          </Text>
+        </Pressable>
+        {!canSubmit && submitHint ? <Text style={[styles.meta, { color: theme.textMuted }]}>{submitHint}</Text> : null}
+        {lastWorkflowId ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push(`/runs/${encodeURIComponent(lastWorkflowId)}` as never)}
+          >
+            <Text style={{ color: theme.primary, fontWeight: '700', fontSize: 13 }}>
+              Dispatched workflow: {lastWorkflowId} →
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <View style={styles.headerRow}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>
+            Connected OAuth Accounts{oauthData?.dataRegion ? ` (${oauthData.dataRegion})` : ''}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void refetchOAuth()}
+            style={[styles.secondaryBtn, { borderColor: theme.border }]}
+          >
+            <Text style={{ color: theme.text, fontWeight: '600', fontSize: 12 }}>Refresh OAuth</Text>
+          </Pressable>
+        </View>
+        {oauthAccounts.length === 0 ? (
+          <Text style={{ color: theme.textMuted, fontSize: 13 }}>
+            No delegated OAuth connectors active in this cell.
+          </Text>
+        ) : (
+          oauthAccounts.map((acct) => (
+            <View
+              key={`${acct.connector}-${acct.dataRegion}`}
+              style={[styles.oauthCard, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}
+            >
+              <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>
+                {acct.connector} ({acct.dataRegion || oauthData?.dataRegion || 'default'})
+              </Text>
+              <Text style={[styles.meta, { color: theme.textMuted }]}>
+                Scopes: {acct.scopes.join(', ') || '—'} · Updated: {formatTimestamp(acct.updatedAt)} · Expires:{' '}
+                {acct.expiresAt ? formatTimestamp(acct.expiresAt) : 'None'}
+              </Text>
+              <SlideToConfirm
+                label={`Revoke ${acct.connector}`}
+                confirmLabel="Revoke"
+                danger
+                busy={revokeOAuth.isPending}
+                onConfirm={async () => {
+                  await revokeOAuth.mutateAsync(acct.connector);
+                }}
+              />
+            </View>
+          ))
+        )}
       </View>
     </ScrollView>
   );
@@ -154,9 +522,33 @@ const styles = StyleSheet.create({
   container: {
     padding: 16,
     gap: 14,
-    maxWidth: 820,
+    maxWidth: 920,
     width: '100%',
     alignSelf: 'center',
+  },
+  headerRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  fieldRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    alignItems: 'center',
+  },
+  chip: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
   },
   heading: {
     fontSize: 22,
@@ -166,23 +558,78 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
   },
+  meta: {
+    fontSize: 12,
+  },
   card: {
     borderWidth: 1,
     borderRadius: 12,
     padding: 14,
     gap: 10,
   },
+  oauthCard: {
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 10,
+    gap: 6,
+  },
   input: {
     borderWidth: 1,
     borderRadius: 8,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 9,
     fontSize: 14,
+  },
+  inputInline: {
+    flex: 1,
+    minWidth: 160,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 14,
+  },
+  inputSmall: {
+    width: 110,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 14,
+  },
+  textarea: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    minHeight: 72,
+    fontSize: 14,
+    textAlignVertical: 'top',
+  },
+  checkboxRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  checkboxBox: {
+    width: 18,
+    height: 18,
+    borderWidth: 1,
+    borderRadius: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   btn: {
     alignSelf: 'flex-start',
     paddingHorizontal: 16,
     paddingVertical: 10,
+    borderRadius: 8,
+  },
+  secondaryBtn: {
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 8,
   },
 });

@@ -12,6 +12,7 @@ import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { authAdapter } from '@/src/api/auth';
 import { discoverCellConfig, isLoopbackHost, parsePairingInput } from '@/src/api/pairing';
+import { QrScannerPanel } from '@/src/components/QrScannerPanel';
 import { useSessionStore } from '@/src/stores/session-store';
 import { regionBadgeColors, useTheme } from '@/src/theme/tokens';
 
@@ -30,6 +31,7 @@ export default function PairScreen() {
   const [devToken, setDevToken] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [scanning, setScanning] = useState(false);
 
   const handlePair = async (raw: string) => {
     setError(null);
@@ -59,6 +61,28 @@ export default function PairScreen() {
         Paste the zero-secret pairing JSON or cell API URL from Studio. Authentication uses OIDC PKCE with
         Universal Links / App Links.
       </Text>
+
+      {Platform.OS !== 'web' ? (
+        scanning ? (
+          <QrScannerPanel
+            onCancel={() => setScanning(false)}
+            onScanned={(data) => {
+              setScanning(false);
+              setInput(data);
+              void handlePair(data);
+            }}
+          />
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Scan QR code to pair cell"
+            onPress={() => setScanning(true)}
+            style={[styles.secondaryBtn, { borderColor: theme.primary, alignSelf: 'flex-start' }]}
+          >
+            <Text style={{ color: theme.primary, fontWeight: '700', fontSize: 13 }}>Scan QR Code</Text>
+          </Pressable>
+        )
+      ) : null}
 
       <TextInput
         value={input}

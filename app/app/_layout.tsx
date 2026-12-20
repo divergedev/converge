@@ -17,7 +17,6 @@ export default function RootLayout() {
   const queryClient = useMemo(() => createConvergeQueryClient(), []);
 
   const activeCellUrl = useSessionStore((s) => s.activeCellUrl);
-  const principalId = useSessionStore((s) => s.principalId);
   const sessionEpoch = useSessionStore((s) => s.sessionEpoch);
   const privacyVeilVisible = useSessionStore((s) => s.privacyVeilVisible);
   const biometricLocked = useSessionStore((s) => s.biometricLocked);
@@ -85,7 +84,7 @@ export default function RootLayout() {
     }
   };
 
-  const sessionKey = `${activeCellUrl ?? 'web'}:${principalId ?? 'anon'}:${sessionEpoch}`;
+  const sessionKey = `${activeCellUrl ?? 'web'}:${sessionEpoch}`;
 
   return (
     <SafeAreaProvider>

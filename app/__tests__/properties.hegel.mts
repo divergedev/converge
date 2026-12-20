@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import * as hegel from '@hegeldev/hegel';
+import * as gs from '@hegeldev/hegel/generators';
+import { encode } from 'uqr';
+import { resolveOriginFirstDeepLink } from '../src/api/deeplink.ts';
+import { parsePairingInput } from '../src/api/pairing.ts';
+import { clampPercent, formatAnchorRef } from '../src/utils/coordinates.ts';
+
+const PAIRED_CELL = {
+  id: 'https://api.example.com',
+  apiBaseUrl: 'https://api.example.com',
+  webBaseUrl: 'https://studio.example.com',
+  universalLinkHost: 'events.example.com',
+  issuer: 'https://id.example.com',
+  mobileClientId: 'converge-mobile',
+  scopes: ['openid'],
+  redirectUri: 'https://events.example.com/auth/mobile/callback',
+  cellRegion: 'us',
+  displayName: 'US Dev',
+};
+
+test('Hegel property: clampPercent and formatAnchorRef stay within [0, 100]', () => {
+  hegel.test(
+    (tc) => {
+      const x = tc.draw(gs.integers({ minValue: -10000, maxValue: 10000 }));
+      const y = tc.draw(gs.integers({ minValue: -10000, maxValue: 10000 }));
+      const cx = clampPercent(x);
+      const cy = clampPercent(y);
+      assert.ok(cx >= 0 && cx <= 100, `cx=${cx} out of bounds for x=${x}`);
+      assert.ok(cy >= 0 && cy <= 100, `cy=${cy} out of bounds for y=${y}`);
+      assert.equal(formatAnchorRef('shot-1', x, y), `shot-1@x=${cx},y=${cy}`);
+    },
+    { testCases: 100 },
+  );
+});
+
+test('Hegel property: parsePairingInput round-trips HTTPS origins and rejects unsafe URLs', () => {
+  hegel.test(
+    (tc) => {
+      const label = tc.draw(
+        gs.fromRegex('[a-z0-9]{2,12}'),
+      );
+      const apiUrl = `https://${label}.example.com`;
+      const payload = parsePairingInput(JSON.stringify({ apiUrl, region: 'US', displayName: 'Cell' }));
+      assert.equal(payload.apiUrl, apiUrl);
+      assert.equal(payload.region, 'us');
+
+      assert.throws(() => parsePairingInput(`http://${label}.example.com`));
+      assert.throws(() => parsePairingInput(`https://user:pass@${label}.example.com`));
+      assert.throws(() => parsePairingInput(`https://${label}.example.com?token=abc`));
+      assert.throws(() => parsePairingInput(`https://${label}.example.com#frag`));
+    },
+    { testCases: 60 },
+  );
+});
+
+test('Hegel property: resolveOriginFirstDeepLink rejects traversal and double-slash segments', () => {
+  hegel.test(
+    (tc) => {
+      const seg = tc.draw(gs.fromRegex('[a-z0-9_-]{1,12}'));
+      const badKind = tc.draw(gs.sampledFrom(['..', '%2e%2e', '%2E%2E', '\\', '//']));
+      const badUrl = `https://events.example.com/ui/missions/${seg}${badKind}ops`;
+      const res = resolveOriginFirstDeepLink(badUrl, [PAIRED_CELL]);
+      assert.equal(res.ok, false, `Expected rejection for ${badUrl}`);
+
+      const goodUrl = `https://events.example.com/ui/missions/${seg}`;
+      const okRes = resolveOriginFirstDeepLink(goodUrl, [PAIRED_CELL]);
+      assert.equal(okRes.ok, true, `Expected acceptance for ${goodUrl}`);
+      if (okRes.ok) {
+        assert.equal(okRes.targetPath, `/missions/${seg}`);
+      }
+    },
+    { testCases: 80 },
+  );
+});
+
+test('Hegel property: uqr encodes arbitrary zero-secret pairing JSON without throwing', () => {
+  hegel.test(
+    (tc) => {
+      const label = tc.draw(gs.fromRegex('[a-z0-9]{2,10}'));
+      const raw = JSON.stringify({ apiUrl: `https://${label}.example.com`, region: 'us' });
+      const mat = encode(raw, { ecc: 'M', border: 2 });
+      assert.ok(mat.size >= 21);
+      assert.equal(mat.data.length, mat.size);
+    },
+    { testCases: 25 },
+  );
+});
