@@ -49,6 +49,7 @@ type ConvergeServiceMCPHandler interface {
 	EscalateRun(ctx context.Context, req *EscalateRunRequest) (*EscalateRunResponse, error)
 	ListConnectedOAuth(ctx context.Context, req *ListConnectedOAuthRequest) (*ListConnectedOAuthResponse, error)
 	RevokeConnectedOAuth(ctx context.Context, req *RevokeConnectedOAuthRequest) (*RevokeConnectedOAuthResponse, error)
+	CommentOnChange(ctx context.Context, req *CommentOnChangeRequest) (*CommentOnChangeResponse, error)
 }
 
 const ConvergeService_SubmitWorkOrderName = "ConvergeService_SubmitWorkOrder"
@@ -250,6 +251,11 @@ const ConvergeService_RevokeConnectedOAuthName = "ConvergeService_RevokeConnecte
 const ConvergeService_RevokeConnectedOAuthDescription = ""
 
 var ConvergeService_RevokeConnectedOAuthSchema = []byte("{\"type\":\"object\",\"properties\":{\"connector\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_CommentOnChangeName = "ConvergeService_CommentOnChange"
+const ConvergeService_CommentOnChangeDescription = ""
+
+var ConvergeService_CommentOnChangeSchema = []byte("{\"type\":\"object\",\"properties\":{\"body\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"filePath\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\"},\"requestChanges\":{\"type\":\"boolean\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeServiceMCPHandler, opts ...mcpruntime.Option) {
 	if tr, ok := registry.(*mcpruntime.ToolRegistry); ok {
@@ -852,6 +858,21 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.RevokeConnectedOAuth(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_CommentOnChangeDescription,
+		InputSchema: json.RawMessage(ConvergeService_CommentOnChangeSchema),
+		Name:        ConvergeService_CommentOnChangeName,
+	}, cfg.WrapHandler(ConvergeService_CommentOnChangeName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input CommentOnChangeRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.CommentOnChange(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}

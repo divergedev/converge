@@ -224,3 +224,60 @@ connectors:
 		t.Fatal("expected explicit allow_multimodal_llm_inputs=false override")
 	}
 }
+
+func TestLoadConfig_PeerCellsValidation(t *testing.T) {
+	cfg, err := LoadConfig([]byte(`
+mode: sovereign_cell
+cell_region: us
+display_name: "US (us-central1)"
+peer_cells:
+  - region: " EU "
+    display_name: " EU (europe-west4) "
+    studio_url: "https://studio.eu.example.com"
+`))
+	if err != nil {
+		t.Fatalf("LoadConfig valid peer_cells failed: %v", err)
+	}
+	if len(cfg.PeerCells) != 1 || cfg.PeerCells[0].Region != "eu" || cfg.PeerCells[0].DisplayName != "EU (europe-west4)" {
+		t.Fatalf("unexpected normalized peer_cells: %+v", cfg.PeerCells)
+	}
+
+	for name, body := range map[string]string{
+		"empty_region": `cell_region: us
+peer_cells:
+  - region: ""
+    studio_url: "https://studio.eu.example.com"`,
+		"self_region": `cell_region: us
+peer_cells:
+  - region: US
+    studio_url: "https://studio.us.example.com"`,
+		"duplicate_region": `cell_region: us
+peer_cells:
+  - region: eu
+    studio_url: "https://studio.eu1.example.com"
+  - region: EU
+    studio_url: "https://studio.eu2.example.com"`,
+		"javascript_scheme": `cell_region: us
+peer_cells:
+  - region: eu
+    studio_url: "javascript:alert(1)"`,
+		"data_scheme": `cell_region: us
+peer_cells:
+  - region: eu
+    studio_url: "data:text/html,hi"`,
+		"relative_url": `cell_region: us
+peer_cells:
+  - region: eu
+    studio_url: "/eu/ui"`,
+		"missing_host": `cell_region: us
+peer_cells:
+  - region: eu
+    studio_url: "https://"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadConfig([]byte(body)); err == nil {
+				t.Fatalf("expected error for %s", name)
+			}
+		})
+	}
+}

@@ -42,6 +42,8 @@ import type {
 import { convergeClient, isSafeHttpUrl, parseStudioError } from './api/client.js';
 import { ActionInboxView } from './components/ActionInboxView.js';
 import { CatalogLeasesView } from './components/CatalogLeasesView.js';
+import { CellSwitcher } from './components/CellSwitcher.js';
+import type { CommentOnChangeInput } from './components/DiffViewer.js';
 import { LiveFloorView, type RunFilterState } from './components/LiveFloorView.js';
 import {
   MissionsView,
@@ -101,6 +103,7 @@ export function App() {
   const [lastSubmittedWorkflowId, setLastSubmittedWorkflowId] = useState<string | undefined>();
   const [ruleResult, setRuleResult] = useState<ProposeFactoryRuleResponse | undefined>();
   const [escalateResult, setEscalateResult] = useState<EscalateRunResponse | undefined>();
+  const [runMergeResult, setRunMergeResult] = useState<ApproveAndMergeResponse | undefined>();
 
   const [missions, setMissions] = useState<MissionSummary[]>([]);
   const [templates, setTemplates] = useState<MissionTemplateType[]>([]);
@@ -1012,6 +1015,68 @@ export function App() {
     [reportError],
   );
 
+  const handleCommentOnChange = useCallback(
+    async (input: CommentOnChangeInput) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.commentOnChange(input);
+        setLiveStatus(res.message || 'Review comment saved.');
+        return res;
+      } catch (err) {
+        reportError(err);
+        return undefined;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleRunApproveAndMerge = useCallback(
+    async (input: {
+      missionId: string;
+      workflowId: string;
+      repoPath: string;
+      changeId: string;
+      expectedHeadSha: string;
+      comment: string;
+    }) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.approveAndMerge(input);
+        setRunMergeResult(res);
+        if (res.merged) {
+          setSelectedDetail((prev) => {
+            if (!prev || prev.summary?.workflowId !== input.workflowId) return prev;
+            const next = prev.clone();
+            if (next.summary) {
+              next.summary.state = 'MERGED';
+            }
+            return next;
+          });
+          setRuns((prev) =>
+            prev.map((r) => {
+              if (r.workflowId !== input.workflowId) return r;
+              const next = r.clone();
+              next.state = 'MERGED';
+              return next;
+            }),
+          );
+        }
+        setLiveStatus(
+          res.merged ? 'Run approved and merged.' : 'Manual forge merge required.',
+        );
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
   const handleAnnotateScreenshot = useCallback(
     async (input: AnnotateScreenshotInput) => {
       setLoading(true);
@@ -1064,9 +1129,11 @@ export function App() {
         </div>
 
         <div className="header-pills">
-          <span id="region-pill" className="pill">
-            Region: {regionLabel}
-          </span>
+          <CellSwitcher
+            currentRegion={regionLabel}
+            currentDisplayName={identity?.cellDisplayName}
+            cells={identity?.availableCells ?? []}
+          />
           <span className="pill" data-tone={flags?.paused ? 'danger' : 'ok'}>
             Factory: {flags?.paused ? 'Paused' : 'Active'}
           </span>
@@ -1189,12 +1256,14 @@ export function App() {
                 auditResult={auditResult}
                 ruleResult={ruleResult}
                 escalateResult={escalateResult}
+                mergeResult={runMergeResult}
                 capabilities={identity?.capabilities}
                 loading={loading}
                 onClose={() => {
                   streamAbortRef.current?.abort();
                   setSelectedDetail(undefined);
                   setDesignSpecArtifact(undefined);
+                  setRunMergeResult(undefined);
                 }}
                 onLoadDiff={(wfId) => void loadDiff(wfId)}
                 onLoadArtifact={(wfId, artId) => void loadArtifact(wfId, artId)}
@@ -1206,6 +1275,8 @@ export function App() {
                 onProposeRule={handleProposeRule}
                 onEscalateRun={handleEscalateRun}
                 onAnnotateScreenshot={handleAnnotateScreenshot}
+                onCommentOnChange={handleCommentOnChange}
+                onApproveAndMerge={handleRunApproveAndMerge}
               />
             ) : null}
           </div>
@@ -1235,12 +1306,14 @@ export function App() {
                 auditResult={auditResult}
                 ruleResult={ruleResult}
                 escalateResult={escalateResult}
+                mergeResult={runMergeResult}
                 capabilities={identity?.capabilities}
                 loading={loading}
                 onClose={() => {
                   streamAbortRef.current?.abort();
                   setSelectedDetail(undefined);
                   setDesignSpecArtifact(undefined);
+                  setRunMergeResult(undefined);
                 }}
                 onLoadDiff={(wfId) => void loadDiff(wfId)}
                 onLoadArtifact={(wfId, artId) => void loadArtifact(wfId, artId)}
@@ -1252,6 +1325,8 @@ export function App() {
                 onProposeRule={handleProposeRule}
                 onEscalateRun={handleEscalateRun}
                 onAnnotateScreenshot={handleAnnotateScreenshot}
+                onCommentOnChange={handleCommentOnChange}
+                onApproveAndMerge={handleRunApproveAndMerge}
               />
             ) : null}
           </div>

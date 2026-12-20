@@ -208,6 +208,19 @@ func (r *RoutingVCSProvider) RetryTransientCI(ctx context.Context, repoPath, cha
 	return retrier.RetryTransientCI(ctx, repoPath, changeID, headSHA)
 }
 
+// PostChangeComment routes review comment creation by longest-matching repository prefix.
+func (r *RoutingVCSProvider) PostChangeComment(ctx context.Context, repoPath, changeID, body string) error {
+	p, err := r.resolve(repoPath)
+	if err != nil {
+		return err
+	}
+	c, ok := p.(ChangeCommenter)
+	if !ok {
+		return errors.New("vcs/router: selected provider does not implement ChangeCommenter")
+	}
+	return c.PostChangeComment(ctx, repoPath, changeID, body)
+}
+
 // RoutingArchiveStager routes TarballStager invocations by longest-matching repository prefix.
 func RoutingArchiveStager(routes []Route[storage.TarballStager], fallback storage.TarballStager) storage.TarballStager {
 	cp := make([]Route[storage.TarballStager], len(routes))

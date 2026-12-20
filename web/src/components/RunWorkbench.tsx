@@ -1,8 +1,13 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowUpCircle, BookPlus, ExternalLink, ShieldAlert, Trash2, X } from 'lucide-react';
+import { ArrowUpCircle, BookPlus, CheckCircle2, ExternalLink, ShieldAlert, Trash2, X } from 'lucide-react';
 import type { Capabilities } from '../gen/converge/v1/auth_pb.js';
-import type { EscalateRunResponse, ProposeFactoryRuleResponse } from '../gen/converge/v1/mission_pb.js';
 import type {
+  ApproveAndMergeResponse,
+  EscalateRunResponse,
+  ProposeFactoryRuleResponse,
+} from '../gen/converge/v1/mission_pb.js';
+import type {
+  CommentOnChangeResponse,
   RunArtifact,
   RunDetail,
   RunDiff,
@@ -11,6 +16,7 @@ import type {
 } from '../gen/converge/v1/studio_pb.js';
 import { formatTimestamp, isSafeHttpUrl } from '../api/client.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
+import { DiffViewer, type CommentOnChangeInput } from './DiffViewer.js';
 import { EscalateRunDialog, type EscalateRunInput } from './EscalateRunDialog.js';
 import { SaveRuleDialog, type SaveRuleInput } from './SaveRuleDialog.js';
 import { VisualComparator, type AnnotateScreenshotInput } from './VisualComparator.js';
@@ -26,6 +32,7 @@ export interface RunWorkbenchProps {
   auditResult?: VerifyAuditChainResponse;
   ruleResult?: ProposeFactoryRuleResponse;
   escalateResult?: EscalateRunResponse;
+  mergeResult?: ApproveAndMergeResponse;
   capabilities?: Capabilities;
   loading: boolean;
   onClose: () => void;
@@ -39,6 +46,15 @@ export interface RunWorkbenchProps {
   onProposeRule?: (input: SaveRuleInput) => Promise<void>;
   onEscalateRun?: (input: EscalateRunInput) => Promise<void>;
   onAnnotateScreenshot?: (input: AnnotateScreenshotInput) => Promise<void>;
+  onCommentOnChange?: (input: CommentOnChangeInput) => Promise<CommentOnChangeResponse | undefined>;
+  onApproveAndMerge?: (input: {
+    missionId: string;
+    workflowId: string;
+    repoPath: string;
+    changeId: string;
+    expectedHeadSha: string;
+    comment: string;
+  }) => Promise<void>;
 }
 
 const WORKBENCH_TABS = [
@@ -62,6 +78,7 @@ export function RunWorkbench({
   auditResult,
   ruleResult,
   escalateResult,
+  mergeResult,
   capabilities,
   loading,
   onClose,
@@ -75,11 +92,13 @@ export function RunWorkbench({
   onProposeRule,
   onEscalateRun,
   onAnnotateScreenshot,
+  onCommentOnChange,
+  onApproveAndMerge,
 }: RunWorkbenchProps) {
   const [activeTab, setActiveTab] = useState<TabId>('diff');
   const [artifactIdInput, setArtifactIdInput] = useState('preview-shot');
   const [designIdInput, setDesignIdInput] = useState('');
-  const [confirmKind, setConfirmKind] = useState<'abort' | 'redact' | null>(null);
+  const [confirmKind, setConfirmKind] = useState<'abort' | 'redact' | 'merge' | null>(null);
   const [confirmReason, setConfirmReason] = useState('');
   const [ruleDlgOpen, setRuleDlgOpen] = useState(false);
   const [escalateDlgOpen, setEscalateDlgOpen] = useState(false);
@@ -90,6 +109,7 @@ export function RunWorkbench({
   const redactHintId = useId();
   const ruleHintId = useId();
   const steerHintId = useId();
+  const mergeHintId = useId();
   const artifactFieldId = useId();
   const designFieldId = useId();
 
@@ -116,10 +136,14 @@ export function RunWorkbench({
   const canRedact = Boolean(capabilities?.canRedactContent) && !summary.contentRedacted;
   const canProposeRule = Boolean(capabilities?.canProposeRule);
   const canSteer = Boolean(capabilities?.canSteerTask);
+  const isMerged = summary.state.toUpperCase() === 'MERGED';
+  const mergeHeadSha = diff?.headSha || summary.headSha || '';
+  const canMerge = Boolean(capabilities?.canMergeChange) && !isMerged && Boolean(mergeHeadSha);
   const abortHint = capabilities?.elevationHints?.['task:abort'] ?? '';
   const redactHint = capabilities?.elevationHints?.['mission:redact'] ?? '';
   const ruleHint = capabilities?.elevationHints?.['rule:propose'] ?? '';
   const steerHint = capabilities?.elevationHints?.['task:steer'] ?? '';
+  const mergeHint = capabilities?.elevationHints?.['change:merge'] ?? '';
 
   const fenceRows = [
     ...(detail.mergeGates ?? []),
@@ -221,6 +245,28 @@ export function RunWorkbench({
       </div>
 
       <div className="action-row">
+        {onApproveAndMerge ? (
+          <>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!canMerge || loading}
+              aria-describedby={!canMerge && mergeHint ? mergeHintId : undefined}
+              onClick={() => {
+                setConfirmReason('');
+                setConfirmKind('merge');
+              }}
+            >
+              <CheckCircle2 size={16} aria-hidden="true" /> Approve &amp; Merge
+            </button>
+            {!canMerge && mergeHint ? (
+              <span id={mergeHintId} className="field-hint">
+                {mergeHint}
+              </span>
+            ) : null}
+          </>
+        ) : null}
+
         {isSafeHttpUrl(summary.changeUrl) ? (
           <a
             href={summary.changeUrl}
@@ -317,6 +363,20 @@ export function RunWorkbench({
         ) : null}
       </div>
 
+      {mergeResult ? (
+        <div role="status" className="card" style={{ marginBlockStart: '0.75rem', borderColor: mergeResult.merged ? 'var(--ok)' : 'var(--warn)' }}>
+          <p style={{ margin: 0 }}>
+            <strong>{mergeResult.merged ? 'Merged:' : 'Manual Forge Merge Required:'}</strong>{' '}
+            {mergeResult.message || (mergeResult.merged ? 'Change merged cleanly.' : 'Complete merge in VCS forge.')}{' '}
+            {isSafeHttpUrl(mergeResult.changeUrl) ? (
+              <a href={mergeResult.changeUrl} target="_blank" rel="noopener noreferrer">
+                Open Change ↗ <ExternalLink size={14} aria-hidden="true" />
+              </a>
+            ) : null}
+          </p>
+        </div>
+      ) : null}
+
       {ruleResult ? (
         <div role="status" className="card" style={{ marginBlockStart: '0.75rem', borderColor: 'var(--ok)' }}>
           <p style={{ margin: 0 }}>
@@ -371,19 +431,14 @@ export function RunWorkbench({
         tabIndex={activeTab === 'diff' ? 0 : undefined}
       >
         {diff ? (
-          <div>
-            <p className="field-hint">
-              Base: {diff.baseSha || '—'} → Head: {diff.headSha || '—'} ({diff.totalFiles} files)
-            </p>
-            {diff.files.map((f) => (
-              <div key={f.path}>
-                <h3>
-                  {f.path} ({f.status}, +{f.additions}/-{f.deletions})
-                </h3>
-                <pre className="code-block">{f.patch || '(no diff snippet)'}</pre>
-              </div>
-            ))}
-          </div>
+          <DiffViewer
+            workflowId={wfId}
+            diff={diff}
+            canComment={canSteer}
+            commentHint={steerHint}
+            loading={loading}
+            onCommentOnChange={onCommentOnChange}
+          />
         ) : (
           <p className="field-hint">No inspected diff loaded for this run yet.</p>
         )}
@@ -626,6 +681,35 @@ export function RunWorkbench({
           await onRedactContent(wfId, reason);
         }}
       />
+
+      {onApproveAndMerge ? (
+        <ConfirmDialog
+          open={confirmKind === 'merge'}
+          title={`Approve & merge ${wfId}?`}
+          description={`Approves and merges commit ${mergeHeadSha || 'n/a'} on ${summary.repoPath || 'repository'}. Protected repositories will fall back to manual forge merge.`}
+          confirmLabel="Confirm Merge"
+          cancelLabel="Cancel"
+          destructive={false}
+          showReason
+          requireReason={false}
+          reasonLabel="Approval Comment (optional)"
+          reasonValue={confirmReason}
+          onReasonChange={setConfirmReason}
+          onCancel={() => setConfirmKind(null)}
+          onConfirm={async () => {
+            const comment = confirmReason.trim();
+            setConfirmKind(null);
+            await onApproveAndMerge({
+              missionId: summary.missionId || '',
+              workflowId: wfId,
+              repoPath: summary.repoPath,
+              changeId: summary.changeId || diff?.changeId || '',
+              expectedHeadSha: mergeHeadSha,
+              comment,
+            });
+          }}
+        />
+      ) : null}
     </aside>
   );
 }

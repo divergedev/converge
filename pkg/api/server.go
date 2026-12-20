@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -104,6 +105,7 @@ type Config struct {
 	MergeExecutor       MergeExecutor
 	DAGPlanner          DAGPlanner
 	RuleProposer        RuleProposer
+	ChangeCommenter     ChangeCommenter
 	EscalationLadder    *driver.EscalationLadder
 	RunEscalator        RunEscalator
 	PreflightChecks     []TaskPreflightCheck
@@ -432,6 +434,40 @@ func (s *Server) GetCallerIdentity(ctx context.Context, req *connect.Request[con
 	}
 	cellRegion := s.cellRegion()
 	identity := CallerIdentityToProto(p, caps, cellRegion)
+	var cellDisplayName string
+	if s.cfg.Residency != nil {
+		cellDisplayName = strings.TrimSpace(s.cfg.Residency.DisplayName)
+	}
+	identity.CellDisplayName = cellDisplayName
+	if cellRegion != "" || cellDisplayName != "" {
+		identity.AvailableCells = append(identity.AvailableCells, &convergev1.StudioCellInfo{
+			Region:      cellRegion,
+			DisplayName: cellDisplayName,
+			Current:     true,
+		})
+	}
+	if s.cfg.Residency != nil {
+		for _, peer := range s.cfg.Residency.PeerCells {
+			peerRegion := strings.ToLower(strings.TrimSpace(peer.Region))
+			if peerRegion == "" {
+				continue
+			}
+			if len(p.AllowedRegions) > 0 && !slicesContainsFoldOrWildcard(p.AllowedRegions, peerRegion) {
+				continue
+			}
+			studioURL := strings.TrimSpace(peer.StudioURL)
+			u, uErr := url.Parse(studioURL)
+			if uErr != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+				continue
+			}
+			identity.AvailableCells = append(identity.AvailableCells, &convergev1.StudioCellInfo{
+				Region:      peerRegion,
+				DisplayName: strings.TrimSpace(peer.DisplayName),
+				StudioUrl:   studioURL,
+				Current:     false,
+			})
+		}
+	}
 	if s.cfg.TokenVault != nil && strings.TrimSpace(p.ID) != "" {
 		if vr, vrErr := s.vaultRegion(); vrErr == nil {
 			connected, listErr := s.cfg.TokenVault.ListConnected(ctx, p.ID, vr)

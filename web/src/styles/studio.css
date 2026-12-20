@@ -637,3 +637,185 @@ dialog::backdrop {
   overflow: hidden;
   border-inline-end: 2px solid var(--accent);
 }
+
+/* Phase 6: Multi-Cell Switcher & Structured Diff Review UX */
+.cell-switcher {
+  position: relative;
+  display: inline-block;
+}
+
+.cell-switcher-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  cursor: pointer;
+  min-block-size: 36px;
+  font: inherit;
+  border: 1px solid var(--border);
+}
+
+.cell-switcher-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.cell-menu {
+  position: absolute;
+  inset-block-start: calc(100% + 0.375rem);
+  inset-inline-start: 0;
+  z-index: 30;
+  min-inline-size: 14rem;
+  display: flex;
+  flex-direction: column;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-card);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+}
+
+.cell-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  inline-size: 100%;
+  min-block-size: 40px;
+  padding: 0.5rem 0.625rem;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.875rem;
+  text-decoration: none;
+  text-align: start;
+  cursor: pointer;
+}
+
+.cell-menu-item:hover,
+.cell-menu-item:focus-visible {
+  background: var(--surface-subtle);
+}
+
+.cell-menu-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.cell-menu-item .hint {
+  margin-inline-start: auto;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.diff-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.diff-file {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-card);
+  overflow: hidden;
+}
+
+.diff-file-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.625rem 0.875rem;
+  background: var(--surface-subtle);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.diff-file-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.875rem;
+}
+
+.diff-file-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.diff-file-body {
+  padding: 0.75rem;
+}
+
+.diff-code {
+  margin: 0;
+  padding: 0.5rem 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  background: var(--surface-card);
+}
+
+.diff-line {
+  display: block;
+  padding-inline: 0.625rem;
+}
+
+.diff-line-add {
+  background: rgba(22, 163, 74, 0.14);
+}
+
+.diff-line-del {
+  background: rgba(220, 38, 38, 0.14);
+}
+
+.diff-line-hunk {
+  background: rgba(37, 99, 235, 0.1);
+  font-weight: 600;
+}
+
+.diff-line-meta {
+  color: var(--text-muted);
+}
+
+.diff-comment-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.625rem;
+  margin-block-start: 0.625rem;
+}
+
+.diff-comment-form {
+  margin-block-start: 0.75rem;
+  padding: 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.diff-comment-form input,
+.diff-comment-form textarea {
+  font: inherit;
+  font-size: max(1rem, 1em);
+  min-block-size: 44px;
+  padding: 0.5rem 0.625rem;
+  box-sizing: border-box;
+}
+
+.diff-comment-heading {
+  margin: 0;
+  font-size: 0.9375rem;
+}
+
+.field-error {
+  font-size: 0.8125rem;
+  color: var(--danger);
+}

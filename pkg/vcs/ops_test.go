@@ -167,3 +167,58 @@ func TestGitHubOps_RebaseRevertStickyAndSweep(t *testing.T) {
 		t.Fatalf("unexpected sweep result %+v closedPR=%v err=%v", sweepRes, closedPR, err)
 	}
 }
+
+func TestPostChangeComment_GitLabAndGitHub(t *testing.T) {
+	var glPath, glBody string
+	glSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		glPath = r.URL.Path
+		var payload map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		glBody = payload["body"]
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":1}`))
+	}))
+	defer glSrv.Close()
+
+	gl, err := NewGitLabProvider(GitLabConfig{BaseURL: glSrv.URL, Token: "tok", HTTPClient: glSrv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gl.PostChangeComment(t.Context(), "org/svc", "17", "  review note  "); err != nil {
+		t.Fatalf("GitLab PostChangeComment failed: %v", err)
+	}
+	if !strings.HasSuffix(glPath, "/merge_requests/17/notes") || glBody != "review note" {
+		t.Fatalf("unexpected GitLab comment request path=%q body=%q", glPath, glBody)
+	}
+	if err := gl.PostChangeComment(t.Context(), "org/svc", "17", "   "); err == nil {
+		t.Fatal("expected empty body rejected on GitLab")
+	}
+	if err := gl.PostChangeComment(t.Context(), "../bad", "17", "ok"); err == nil {
+		t.Fatal("expected invalid repo rejected on GitLab")
+	}
+
+	var ghPath, ghBody string
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ghPath = r.URL.Path
+		var payload map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		ghBody = payload["body"]
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":2}`))
+	}))
+	defer ghSrv.Close()
+
+	gh, err := NewGitHubProvider(GitHubConfig{BaseURL: ghSrv.URL, Token: "tok", HTTPClient: ghSrv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gh.PostChangeComment(t.Context(), "org/svc", "42", "please adjust error check"); err != nil {
+		t.Fatalf("GitHub PostChangeComment failed: %v", err)
+	}
+	if ghPath != "/repos/org/svc/issues/42/comments" || ghBody != "please adjust error check" {
+		t.Fatalf("unexpected GitHub comment request path=%q body=%q", ghPath, ghBody)
+	}
+	if err := gh.PostChangeComment(t.Context(), "org/svc", "42", ""); err == nil {
+		t.Fatal("expected empty body rejected on GitHub")
+	}
+}

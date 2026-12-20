@@ -1085,10 +1085,14 @@ func (s *Server) ControlRollout(ctx context.Context, req *connect.Request[conver
 }
 
 // ApproveAndMerge enforces interactive web session, fresh auth, CSRF, non-self-merge, and non-CODEOWNERS opted-in checks.
+// When mission_id is omitted and workflow_id is provided, it operates on a standalone indexed run.
 func (s *Server) ApproveAndMerge(ctx context.Context, req *connect.Request[convergev1.ApproveAndMergeRequest]) (*connect.Response[convergev1.ApproveAndMergeResponse], error) {
 	p, err := s.authenticateConnect(ctx, req.Header())
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(req.Msg.GetMissionId()) == "" && strings.TrimSpace(req.Msg.GetWorkflowId()) != "" {
+		return s.approveAndMergeStandaloneRun(ctx, p, req.Msg)
 	}
 	m, scope, cerr := s.loadScopedMission(ctx, p, auth.ActionMissionRead, req.Msg.GetMissionId())
 	if cerr != nil {

@@ -3,6 +3,7 @@ package residency
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 
@@ -21,6 +22,13 @@ const (
 	VCSEUHostOnly = "eu_host_only"
 )
 
+// PeerCell describes another sovereign Converge Studio cell reachable via navigation-only link.
+type PeerCell struct {
+	Region      string `yaml:"region" json:"region"`
+	DisplayName string `yaml:"display_name" json:"display_name"`
+	StudioURL   string `yaml:"studio_url" json:"studio_url"`
+}
+
 // ResidencyConfig declares sovereign cell boundaries for compute, storage, LLM inference,
 // identity claims, repositories, VCS hosts, and external connectors.
 type ResidencyConfig struct {
@@ -31,6 +39,7 @@ type ResidencyConfig struct {
 	DisplayName         string                      `yaml:"display_name" json:"display_name"`
 	AllowedOrigins      []string                    `yaml:"allowed_origins" json:"allowed_origins"`
 	AllowedCloudRegions []string                    `yaml:"allowed_cloud_regions" json:"allowed_cloud_regions"`
+	PeerCells           []PeerCell                  `yaml:"peer_cells,omitempty" json:"peer_cells,omitempty"`
 	Auth                AuthResidencyConfig         `yaml:"auth" json:"auth"`
 	Retention           RetentionResidencyConfig    `yaml:"retention" json:"retention"`
 	Repos               ReposResidencyConfig        `yaml:"repos" json:"repos"`
@@ -124,6 +133,29 @@ func LoadConfig(data []byte) (*ResidencyConfig, error) {
 		default:
 			return nil, fmt.Errorf("invalid vcs.residency_mode %q", cfg.VCS.ResidencyMode)
 		}
+	}
+	selfRegion := strings.ToLower(strings.TrimSpace(cfg.CellRegion))
+	seenPeerRegions := make(map[string]struct{}, len(cfg.PeerCells))
+	for i := range cfg.PeerCells {
+		reg := strings.ToLower(strings.TrimSpace(cfg.PeerCells[i].Region))
+		if reg == "" {
+			return nil, fmt.Errorf("peer_cells[%d].region is required", i)
+		}
+		if selfRegion != "" && reg == selfRegion {
+			return nil, fmt.Errorf("peer_cells[%d].region %q must not match cell_region", i, reg)
+		}
+		if _, dup := seenPeerRegions[reg]; dup {
+			return nil, fmt.Errorf("duplicate peer_cells region %q", reg)
+		}
+		seenPeerRegions[reg] = struct{}{}
+		studioURL := strings.TrimSpace(cfg.PeerCells[i].StudioURL)
+		u, err := url.Parse(studioURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return nil, fmt.Errorf("peer_cells[%d].studio_url %q must be a valid HTTP(S) URL", i, studioURL)
+		}
+		cfg.PeerCells[i].Region = reg
+		cfg.PeerCells[i].DisplayName = strings.TrimSpace(cfg.PeerCells[i].DisplayName)
+		cfg.PeerCells[i].StudioURL = studioURL
 	}
 	return &cfg, nil
 }

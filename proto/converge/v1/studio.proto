@@ -282,3 +282,19 @@ message RedactMissionContentResponse {
   string target_id = 3;
   google.protobuf.Timestamp redacted_at = 4;
 }
+
+message CommentOnChangeRequest {
+  string workflow_id = 1;
+  string file_path = 2;
+  int32 line = 3;
+  string body = 4;
+  string expected_head_sha = 5;
+  bool request_changes = 6;
+}
+
+message CommentOnChangeResponse {
+  string comment_id = 1;
+  bool posted_to_vcs = 2;
+  string change_url = 3;
+  string message = 4;
+}

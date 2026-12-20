@@ -68,3 +68,12 @@ func (p *DualIdentityProvider) MarkChangeReady(ctx context.Context, repoPath, ch
 func (p *DualIdentityProvider) AtomicMerge(ctx context.Context, repoPath, changeID, expectedHeadSHA string) error {
 	return p.merger.AtomicMerge(ctx, repoPath, changeID, expectedHeadSHA)
 }
+
+// PostChangeComment delegates review comment posting to the publisher identity when supported.
+func (p *DualIdentityProvider) PostChangeComment(ctx context.Context, repoPath, changeID, body string) error {
+	c, ok := p.publisher.(ChangeCommenter)
+	if !ok {
+		return errors.New("vcs/dual: publisher provider does not implement ChangeCommenter")
+	}
+	return c.PostChangeComment(ctx, repoPath, changeID, body)
+}

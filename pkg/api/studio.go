@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,10 +16,16 @@ import (
 	convergev1 "github.com/divergedev/converge/gen/converge/v1"
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/auth"
+	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/residency"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// ChangeCommenter posts a review comment onto a pull/merge request on a VCS forge.
+type ChangeCommenter interface {
+	PostChangeComment(ctx context.Context, repoPath, changeID, body string) error
+}
 
 // ControlFlagsWriter persists global factory pause and auto-merge switches.
 type ControlFlagsWriter interface {
@@ -1018,5 +1026,323 @@ func (s *Server) RedactMissionContent(ctx context.Context, req *connect.Request[
 		RowsAffected: res.RowsAffected,
 		TargetId:     res.TargetID,
 		RedactedAt:   timestamppb.New(res.RedactedAt),
+	}), nil
+}
+
+func slicesContainsFoldOrWildcard(list []string, target string) bool {
+	t := strings.ToLower(strings.TrimSpace(target))
+	for _, item := range list {
+		s := strings.ToLower(strings.TrimSpace(item))
+		if s == "*" || s == t {
+			return true
+		}
+	}
+	return false
+}
+
+// CommentOnChange records a DLP-scanned diff review comment in Studio events/threads and,
+// unless sovereign zero-data MR body mode forbids external text, posts it onto the VCS change.
+func (s *Server) CommentOnChange(ctx context.Context, req *connect.Request[convergev1.CommentOnChangeRequest]) (*connect.Response[convergev1.CommentOnChangeResponse], error) {
+	if s.cfg.RunIndex == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("run index is not configured"))
+	}
+	p, err := s.authenticateConnect(ctx, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	wfID := strings.TrimSpace(req.Msg.GetWorkflowId())
+	if wfID == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("workflow_id is required"))
+	}
+	filePath := strings.TrimSpace(req.Msg.GetFilePath())
+	if filePath != "" {
+		lowerPath := strings.ToLower(filePath)
+		if strings.Contains(lowerPath, "%2e") {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("file_path must not contain encoded traversal sequences"))
+		}
+		for _, seg := range strings.Split(filePath, "/") {
+			if seg == ".." {
+				return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("file_path must not contain traversal segments"))
+			}
+		}
+		if dlpHits := dlp.CheckText(filePath); len(dlpHits) > 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("file_path rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
+		}
+	}
+	body := strings.TrimSpace(req.Msg.GetBody())
+	if body == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("body is required"))
+	}
+	if dlpHits := dlp.CheckText(body); len(dlpHits) > 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("comment rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
+	}
+
+	scope, err := s.scopedReadScope(ctx, p)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	runRec, err := s.cfg.RunIndex.GetRun(ctx, scope, wfID)
+	if err != nil {
+		if errors.Is(err, index.ErrNotFound) {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("run not found"))
+		}
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+
+	authReq := auth.AuthzRequest{
+		Action:      auth.ActionTaskSteer,
+		ResourceID:  wfID,
+		Team:        runRec.Team,
+		TenantID:    runRec.TenantID,
+		Environment: runRec.Environment,
+		DataRegion:  runRec.DataRegion,
+		RepoPath:    runRec.RepoPath,
+		Tier:        parseMissionTierString(runRec.Tier),
+		Visibility:  runRec.Visibility,
+	}
+	if runRec.RepoPath != "" && s.cfg.Directory != nil {
+		rs, rsErr := s.cfg.Directory.ResolveRepoScope(ctx, runRec.RepoPath)
+		if rsErr != nil {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("resolve repo scope: %w", rsErr))
+		}
+		if rs.Team != "" {
+			authReq.Team = rs.Team
+		}
+		if rs.TenantID != "" {
+			authReq.TenantID = rs.TenantID
+		}
+		if rs.Environment != "" {
+			authReq.Environment = rs.Environment
+		}
+		if rs.DataRegion != "" {
+			authReq.DataRegion = rs.DataRegion
+		}
+		if rs.TierFloor > authReq.Tier {
+			authReq.Tier = rs.TierFloor
+		}
+	}
+	if fail := s.authorizeStrict(ctx, p, authReq); fail != nil {
+		s.recordAuthzAudit(ctx, p, auth.ActionTaskSteer, wfID, fail)
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+
+	expectedSHA := strings.TrimSpace(req.Msg.GetExpectedHeadSha())
+	if expectedSHA != "" && runRec.HeadSHA != "" && !strings.EqualFold(expectedSHA, runRec.HeadSHA) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("expected_head_sha %q does not match current head_sha %q", expectedSHA, runRec.HeadSHA))
+	}
+
+	anchorRef := filePath
+	if req.Msg.GetLine() > 0 && filePath != "" {
+		anchorRef = fmt.Sprintf("%s:%d", filePath, req.Msg.GetLine())
+	} else if req.Msg.GetLine() > 0 {
+		anchorRef = fmt.Sprintf("line:%d", req.Msg.GetLine())
+	}
+
+	var noteBuilder strings.Builder
+	if req.Msg.GetRequestChanges() {
+		noteBuilder.WriteString("[CHANGES REQUESTED] ")
+	}
+	if anchorRef != "" {
+		fmt.Fprintf(&noteBuilder, "(%s) ", anchorRef)
+	}
+	fmt.Fprintf(&noteBuilder, "Review by %s:\n\n%s", p.ID, body)
+	formattedNote := noteBuilder.String()
+
+	zeroDataMode := s.cfg.Residency != nil && s.cfg.Residency.Mode == residency.ModeSovereignCell && s.cfg.Residency.VCS.RequireZeroDataMRBody
+	postedToVCS := false
+	message := "Review comment recorded in Converge Studio."
+	if zeroDataMode {
+		message = "Review comment recorded in Converge Studio only (external VCS body suppressed by zero-data residency policy)."
+	} else if s.cfg.ChangeCommenter != nil && runRec.RepoPath != "" && runRec.ChangeID != "" {
+		if err := s.cfg.ChangeCommenter.PostChangeComment(ctx, runRec.RepoPath, runRec.ChangeID, formattedNote); err != nil {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("post review comment to VCS: %w", err))
+		}
+		postedToVCS = true
+		message = "Review comment posted to VCS and recorded in Converge Studio."
+	}
+
+	now := time.Now().UTC()
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d", wfID, p.ID, anchorRef, now.UnixNano())))
+	commentID := "cmt-" + hex.EncodeToString(sum[:8])
+
+	payload, _ := json.Marshal(map[string]any{
+		"commentId":      commentID,
+		"actor":          p.ID,
+		"anchorRef":      anchorRef,
+		"filePath":       filePath,
+		"line":           req.Msg.GetLine(),
+		"requestChanges": req.Msg.GetRequestChanges(),
+		"postedToVcs":    postedToVCS,
+		"body":           body,
+	})
+	ev, evErr := s.cfg.RunIndex.AppendRunEvent(ctx, wfID, "review_comment", payload)
+	if evErr != nil {
+		return nil, connect.NewError(connect.CodeInternal, evErr)
+	}
+	if s.cfg.Stream != nil {
+		_ = s.cfg.Stream.Publish(ctx, wfID, ev)
+	}
+
+	if runRec.MissionID != "" && s.cfg.MissionIndex != nil {
+		th := index.ReviewThreadRecord{
+			ID:          "th-" + hex.EncodeToString(sum[:8]),
+			MissionID:   runRec.MissionID,
+			WorkflowID:  wfID,
+			AnchorKind:  "diff",
+			AnchorRef:   anchorRef,
+			AuthorActor: p.ID,
+			Body:        body,
+			Status:      "open",
+			CreatedAt:   now,
+		}
+		if err := s.cfg.MissionIndex.UpsertReviewThread(ctx, th); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
+	}
+
+	return connect.NewResponse(&convergev1.CommentOnChangeResponse{
+		CommentId:   commentID,
+		PostedToVcs: postedToVCS,
+		ChangeUrl:   runRec.ChangeURL,
+		Message:     message,
+	}), nil
+}
+
+func (s *Server) approveAndMergeStandaloneRun(ctx context.Context, p auth.Principal, msg *convergev1.ApproveAndMergeRequest) (*connect.Response[convergev1.ApproveAndMergeResponse], error) {
+	if s.cfg.RunIndex == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("run index is not configured"))
+	}
+	wfID := strings.TrimSpace(msg.GetWorkflowId())
+	comment := strings.TrimSpace(msg.GetComment())
+	if comment != "" {
+		if dlpHits := dlp.CheckText(comment); len(dlpHits) > 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("comment rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
+		}
+	}
+	scope, err := s.scopedReadScope(ctx, p)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	runRec, err := s.cfg.RunIndex.GetRun(ctx, scope, wfID)
+	if err != nil {
+		if errors.Is(err, index.ErrNotFound) {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("run not found"))
+		}
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+
+	repoPath := strings.TrimSpace(msg.GetRepoPath())
+	if repoPath == "" {
+		repoPath = runRec.RepoPath
+	} else if runRec.RepoPath != "" && !strings.EqualFold(repoPath, runRec.RepoPath) {
+		return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("repo_path %q does not match run repository %q", repoPath, runRec.RepoPath))
+	}
+	changeID := strings.TrimSpace(msg.GetChangeId())
+	if changeID == "" {
+		changeID = runRec.ChangeID
+	}
+	authorActor := strings.TrimSpace(runRec.Actor)
+	effectiveTier := parseMissionTierString(runRec.Tier)
+
+	authReq := auth.AuthzRequest{
+		Action:        auth.ActionChangeMerge,
+		ResourceID:    wfID,
+		Team:          runRec.Team,
+		TenantID:      runRec.TenantID,
+		Environment:   runRec.Environment,
+		DataRegion:    runRec.DataRegion,
+		RepoPath:      repoPath,
+		Tier:          effectiveTier,
+		Visibility:    runRec.Visibility,
+		ProposerActor: authorActor,
+		AuthorActor:   authorActor,
+	}
+	if repoPath != "" && s.cfg.Directory != nil {
+		rs, rsErr := s.cfg.Directory.ResolveRepoScope(ctx, repoPath)
+		if rsErr != nil {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("resolve repo scope: %w", rsErr))
+		}
+		if rs.Team != "" {
+			authReq.Team = rs.Team
+		}
+		if rs.TenantID != "" {
+			authReq.TenantID = rs.TenantID
+		}
+		if rs.Environment != "" {
+			authReq.Environment = rs.Environment
+		}
+		if rs.DataRegion != "" {
+			authReq.DataRegion = rs.DataRegion
+		}
+		if rs.TierFloor > authReq.Tier {
+			authReq.Tier = rs.TierFloor
+		}
+	}
+	if fail := s.authorizeStrict(ctx, p, authReq); fail != nil {
+		s.recordAuthzAudit(ctx, p, auth.ActionChangeMerge, wfID, fail)
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+	if authorActor != "" && strings.EqualFold(authorActor, p.ID) {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("SELF_APPROVAL_FORBIDDEN: run author cannot self-approve merge"))
+	}
+
+	expectedHeadSHA := strings.TrimSpace(msg.GetExpectedHeadSha())
+	if expectedHeadSHA == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("expected_head_sha is required"))
+	}
+	if runRec.HeadSHA != "" && !strings.EqualFold(expectedHeadSHA, runRec.HeadSHA) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("expected_head_sha %q does not match current head_sha %q", expectedHeadSHA, runRec.HeadSHA))
+	}
+
+	var out MergeResult
+	if s.cfg.MergeExecutor != nil {
+		out, err = s.cfg.MergeExecutor.ApproveAndMerge(ctx, MergeRequest{
+			WorkflowID:      wfID,
+			RepoPath:        repoPath,
+			ChangeID:        changeID,
+			ExpectedHeadSHA: expectedHeadSHA,
+			AuthorActor:     authorActor,
+			ApproverActor:   p.ID,
+			Comment:         comment,
+		})
+		if err != nil {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, err)
+		}
+	} else {
+		out = MergeResult{
+			Merged:                   false,
+			RequiresManualForgeMerge: true,
+			ChangeURL:                runRec.ChangeURL,
+			Message:                  "Manual forge merge required: no automated Studio MergeExecutor is configured.",
+		}
+	}
+
+	if out.Merged {
+		runRec.State = "MERGED"
+		runRec.WaitingOn = ""
+		runRec.UpdatedAt = time.Now().UTC()
+		if err := s.cfg.RunIndex.UpsertRun(ctx, runRec); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"approver": p.ID,
+			"headSha":  expectedHeadSHA,
+			"changeId": changeID,
+			"comment":  comment,
+		})
+		if ev, evErr := s.cfg.RunIndex.AppendRunEvent(ctx, wfID, "run_merged", payload); evErr == nil && s.cfg.Stream != nil {
+			_ = s.cfg.Stream.Publish(ctx, wfID, ev)
+		}
+	}
+
+	changeURL := out.ChangeURL
+	if changeURL == "" {
+		changeURL = runRec.ChangeURL
+	}
+	return connect.NewResponse(&convergev1.ApproveAndMergeResponse{
+		Merged:                   out.Merged,
+		RequiresManualForgeMerge: out.RequiresManualForgeMerge,
+		ChangeUrl:                changeURL,
+		Message:                  out.Message,
 	}), nil
 }

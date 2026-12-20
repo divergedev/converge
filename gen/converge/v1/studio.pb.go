@@ -2675,6 +2675,158 @@ func (x *RedactMissionContentResponse) GetRedactedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+type CommentOnChangeRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	WorkflowId      string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	FilePath        string                 `protobuf:"bytes,2,opt,name=file_path,json=filePath,proto3" json:"file_path,omitempty"`
+	Line            int32                  `protobuf:"varint,3,opt,name=line,proto3" json:"line,omitempty"`
+	Body            string                 `protobuf:"bytes,4,opt,name=body,proto3" json:"body,omitempty"`
+	ExpectedHeadSha string                 `protobuf:"bytes,5,opt,name=expected_head_sha,json=expectedHeadSha,proto3" json:"expected_head_sha,omitempty"`
+	RequestChanges  bool                   `protobuf:"varint,6,opt,name=request_changes,json=requestChanges,proto3" json:"request_changes,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *CommentOnChangeRequest) Reset() {
+	*x = CommentOnChangeRequest{}
+	mi := &file_converge_v1_studio_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommentOnChangeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommentOnChangeRequest) ProtoMessage() {}
+
+func (x *CommentOnChangeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommentOnChangeRequest.ProtoReflect.Descriptor instead.
+func (*CommentOnChangeRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *CommentOnChangeRequest) GetWorkflowId() string {
+	if x != nil {
+		return x.WorkflowId
+	}
+	return ""
+}
+
+func (x *CommentOnChangeRequest) GetFilePath() string {
+	if x != nil {
+		return x.FilePath
+	}
+	return ""
+}
+
+func (x *CommentOnChangeRequest) GetLine() int32 {
+	if x != nil {
+		return x.Line
+	}
+	return 0
+}
+
+func (x *CommentOnChangeRequest) GetBody() string {
+	if x != nil {
+		return x.Body
+	}
+	return ""
+}
+
+func (x *CommentOnChangeRequest) GetExpectedHeadSha() string {
+	if x != nil {
+		return x.ExpectedHeadSha
+	}
+	return ""
+}
+
+func (x *CommentOnChangeRequest) GetRequestChanges() bool {
+	if x != nil {
+		return x.RequestChanges
+	}
+	return false
+}
+
+type CommentOnChangeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CommentId     string                 `protobuf:"bytes,1,opt,name=comment_id,json=commentId,proto3" json:"comment_id,omitempty"`
+	PostedToVcs   bool                   `protobuf:"varint,2,opt,name=posted_to_vcs,json=postedToVcs,proto3" json:"posted_to_vcs,omitempty"`
+	ChangeUrl     string                 `protobuf:"bytes,3,opt,name=change_url,json=changeUrl,proto3" json:"change_url,omitempty"`
+	Message       string                 `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommentOnChangeResponse) Reset() {
+	*x = CommentOnChangeResponse{}
+	mi := &file_converge_v1_studio_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommentOnChangeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommentOnChangeResponse) ProtoMessage() {}
+
+func (x *CommentOnChangeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommentOnChangeResponse.ProtoReflect.Descriptor instead.
+func (*CommentOnChangeResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *CommentOnChangeResponse) GetCommentId() string {
+	if x != nil {
+		return x.CommentId
+	}
+	return ""
+}
+
+func (x *CommentOnChangeResponse) GetPostedToVcs() bool {
+	if x != nil {
+		return x.PostedToVcs
+	}
+	return false
+}
+
+func (x *CommentOnChangeResponse) GetChangeUrl() string {
+	if x != nil {
+		return x.ChangeUrl
+	}
+	return ""
+}
+
+func (x *CommentOnChangeResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
 var File_converge_v1_studio_proto protoreflect.FileDescriptor
 
 const file_converge_v1_studio_proto_rawDesc = "" +
@@ -2935,7 +3087,22 @@ const file_converge_v1_studio_proto_rawDesc = "" +
 	"\rrows_affected\x18\x02 \x01(\x03R\frowsAffected\x12\x1b\n" +
 	"\ttarget_id\x18\x03 \x01(\tR\btargetId\x12;\n" +
 	"\vredacted_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"redactedAtB;Z9github.com/divergedev/converge/gen/converge/v1;convergev1b\x06proto3"
+	"redactedAt\"\xd3\x01\n" +
+	"\x16CommentOnChangeRequest\x12\x1f\n" +
+	"\vworkflow_id\x18\x01 \x01(\tR\n" +
+	"workflowId\x12\x1b\n" +
+	"\tfile_path\x18\x02 \x01(\tR\bfilePath\x12\x12\n" +
+	"\x04line\x18\x03 \x01(\x05R\x04line\x12\x12\n" +
+	"\x04body\x18\x04 \x01(\tR\x04body\x12*\n" +
+	"\x11expected_head_sha\x18\x05 \x01(\tR\x0fexpectedHeadSha\x12'\n" +
+	"\x0frequest_changes\x18\x06 \x01(\bR\x0erequestChanges\"\x95\x01\n" +
+	"\x17CommentOnChangeResponse\x12\x1d\n" +
+	"\n" +
+	"comment_id\x18\x01 \x01(\tR\tcommentId\x12\"\n" +
+	"\rposted_to_vcs\x18\x02 \x01(\bR\vpostedToVcs\x12\x1d\n" +
+	"\n" +
+	"change_url\x18\x03 \x01(\tR\tchangeUrl\x12\x18\n" +
+	"\amessage\x18\x04 \x01(\tR\amessageB;Z9github.com/divergedev/converge/gen/converge/v1;convergev1b\x06proto3"
 
 var (
 	file_converge_v1_studio_proto_rawDescOnce sync.Once
@@ -2949,7 +3116,7 @@ func file_converge_v1_studio_proto_rawDescGZIP() []byte {
 	return file_converge_v1_studio_proto_rawDescData
 }
 
-var file_converge_v1_studio_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
+var file_converge_v1_studio_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
 var file_converge_v1_studio_proto_goTypes = []any{
 	(*MergeGateCheck)(nil),               // 0: converge.v1.MergeGateCheck
 	(*RunEvent)(nil),                     // 1: converge.v1.RunEvent
@@ -2988,44 +3155,46 @@ var file_converge_v1_studio_proto_goTypes = []any{
 	(*VerifyAuditChainResponse)(nil),     // 34: converge.v1.VerifyAuditChainResponse
 	(*RedactMissionContentRequest)(nil),  // 35: converge.v1.RedactMissionContentRequest
 	(*RedactMissionContentResponse)(nil), // 36: converge.v1.RedactMissionContentResponse
-	(*timestamppb.Timestamp)(nil),        // 37: google.protobuf.Timestamp
-	(*TaskStateSnapshot)(nil),            // 38: converge.v1.TaskStateSnapshot
-	(*ProofBundle)(nil),                  // 39: converge.v1.ProofBundle
-	(*ControlFlags)(nil),                 // 40: converge.v1.ControlFlags
-	(*durationpb.Duration)(nil),          // 41: google.protobuf.Duration
+	(*CommentOnChangeRequest)(nil),       // 37: converge.v1.CommentOnChangeRequest
+	(*CommentOnChangeResponse)(nil),      // 38: converge.v1.CommentOnChangeResponse
+	(*timestamppb.Timestamp)(nil),        // 39: google.protobuf.Timestamp
+	(*TaskStateSnapshot)(nil),            // 40: converge.v1.TaskStateSnapshot
+	(*ProofBundle)(nil),                  // 41: converge.v1.ProofBundle
+	(*ControlFlags)(nil),                 // 42: converge.v1.ControlFlags
+	(*durationpb.Duration)(nil),          // 43: google.protobuf.Duration
 }
 var file_converge_v1_studio_proto_depIdxs = []int32{
-	37, // 0: converge.v1.RunEvent.created_at:type_name -> google.protobuf.Timestamp
-	37, // 1: converge.v1.RunSummary.created_at:type_name -> google.protobuf.Timestamp
-	37, // 2: converge.v1.RunSummary.updated_at:type_name -> google.protobuf.Timestamp
+	39, // 0: converge.v1.RunEvent.created_at:type_name -> google.protobuf.Timestamp
+	39, // 1: converge.v1.RunSummary.created_at:type_name -> google.protobuf.Timestamp
+	39, // 2: converge.v1.RunSummary.updated_at:type_name -> google.protobuf.Timestamp
 	2,  // 3: converge.v1.RunDetail.summary:type_name -> converge.v1.RunSummary
 	0,  // 4: converge.v1.RunDetail.merge_gates:type_name -> converge.v1.MergeGateCheck
-	38, // 5: converge.v1.RunDetail.snapshot:type_name -> converge.v1.TaskStateSnapshot
-	39, // 6: converge.v1.RunDetail.proof:type_name -> converge.v1.ProofBundle
+	40, // 5: converge.v1.RunDetail.snapshot:type_name -> converge.v1.TaskStateSnapshot
+	41, // 6: converge.v1.RunDetail.proof:type_name -> converge.v1.ProofBundle
 	1,  // 7: converge.v1.RunDetail.recent_events:type_name -> converge.v1.RunEvent
 	2,  // 8: converge.v1.ActionInboxItem.run:type_name -> converge.v1.RunSummary
-	37, // 9: converge.v1.ActionInboxItem.since:type_name -> google.protobuf.Timestamp
-	37, // 10: converge.v1.LeaseInfo.acquired_at:type_name -> google.protobuf.Timestamp
-	37, // 11: converge.v1.LeaseInfo.expires_at:type_name -> google.protobuf.Timestamp
-	40, // 12: converge.v1.FactorySummary.control_flags:type_name -> converge.v1.ControlFlags
-	37, // 13: converge.v1.FactorySummary.window_start:type_name -> google.protobuf.Timestamp
-	37, // 14: converge.v1.FactorySummary.window_end:type_name -> google.protobuf.Timestamp
+	39, // 9: converge.v1.ActionInboxItem.since:type_name -> google.protobuf.Timestamp
+	39, // 10: converge.v1.LeaseInfo.acquired_at:type_name -> google.protobuf.Timestamp
+	39, // 11: converge.v1.LeaseInfo.expires_at:type_name -> google.protobuf.Timestamp
+	42, // 12: converge.v1.FactorySummary.control_flags:type_name -> converge.v1.ControlFlags
+	39, // 13: converge.v1.FactorySummary.window_start:type_name -> google.protobuf.Timestamp
+	39, // 14: converge.v1.FactorySummary.window_end:type_name -> google.protobuf.Timestamp
 	8,  // 15: converge.v1.RunDiff.files:type_name -> converge.v1.DiffFile
-	37, // 16: converge.v1.RunArtifact.created_at:type_name -> google.protobuf.Timestamp
+	39, // 16: converge.v1.RunArtifact.created_at:type_name -> google.protobuf.Timestamp
 	2,  // 17: converge.v1.ListRunsResponse.runs:type_name -> converge.v1.RunSummary
 	3,  // 18: converge.v1.GetRunDetailResponse.detail:type_name -> converge.v1.RunDetail
 	4,  // 19: converge.v1.ListActionInboxResponse.items:type_name -> converge.v1.ActionInboxItem
 	5,  // 20: converge.v1.ListLeasesResponse.leases:type_name -> converge.v1.LeaseInfo
 	6,  // 21: converge.v1.ListCatalogReposResponse.repos:type_name -> converge.v1.CatalogRepo
-	41, // 22: converge.v1.GetFactorySummaryRequest.window:type_name -> google.protobuf.Duration
+	43, // 22: converge.v1.GetFactorySummaryRequest.window:type_name -> google.protobuf.Duration
 	7,  // 23: converge.v1.GetFactorySummaryResponse.summary:type_name -> converge.v1.FactorySummary
 	9,  // 24: converge.v1.GetRunDiffResponse.diff:type_name -> converge.v1.RunDiff
 	10, // 25: converge.v1.GetRunArtifactResponse.artifact:type_name -> converge.v1.RunArtifact
 	1,  // 26: converge.v1.WatchRunEventsResponse.event:type_name -> converge.v1.RunEvent
-	40, // 27: converge.v1.SetControlFlagsResponse.flags:type_name -> converge.v1.ControlFlags
-	37, // 28: converge.v1.SetControlFlagsResponse.updated_at:type_name -> google.protobuf.Timestamp
-	37, // 29: converge.v1.ResetCanaryCircuitResponse.reset_at:type_name -> google.protobuf.Timestamp
-	37, // 30: converge.v1.RedactMissionContentResponse.redacted_at:type_name -> google.protobuf.Timestamp
+	42, // 27: converge.v1.SetControlFlagsResponse.flags:type_name -> converge.v1.ControlFlags
+	39, // 28: converge.v1.SetControlFlagsResponse.updated_at:type_name -> google.protobuf.Timestamp
+	39, // 29: converge.v1.ResetCanaryCircuitResponse.reset_at:type_name -> google.protobuf.Timestamp
+	39, // 30: converge.v1.RedactMissionContentResponse.redacted_at:type_name -> google.protobuf.Timestamp
 	31, // [31:31] is the sub-list for method output_type
 	31, // [31:31] is the sub-list for method input_type
 	31, // [31:31] is the sub-list for extension type_name
@@ -3045,7 +3214,7 @@ func file_converge_v1_studio_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_converge_v1_studio_proto_rawDesc), len(file_converge_v1_studio_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   37,
+			NumMessages:   39,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

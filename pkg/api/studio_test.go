@@ -670,3 +670,233 @@ func TestStudioSecurityHardening_Group5(t *testing.T) {
 		t.Fatalf("expected WatchMission 404 CodeNotFound for m-only-b, got %v", err)
 	}
 }
+
+type stubCommenter struct {
+	calls []struct{ repo, changeID, body string }
+	err   error
+}
+
+func (s *stubCommenter) PostChangeComment(_ context.Context, repoPath, changeID, body string) error {
+	s.calls = append(s.calls, struct{ repo, changeID, body string }{repoPath, changeID, body})
+	return s.err
+}
+
+type phase6MergeExecutor struct {
+	calls []MergeRequest
+	res   MergeResult
+	err   error
+}
+
+func (s *phase6MergeExecutor) ApproveAndMerge(_ context.Context, req MergeRequest) (MergeResult, error) {
+	s.calls = append(s.calls, req)
+	return s.res, s.err
+}
+
+func TestPhase6_MultiCellIdentityCommentOnChangeAndStandaloneMerge(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	store := index.NewMemoryStore()
+	broker := index.NewMemoryBroker(store)
+	defer func() { _ = store.Close() }()
+
+	if err := store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-p6-1",
+		RunID:      "run-p6-1",
+		MissionID:  "m-p6-1",
+		Kind:       "task",
+		DataRegion: "us",
+		Team:       "platform",
+		RepoPath:   "org/svc",
+		Visibility: "team_scoped",
+		Tier:       "AUTONOMY_TIER_1_SCOPED",
+		State:      "WAITING_REVIEW",
+		ChangeID:   "77",
+		ChangeURL:  "https://vcs.example.com/org/svc/mr/77",
+		HeadSHA:    "head-sha-1",
+		Actor:      "author@example.com",
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertMission(ctx, index.MissionRecord{
+		MissionID:   "m-p6-1",
+		Title:       "Phase 6 Mission",
+		DataRegion:  "us",
+		Team:        "platform",
+		Visibility:  "team_scoped",
+		Tier:        "AUTONOMY_TIER_1_SCOPED",
+		State:       "REVIEWING",
+		TargetRepos: []string{"org/svc"},
+		CreatedBy:   "author@example.com",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	commenter := &stubCommenter{}
+	merger := &phase6MergeExecutor{
+		res: MergeResult{
+			Merged:    true,
+			HeadSHA:   "head-sha-1",
+			ChangeURL: "https://vcs.example.com/org/svc/mr/77",
+			Message:   "Merged",
+		},
+	}
+	resCfg := &residency.Config{
+		Mode:        residency.ModeSovereignCell,
+		CellRegion:  "us",
+		DisplayName: "US (us-central1)",
+		PeerCells: []residency.PeerCell{
+			{Region: "eu", DisplayName: "EU (europe-west4)", StudioURL: "https://studio.eu.example.com"},
+			{Region: "ap", DisplayName: "AP (asia-east1)", StudioURL: "https://studio.ap.example.com"},
+		},
+	}
+	eng, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(Config{
+		AuthToken:       "test-token",
+		Authorizer:      eng,
+		Residency:       resCfg,
+		RunIndex:        store,
+		MissionIndex:    store,
+		Stream:          broker,
+		ChangeCommenter: commenter,
+		MergeExecutor:   merger,
+		AllowedOrigins:  []string{"https://studio.example.com"},
+	})
+
+	leadUS := auth.WithPrincipal(ctx, auth.Principal{
+		ID:             "lead@example.com",
+		Kind:           auth.PrincipalHuman,
+		Channel:        auth.ChannelWebInteractive,
+		AuthTime:       now,
+		ScopedRoles:    map[string]string{"team:platform": "lead"},
+		AllowedRegions: []string{"us", "eu"},
+	})
+
+	// 1. GetCallerIdentity filters AvailableCells by AllowedRegions (us current + eu peer; ap excluded).
+	idRes, err := srv.GetCallerIdentity(leadUS, connect.NewRequest(&convergev1.GetCallerIdentityRequest{}))
+	if err != nil {
+		t.Fatalf("GetCallerIdentity failed: %v", err)
+	}
+	if idRes.Msg.GetIdentity().GetCellDisplayName() != "US (us-central1)" {
+		t.Fatalf("unexpected cell display name: %q", idRes.Msg.GetIdentity().GetCellDisplayName())
+	}
+	cells := idRes.Msg.GetIdentity().GetAvailableCells()
+	if len(cells) != 2 || cells[0].GetRegion() != "us" || !cells[0].GetCurrent() || cells[1].GetRegion() != "eu" || cells[1].GetCurrent() {
+		t.Fatalf("unexpected filtered available_cells: %+v", cells)
+	}
+
+	// 2. CommentOnChange posts to VCS, records RunEvent, and creates Mission diff ReviewThread.
+	cRes, err := srv.CommentOnChange(leadUS, connect.NewRequest(&convergev1.CommentOnChangeRequest{
+		WorkflowId:      "wf-p6-1",
+		FilePath:        "pkg/service/handler.go",
+		Line:            42,
+		Body:            "Please check the context deadline before retrying.",
+		ExpectedHeadSha: "head-sha-1",
+		RequestChanges:  true,
+	}))
+	if err != nil || !cRes.Msg.GetPostedToVcs() || cRes.Msg.GetCommentId() == "" {
+		t.Fatalf("CommentOnChange failed: res=%+v err=%v", cRes, err)
+	}
+	if len(commenter.calls) != 1 || !strings.Contains(commenter.calls[0].body, "[CHANGES REQUESTED]") || !strings.Contains(commenter.calls[0].body, "pkg/service/handler.go:42") {
+		t.Fatalf("unexpected VCS comment calls: %+v", commenter.calls)
+	}
+	threads, err := store.ListReviewThreads(ctx, auth.ReadScope{GlobalRead: true}, "m-p6-1")
+	if err != nil || len(threads) != 1 || threads[0].AnchorRef != "pkg/service/handler.go:42" {
+		t.Fatalf("expected mission diff thread created, got %+v err=%v", threads, err)
+	}
+
+	// Reject traversal, DLP hit, and stale head SHA.
+	if _, err := srv.CommentOnChange(leadUS, connect.NewRequest(&convergev1.CommentOnChangeRequest{
+		WorkflowId: "wf-p6-1",
+		FilePath:   "../secret.go",
+		Body:       "bad path",
+	})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected InvalidArgument on path traversal, got %v", err)
+	}
+	if _, err := srv.CommentOnChange(leadUS, connect.NewRequest(&convergev1.CommentOnChangeRequest{
+		WorkflowId: "wf-p6-1",
+		Body:       "SSN 123-45-6789 leaked",
+	})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected InvalidArgument on DLP hit, got %v", err)
+	}
+	if _, err := srv.CommentOnChange(leadUS, connect.NewRequest(&convergev1.CommentOnChangeRequest{
+		WorkflowId:      "wf-p6-1",
+		Body:            "stale check",
+		ExpectedHeadSha: "old-sha",
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("expected FailedPrecondition on stale SHA, got %v", err)
+	}
+
+	// Zero-data MR body residency policy suppresses external VCS posting while recording in Studio.
+	resCfg.VCS.RequireZeroDataMRBody = true
+	zeroRes, err := srv.CommentOnChange(leadUS, connect.NewRequest(&convergev1.CommentOnChangeRequest{
+		WorkflowId: "wf-p6-1",
+		FilePath:   "pkg/service/handler.go",
+		Body:       "Internal sovereign comment only",
+	}))
+	if err != nil || zeroRes.Msg.GetPostedToVcs() || len(commenter.calls) != 1 {
+		t.Fatalf("expected zero-data mode to suppress VCS post, got res=%+v calls=%d err=%v", zeroRes, len(commenter.calls), err)
+	}
+
+	// 3. Standalone ApproveAndMerge: rejects self-merge, rejects stale SHA, succeeds for peer lead & updates RunIndex.
+	authorUS := auth.WithPrincipal(ctx, auth.Principal{
+		ID:             "author@example.com",
+		Kind:           auth.PrincipalHuman,
+		Channel:        auth.ChannelWebInteractive,
+		AuthTime:       now,
+		ScopedRoles:    map[string]string{"team:platform": "lead"},
+		AllowedRegions: []string{"us"},
+	})
+	if _, err := srv.ApproveAndMerge(authorUS, connect.NewRequest(&convergev1.ApproveAndMergeRequest{
+		WorkflowId:      "wf-p6-1",
+		ExpectedHeadSha: "head-sha-1",
+	})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected SELF_APPROVAL_FORBIDDEN on standalone merge, got %v", err)
+	}
+	if _, err := srv.ApproveAndMerge(leadUS, connect.NewRequest(&convergev1.ApproveAndMergeRequest{
+		WorkflowId:      "wf-p6-1",
+		ExpectedHeadSha: "stale-sha",
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("expected FailedPrecondition on stale merge SHA, got %v", err)
+	}
+	mRes, err := srv.ApproveAndMerge(leadUS, connect.NewRequest(&convergev1.ApproveAndMergeRequest{
+		WorkflowId:      "wf-p6-1",
+		ExpectedHeadSha: "head-sha-1",
+		Comment:         "LGTM from Studio",
+	}))
+	if err != nil || !mRes.Msg.GetMerged() || len(merger.calls) != 1 {
+		t.Fatalf("standalone ApproveAndMerge failed: res=%+v err=%v", mRes, err)
+	}
+	updatedRun, err := store.GetRun(ctx, auth.ReadScope{GlobalRead: true}, "wf-p6-1")
+	if err != nil || updatedRun.State != "MERGED" {
+		t.Fatalf("expected run state MERGED, got %+v err=%v", updatedRun, err)
+	}
+
+	// Cross-region caller gets NotFound anti-IDOR on both RPCs.
+	euOnly := auth.WithPrincipal(ctx, auth.Principal{
+		ID:             "eu-lead@example.com",
+		Kind:           auth.PrincipalHuman,
+		Channel:        auth.ChannelWebInteractive,
+		AuthTime:       now,
+		ScopedRoles:    map[string]string{"team:platform": "lead"},
+		AllowedRegions: []string{"eu"},
+	})
+	if _, err := srv.CommentOnChange(euOnly, connect.NewRequest(&convergev1.CommentOnChangeRequest{
+		WorkflowId: "wf-p6-1",
+		Body:       "cross region probe",
+	})); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("expected 404 NotFound on cross-region CommentOnChange, got %v", err)
+	}
+	if _, err := srv.ApproveAndMerge(euOnly, connect.NewRequest(&convergev1.ApproveAndMergeRequest{
+		WorkflowId:      "wf-p6-1",
+		ExpectedHeadSha: "head-sha-1",
+	})); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("expected 404 NotFound on cross-region ApproveAndMerge, got %v", err)
+	}
+}

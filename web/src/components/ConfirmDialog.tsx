@@ -7,6 +7,7 @@ export interface ConfirmDialogProps {
   confirmLabel: string;
   cancelLabel?: string;
   destructive?: boolean;
+  showReason?: boolean;
   requireReason?: boolean;
   reasonLabel?: string;
   reasonValue?: string;
@@ -22,6 +23,7 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel = 'Cancel',
   destructive = true,
+  showReason = false,
   requireReason = false,
   reasonLabel = 'Reason',
   reasonValue = '',
@@ -81,7 +83,7 @@ export function ConfirmDialog({
       </h1>
       <p id={descId}>{description}</p>
       <form method="dialog" onSubmit={handleSubmit}>
-        {requireReason ? (
+        {requireReason || showReason ? (
           <div className="field">
             <label htmlFor={reasonId}>{reasonLabel}</label>
             <input
@@ -89,7 +91,7 @@ export function ConfirmDialog({
               type="text"
               value={reasonValue}
               onChange={(e) => onReasonChange?.(e.target.value)}
-              required
+              required={requireReason}
             />
           </div>
         ) : null}

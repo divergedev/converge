@@ -47,6 +47,13 @@ message Capabilities {
   bool can_propose_rule = 24;
 }
 
+message StudioCellInfo {
+  string region = 1;
+  string display_name = 2;
+  string studio_url = 3;
+  bool current = 4;
+}
+
 message CallerIdentity {
   string id = 1;
   string email = 2;
@@ -62,6 +69,8 @@ message CallerIdentity {
   string session_refresh_url = 12;
   repeated string connected_oauth_connectors = 13;
   Capabilities capabilities = 14;
+  string cell_display_name = 15;
+  repeated StudioCellInfo available_cells = 16;
 }
 
 message GetCallerIdentityRequest {}

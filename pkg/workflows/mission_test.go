@@ -78,7 +78,7 @@ func TestMissionWorkflow_LifecycleGatesSteerAndConvergence(t *testing.T) {
 			ContentSHA256: "srcsha123",
 			Actor:         "alice@example.com",
 		})
-	}, 1*time.Millisecond)
+	}, 1*time.Second)
 
 	env.RegisterDelayedCallback(func() {
 		env.SignalWorkflow(SignalMissionAnswerClarification, MissionAnswerClarificationSignal{
@@ -106,7 +106,7 @@ func TestMissionWorkflow_LifecycleGatesSteerAndConvergence(t *testing.T) {
 				},
 			},
 		})
-	}, 5*time.Millisecond)
+	}, 5*time.Second)
 
 	// CLI_JWT plan approval must be rejected without leaving PLAN_REVIEW.
 	env.RegisterDelayedCallback(func() {
@@ -117,7 +117,7 @@ func TestMissionWorkflow_LifecycleGatesSteerAndConvergence(t *testing.T) {
 			CallerKind:    "HUMAN",
 			CallerChannel: "CLI_JWT",
 		})
-	}, 10*time.Millisecond)
+	}, 10*time.Second)
 
 	// Self-approval on HIGH_ASSURANCE must also be rejected.
 	env.RegisterDelayedCallback(func() {
@@ -132,7 +132,7 @@ func TestMissionWorkflow_LifecycleGatesSteerAndConvergence(t *testing.T) {
 			CallerKind:    "HUMAN",
 			CallerChannel: "WEB_INTERACTIVE",
 		})
-	}, 15*time.Millisecond)
+	}, 15*time.Second)
 
 	// Distinct human WEB_INTERACTIVE approval succeeds and executes child task.
 	env.RegisterDelayedCallback(func() {
@@ -147,7 +147,7 @@ func TestMissionWorkflow_LifecycleGatesSteerAndConvergence(t *testing.T) {
 			CallerKind:    "HUMAN",
 			CallerChannel: "WEB_INTERACTIVE",
 		})
-	}, 20*time.Millisecond)
+	}, 20*time.Second)
 
 	// Stale head SHA steer rejected; fresh SHA steer succeeds -> sha-222.
 	env.RegisterDelayedCallback(func() {
@@ -161,7 +161,7 @@ func TestMissionWorkflow_LifecycleGatesSteerAndConvergence(t *testing.T) {
 			ExpectedHeadSHA: "sha-000",
 			Actor:           "bob@example.com",
 		})
-	}, 30*time.Millisecond)
+	}, 30*time.Second)
 
 	env.RegisterDelayedCallback(func() {
 		snap := queryState()
@@ -174,7 +174,7 @@ func TestMissionWorkflow_LifecycleGatesSteerAndConvergence(t *testing.T) {
 			ExpectedHeadSHA: "sha-111",
 			Actor:           "bob@example.com",
 		})
-	}, 35*time.Millisecond)
+	}, 35*time.Second)
 
 	// Self-merge forbidden; distinct human WEB_INTERACTIVE merge succeeds -> CONVERGED.
 	env.RegisterDelayedCallback(func() {
@@ -190,7 +190,7 @@ func TestMissionWorkflow_LifecycleGatesSteerAndConvergence(t *testing.T) {
 			CallerKind:      "HUMAN",
 			CallerChannel:   "WEB_INTERACTIVE",
 		})
-	}, 45*time.Millisecond)
+	}, 45*time.Second)
 
 	env.RegisterDelayedCallback(func() {
 		snap := queryState()
@@ -205,7 +205,7 @@ func TestMissionWorkflow_LifecycleGatesSteerAndConvergence(t *testing.T) {
 			CallerKind:      "HUMAN",
 			CallerChannel:   "WEB_INTERACTIVE",
 		})
-	}, 50*time.Millisecond)
+	}, 50*time.Second)
 
 	env.ExecuteWorkflow(MissionWorkflow, MissionInput{
 		MissionID:     "m-1",
@@ -293,14 +293,14 @@ func TestMissionWorkflow_MultiRepoFactoryDispatchReviseAndAbort(t *testing.T) {
 				},
 			},
 		})
-	}, 1*time.Millisecond)
+	}, 1*time.Second)
 
 	env.RegisterDelayedCallback(func() {
 		env.SignalWorkflow(SignalMissionRevisePlan, MissionRevisePlanSignal{
 			Feedback: "Update dependencies",
 			Actor:    "alice@example.com",
 		})
-	}, 5*time.Millisecond)
+	}, 5*time.Second)
 
 	env.RegisterDelayedCallback(func() {
 		env.SignalWorkflow(SignalMissionMarkReady, MissionMarkReadySignal{
@@ -323,7 +323,7 @@ func TestMissionWorkflow_MultiRepoFactoryDispatchReviseAndAbort(t *testing.T) {
 			CallerKind:    "HUMAN",
 			CallerChannel: "WEB_INTERACTIVE",
 		})
-	}, 10*time.Millisecond)
+	}, 10*time.Second)
 
 	env.RegisterDelayedCallback(func() {
 		env.SignalWorkflow(SignalMissionAbort, MissionAbortSignal{
@@ -332,7 +332,7 @@ func TestMissionWorkflow_MultiRepoFactoryDispatchReviseAndAbort(t *testing.T) {
 			CallerKind:    "HUMAN",
 			CallerChannel: "WEB_INTERACTIVE",
 		})
-	}, 20*time.Millisecond)
+	}, 20*time.Second)
 
 	env.ExecuteWorkflow(MissionWorkflow, MissionInput{
 		MissionID:   "m-factory",
@@ -428,7 +428,7 @@ func TestMissionWorkflowSecurityHardening(t *testing.T) {
 			CallerKind:    "HUMAN",
 			CallerChannel: "WEB_INTERACTIVE",
 		})
-	}, 1*time.Millisecond)
+	}, 1*time.Second)
 
 	env.RegisterDelayedCallback(func() {
 		if st := queryState(); st.State != MissionStatePlanReview {
@@ -442,7 +442,7 @@ func TestMissionWorkflowSecurityHardening(t *testing.T) {
 			CallerKind:    "HUMAN",
 			CallerChannel: "WEB_INTERACTIVE",
 		})
-	}, 5*time.Millisecond)
+	}, 5*time.Second)
 
 	env.RegisterDelayedCallback(func() {
 		// Steer with empty ExpectedHeadSHA must not dispatch; with valid ExpectedHeadSHA passes ExistingBranch & ExistingChangeID.
@@ -458,7 +458,7 @@ func TestMissionWorkflowSecurityHardening(t *testing.T) {
 			Instructions:    "fix lint",
 			Actor:           "bob@example.com",
 		})
-	}, 10*time.Millisecond)
+	}, 10*time.Second)
 
 	env.RegisterDelayedCallback(func() {
 		// Empty ExpectedHeadSHA on ApproveAndMerge must not converge; valid SHA converges and ignores subsequent Abort.
@@ -484,7 +484,7 @@ func TestMissionWorkflowSecurityHardening(t *testing.T) {
 			CallerKind:    "HUMAN",
 			CallerChannel: "WEB_INTERACTIVE",
 		})
-	}, 20*time.Millisecond)
+	}, 20*time.Second)
 
 	env.ExecuteWorkflow(MissionWorkflow, MissionInput{
 		MissionID:   "m-tier3-hardening",
@@ -543,7 +543,7 @@ func TestMissionWorkflow_CustomChildRoutingAndContinueAsNew(t *testing.T) {
 				CallerKind:    "HUMAN",
 				CallerChannel: "WEB_INTERACTIVE",
 			})
-		}, 1*time.Millisecond)
+		}, 1*time.Second)
 		env.RegisterDelayedCallback(func() {
 			env.SignalWorkflow(SignalMissionApproveAndMerge, MissionApproveAndMergeSignal{
 				RepoPath:        "org/svc",
@@ -553,7 +553,7 @@ func TestMissionWorkflow_CustomChildRoutingAndContinueAsNew(t *testing.T) {
 				CallerKind:      "HUMAN",
 				CallerChannel:   "WEB_INTERACTIVE",
 			})
-		}, 10*time.Millisecond)
+		}, 10*time.Second)
 
 		env.ExecuteWorkflow(MissionWorkflow, MissionInput{
 			MissionID:            "m-custom-child",
@@ -590,7 +590,7 @@ func TestMissionWorkflow_CustomChildRoutingAndContinueAsNew(t *testing.T) {
 				ContentSHA256: "abc123",
 				Actor:         "alice@example.com",
 			})
-		}, 1*time.Millisecond)
+		}, 1*time.Second)
 
 		env.ExecuteWorkflow(MissionWorkflow, MissionInput{
 			MissionID:              "m-can",
@@ -627,7 +627,7 @@ func TestMissionWorkflow_CustomChildRoutingAndContinueAsNew(t *testing.T) {
 				CallerKind:      "HUMAN",
 				CallerChannel:   "WEB_INTERACTIVE",
 			})
-		}, 1*time.Millisecond)
+		}, 1*time.Second)
 
 		env2.ExecuteWorkflow(MissionWorkflow, MissionInput{
 			MissionID:   "m-can",

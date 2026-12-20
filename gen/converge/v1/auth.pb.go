@@ -354,6 +354,74 @@ func (x *Capabilities) GetCanProposeRule() bool {
 	return false
 }
 
+type StudioCellInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Region        string                 `protobuf:"bytes,1,opt,name=region,proto3" json:"region,omitempty"`
+	DisplayName   string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	StudioUrl     string                 `protobuf:"bytes,3,opt,name=studio_url,json=studioUrl,proto3" json:"studio_url,omitempty"`
+	Current       bool                   `protobuf:"varint,4,opt,name=current,proto3" json:"current,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StudioCellInfo) Reset() {
+	*x = StudioCellInfo{}
+	mi := &file_converge_v1_auth_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StudioCellInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StudioCellInfo) ProtoMessage() {}
+
+func (x *StudioCellInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_auth_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StudioCellInfo.ProtoReflect.Descriptor instead.
+func (*StudioCellInfo) Descriptor() ([]byte, []int) {
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *StudioCellInfo) GetRegion() string {
+	if x != nil {
+		return x.Region
+	}
+	return ""
+}
+
+func (x *StudioCellInfo) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *StudioCellInfo) GetStudioUrl() string {
+	if x != nil {
+		return x.StudioUrl
+	}
+	return ""
+}
+
+func (x *StudioCellInfo) GetCurrent() bool {
+	if x != nil {
+		return x.Current
+	}
+	return false
+}
+
 type CallerIdentity struct {
 	state                    protoimpl.MessageState `protogen:"open.v1"`
 	Id                       string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -370,13 +438,15 @@ type CallerIdentity struct {
 	SessionRefreshUrl        string                 `protobuf:"bytes,12,opt,name=session_refresh_url,json=sessionRefreshUrl,proto3" json:"session_refresh_url,omitempty"`
 	ConnectedOauthConnectors []string               `protobuf:"bytes,13,rep,name=connected_oauth_connectors,json=connectedOauthConnectors,proto3" json:"connected_oauth_connectors,omitempty"`
 	Capabilities             *Capabilities          `protobuf:"bytes,14,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	CellDisplayName          string                 `protobuf:"bytes,15,opt,name=cell_display_name,json=cellDisplayName,proto3" json:"cell_display_name,omitempty"`
+	AvailableCells           []*StudioCellInfo      `protobuf:"bytes,16,rep,name=available_cells,json=availableCells,proto3" json:"available_cells,omitempty"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
 
 func (x *CallerIdentity) Reset() {
 	*x = CallerIdentity{}
-	mi := &file_converge_v1_auth_proto_msgTypes[1]
+	mi := &file_converge_v1_auth_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -388,7 +458,7 @@ func (x *CallerIdentity) String() string {
 func (*CallerIdentity) ProtoMessage() {}
 
 func (x *CallerIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[1]
+	mi := &file_converge_v1_auth_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -401,7 +471,7 @@ func (x *CallerIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallerIdentity.ProtoReflect.Descriptor instead.
 func (*CallerIdentity) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{1}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *CallerIdentity) GetId() string {
@@ -502,6 +572,20 @@ func (x *CallerIdentity) GetCapabilities() *Capabilities {
 	return nil
 }
 
+func (x *CallerIdentity) GetCellDisplayName() string {
+	if x != nil {
+		return x.CellDisplayName
+	}
+	return ""
+}
+
+func (x *CallerIdentity) GetAvailableCells() []*StudioCellInfo {
+	if x != nil {
+		return x.AvailableCells
+	}
+	return nil
+}
+
 type GetCallerIdentityRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -510,7 +594,7 @@ type GetCallerIdentityRequest struct {
 
 func (x *GetCallerIdentityRequest) Reset() {
 	*x = GetCallerIdentityRequest{}
-	mi := &file_converge_v1_auth_proto_msgTypes[2]
+	mi := &file_converge_v1_auth_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -522,7 +606,7 @@ func (x *GetCallerIdentityRequest) String() string {
 func (*GetCallerIdentityRequest) ProtoMessage() {}
 
 func (x *GetCallerIdentityRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[2]
+	mi := &file_converge_v1_auth_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -535,7 +619,7 @@ func (x *GetCallerIdentityRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCallerIdentityRequest.ProtoReflect.Descriptor instead.
 func (*GetCallerIdentityRequest) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{2}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{3}
 }
 
 type GetCallerIdentityResponse struct {
@@ -547,7 +631,7 @@ type GetCallerIdentityResponse struct {
 
 func (x *GetCallerIdentityResponse) Reset() {
 	*x = GetCallerIdentityResponse{}
-	mi := &file_converge_v1_auth_proto_msgTypes[3]
+	mi := &file_converge_v1_auth_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -559,7 +643,7 @@ func (x *GetCallerIdentityResponse) String() string {
 func (*GetCallerIdentityResponse) ProtoMessage() {}
 
 func (x *GetCallerIdentityResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[3]
+	mi := &file_converge_v1_auth_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -572,7 +656,7 @@ func (x *GetCallerIdentityResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCallerIdentityResponse.ProtoReflect.Descriptor instead.
 func (*GetCallerIdentityResponse) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{3}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *GetCallerIdentityResponse) GetIdentity() *CallerIdentity {
@@ -600,7 +684,7 @@ type ExplainAuthzRequest struct {
 
 func (x *ExplainAuthzRequest) Reset() {
 	*x = ExplainAuthzRequest{}
-	mi := &file_converge_v1_auth_proto_msgTypes[4]
+	mi := &file_converge_v1_auth_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -612,7 +696,7 @@ func (x *ExplainAuthzRequest) String() string {
 func (*ExplainAuthzRequest) ProtoMessage() {}
 
 func (x *ExplainAuthzRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[4]
+	mi := &file_converge_v1_auth_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -625,7 +709,7 @@ func (x *ExplainAuthzRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExplainAuthzRequest.ProtoReflect.Descriptor instead.
 func (*ExplainAuthzRequest) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{4}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ExplainAuthzRequest) GetAction() string {
@@ -714,7 +798,7 @@ type ExplainAuthzResponse struct {
 
 func (x *ExplainAuthzResponse) Reset() {
 	*x = ExplainAuthzResponse{}
-	mi := &file_converge_v1_auth_proto_msgTypes[5]
+	mi := &file_converge_v1_auth_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -726,7 +810,7 @@ func (x *ExplainAuthzResponse) String() string {
 func (*ExplainAuthzResponse) ProtoMessage() {}
 
 func (x *ExplainAuthzResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[5]
+	mi := &file_converge_v1_auth_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -739,7 +823,7 @@ func (x *ExplainAuthzResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExplainAuthzResponse.ProtoReflect.Descriptor instead.
 func (*ExplainAuthzResponse) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{5}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ExplainAuthzResponse) GetAllowed() bool {
@@ -811,7 +895,7 @@ type ConnectedOAuthAccount struct {
 
 func (x *ConnectedOAuthAccount) Reset() {
 	*x = ConnectedOAuthAccount{}
-	mi := &file_converge_v1_auth_proto_msgTypes[6]
+	mi := &file_converge_v1_auth_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -823,7 +907,7 @@ func (x *ConnectedOAuthAccount) String() string {
 func (*ConnectedOAuthAccount) ProtoMessage() {}
 
 func (x *ConnectedOAuthAccount) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[6]
+	mi := &file_converge_v1_auth_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -836,7 +920,7 @@ func (x *ConnectedOAuthAccount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConnectedOAuthAccount.ProtoReflect.Descriptor instead.
 func (*ConnectedOAuthAccount) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{6}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ConnectedOAuthAccount) GetConnector() string {
@@ -882,7 +966,7 @@ type ListConnectedOAuthRequest struct {
 
 func (x *ListConnectedOAuthRequest) Reset() {
 	*x = ListConnectedOAuthRequest{}
-	mi := &file_converge_v1_auth_proto_msgTypes[7]
+	mi := &file_converge_v1_auth_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -894,7 +978,7 @@ func (x *ListConnectedOAuthRequest) String() string {
 func (*ListConnectedOAuthRequest) ProtoMessage() {}
 
 func (x *ListConnectedOAuthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[7]
+	mi := &file_converge_v1_auth_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -907,7 +991,7 @@ func (x *ListConnectedOAuthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListConnectedOAuthRequest.ProtoReflect.Descriptor instead.
 func (*ListConnectedOAuthRequest) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{7}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{8}
 }
 
 type ListConnectedOAuthResponse struct {
@@ -920,7 +1004,7 @@ type ListConnectedOAuthResponse struct {
 
 func (x *ListConnectedOAuthResponse) Reset() {
 	*x = ListConnectedOAuthResponse{}
-	mi := &file_converge_v1_auth_proto_msgTypes[8]
+	mi := &file_converge_v1_auth_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -932,7 +1016,7 @@ func (x *ListConnectedOAuthResponse) String() string {
 func (*ListConnectedOAuthResponse) ProtoMessage() {}
 
 func (x *ListConnectedOAuthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[8]
+	mi := &file_converge_v1_auth_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -945,7 +1029,7 @@ func (x *ListConnectedOAuthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListConnectedOAuthResponse.ProtoReflect.Descriptor instead.
 func (*ListConnectedOAuthResponse) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{8}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ListConnectedOAuthResponse) GetDataRegion() string {
@@ -971,7 +1055,7 @@ type RevokeConnectedOAuthRequest struct {
 
 func (x *RevokeConnectedOAuthRequest) Reset() {
 	*x = RevokeConnectedOAuthRequest{}
-	mi := &file_converge_v1_auth_proto_msgTypes[9]
+	mi := &file_converge_v1_auth_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -983,7 +1067,7 @@ func (x *RevokeConnectedOAuthRequest) String() string {
 func (*RevokeConnectedOAuthRequest) ProtoMessage() {}
 
 func (x *RevokeConnectedOAuthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[9]
+	mi := &file_converge_v1_auth_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -996,7 +1080,7 @@ func (x *RevokeConnectedOAuthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeConnectedOAuthRequest.ProtoReflect.Descriptor instead.
 func (*RevokeConnectedOAuthRequest) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{9}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *RevokeConnectedOAuthRequest) GetConnector() string {
@@ -1017,7 +1101,7 @@ type RevokeConnectedOAuthResponse struct {
 
 func (x *RevokeConnectedOAuthResponse) Reset() {
 	*x = RevokeConnectedOAuthResponse{}
-	mi := &file_converge_v1_auth_proto_msgTypes[10]
+	mi := &file_converge_v1_auth_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1029,7 +1113,7 @@ func (x *RevokeConnectedOAuthResponse) String() string {
 func (*RevokeConnectedOAuthResponse) ProtoMessage() {}
 
 func (x *RevokeConnectedOAuthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_auth_proto_msgTypes[10]
+	mi := &file_converge_v1_auth_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1042,7 +1126,7 @@ func (x *RevokeConnectedOAuthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeConnectedOAuthResponse.ProtoReflect.Descriptor instead.
 func (*RevokeConnectedOAuthResponse) Descriptor() ([]byte, []int) {
-	return file_converge_v1_auth_proto_rawDescGZIP(), []int{10}
+	return file_converge_v1_auth_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RevokeConnectedOAuthResponse) GetRevoked() bool {
@@ -1099,7 +1183,13 @@ const file_converge_v1_auth_proto_rawDesc = "" +
 	"\x10can_propose_rule\x18\x18 \x01(\bR\x0ecanProposeRule\x1aA\n" +
 	"\x13ElevationHintsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa6\x05\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x84\x01\n" +
+	"\x0eStudioCellInfo\x12\x16\n" +
+	"\x06region\x18\x01 \x01(\tR\x06region\x12!\n" +
+	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x1d\n" +
+	"\n" +
+	"studio_url\x18\x03 \x01(\tR\tstudioUrl\x12\x18\n" +
+	"\acurrent\x18\x04 \x01(\bR\acurrent\"\x98\x06\n" +
 	"\x0eCallerIdentity\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05email\x18\x02 \x01(\tR\x05email\x12\x12\n" +
@@ -1116,7 +1206,9 @@ const file_converge_v1_auth_proto_rawDesc = "" +
 	"cellRegion\x12.\n" +
 	"\x13session_refresh_url\x18\f \x01(\tR\x11sessionRefreshUrl\x12<\n" +
 	"\x1aconnected_oauth_connectors\x18\r \x03(\tR\x18connectedOauthConnectors\x12=\n" +
-	"\fcapabilities\x18\x0e \x01(\v2\x19.converge.v1.CapabilitiesR\fcapabilities\x1a>\n" +
+	"\fcapabilities\x18\x0e \x01(\v2\x19.converge.v1.CapabilitiesR\fcapabilities\x12*\n" +
+	"\x11cell_display_name\x18\x0f \x01(\tR\x0fcellDisplayName\x12D\n" +
+	"\x0favailable_cells\x18\x10 \x03(\v2\x1b.converge.v1.StudioCellInfoR\x0eavailableCells\x1a>\n" +
 	"\x10ScopedRolesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x1a\n" +
@@ -1191,44 +1283,46 @@ func file_converge_v1_auth_proto_rawDescGZIP() []byte {
 }
 
 var file_converge_v1_auth_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_converge_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_converge_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_converge_v1_auth_proto_goTypes = []any{
 	(PrincipalKind)(0),                   // 0: converge.v1.PrincipalKind
 	(CallerChannel)(0),                   // 1: converge.v1.CallerChannel
 	(*Capabilities)(nil),                 // 2: converge.v1.Capabilities
-	(*CallerIdentity)(nil),               // 3: converge.v1.CallerIdentity
-	(*GetCallerIdentityRequest)(nil),     // 4: converge.v1.GetCallerIdentityRequest
-	(*GetCallerIdentityResponse)(nil),    // 5: converge.v1.GetCallerIdentityResponse
-	(*ExplainAuthzRequest)(nil),          // 6: converge.v1.ExplainAuthzRequest
-	(*ExplainAuthzResponse)(nil),         // 7: converge.v1.ExplainAuthzResponse
-	(*ConnectedOAuthAccount)(nil),        // 8: converge.v1.ConnectedOAuthAccount
-	(*ListConnectedOAuthRequest)(nil),    // 9: converge.v1.ListConnectedOAuthRequest
-	(*ListConnectedOAuthResponse)(nil),   // 10: converge.v1.ListConnectedOAuthResponse
-	(*RevokeConnectedOAuthRequest)(nil),  // 11: converge.v1.RevokeConnectedOAuthRequest
-	(*RevokeConnectedOAuthResponse)(nil), // 12: converge.v1.RevokeConnectedOAuthResponse
-	nil,                                  // 13: converge.v1.Capabilities.ElevationHintsEntry
-	nil,                                  // 14: converge.v1.CallerIdentity.ScopedRolesEntry
-	(AutonomyTier)(0),                    // 15: converge.v1.AutonomyTier
-	(Priority)(0),                        // 16: converge.v1.Priority
-	(*timestamppb.Timestamp)(nil),        // 17: google.protobuf.Timestamp
+	(*StudioCellInfo)(nil),               // 3: converge.v1.StudioCellInfo
+	(*CallerIdentity)(nil),               // 4: converge.v1.CallerIdentity
+	(*GetCallerIdentityRequest)(nil),     // 5: converge.v1.GetCallerIdentityRequest
+	(*GetCallerIdentityResponse)(nil),    // 6: converge.v1.GetCallerIdentityResponse
+	(*ExplainAuthzRequest)(nil),          // 7: converge.v1.ExplainAuthzRequest
+	(*ExplainAuthzResponse)(nil),         // 8: converge.v1.ExplainAuthzResponse
+	(*ConnectedOAuthAccount)(nil),        // 9: converge.v1.ConnectedOAuthAccount
+	(*ListConnectedOAuthRequest)(nil),    // 10: converge.v1.ListConnectedOAuthRequest
+	(*ListConnectedOAuthResponse)(nil),   // 11: converge.v1.ListConnectedOAuthResponse
+	(*RevokeConnectedOAuthRequest)(nil),  // 12: converge.v1.RevokeConnectedOAuthRequest
+	(*RevokeConnectedOAuthResponse)(nil), // 13: converge.v1.RevokeConnectedOAuthResponse
+	nil,                                  // 14: converge.v1.Capabilities.ElevationHintsEntry
+	nil,                                  // 15: converge.v1.CallerIdentity.ScopedRolesEntry
+	(AutonomyTier)(0),                    // 16: converge.v1.AutonomyTier
+	(Priority)(0),                        // 17: converge.v1.Priority
+	(*timestamppb.Timestamp)(nil),        // 18: google.protobuf.Timestamp
 }
 var file_converge_v1_auth_proto_depIdxs = []int32{
-	13, // 0: converge.v1.Capabilities.elevation_hints:type_name -> converge.v1.Capabilities.ElevationHintsEntry
+	14, // 0: converge.v1.Capabilities.elevation_hints:type_name -> converge.v1.Capabilities.ElevationHintsEntry
 	0,  // 1: converge.v1.CallerIdentity.kind:type_name -> converge.v1.PrincipalKind
 	1,  // 2: converge.v1.CallerIdentity.channel:type_name -> converge.v1.CallerChannel
-	14, // 3: converge.v1.CallerIdentity.scoped_roles:type_name -> converge.v1.CallerIdentity.ScopedRolesEntry
+	15, // 3: converge.v1.CallerIdentity.scoped_roles:type_name -> converge.v1.CallerIdentity.ScopedRolesEntry
 	2,  // 4: converge.v1.CallerIdentity.capabilities:type_name -> converge.v1.Capabilities
-	3,  // 5: converge.v1.GetCallerIdentityResponse.identity:type_name -> converge.v1.CallerIdentity
-	15, // 6: converge.v1.ExplainAuthzRequest.tier:type_name -> converge.v1.AutonomyTier
-	16, // 7: converge.v1.ExplainAuthzRequest.priority:type_name -> converge.v1.Priority
-	17, // 8: converge.v1.ConnectedOAuthAccount.updated_at:type_name -> google.protobuf.Timestamp
-	17, // 9: converge.v1.ConnectedOAuthAccount.expires_at:type_name -> google.protobuf.Timestamp
-	8,  // 10: converge.v1.ListConnectedOAuthResponse.accounts:type_name -> converge.v1.ConnectedOAuthAccount
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	3,  // 5: converge.v1.CallerIdentity.available_cells:type_name -> converge.v1.StudioCellInfo
+	4,  // 6: converge.v1.GetCallerIdentityResponse.identity:type_name -> converge.v1.CallerIdentity
+	16, // 7: converge.v1.ExplainAuthzRequest.tier:type_name -> converge.v1.AutonomyTier
+	17, // 8: converge.v1.ExplainAuthzRequest.priority:type_name -> converge.v1.Priority
+	18, // 9: converge.v1.ConnectedOAuthAccount.updated_at:type_name -> google.protobuf.Timestamp
+	18, // 10: converge.v1.ConnectedOAuthAccount.expires_at:type_name -> google.protobuf.Timestamp
+	9,  // 11: converge.v1.ListConnectedOAuthResponse.accounts:type_name -> converge.v1.ConnectedOAuthAccount
+	12, // [12:12] is the sub-list for method output_type
+	12, // [12:12] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_converge_v1_auth_proto_init() }
@@ -1243,7 +1337,7 @@ func file_converge_v1_auth_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_converge_v1_auth_proto_rawDesc), len(file_converge_v1_auth_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

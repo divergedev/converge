@@ -159,6 +159,9 @@ const (
 	// ConvergeServiceRevokeConnectedOAuthProcedure is the fully-qualified name of the ConvergeService's
 	// RevokeConnectedOAuth RPC.
 	ConvergeServiceRevokeConnectedOAuthProcedure = "/converge.v1.ConvergeService/RevokeConnectedOAuth"
+	// ConvergeServiceCommentOnChangeProcedure is the fully-qualified name of the ConvergeService's
+	// CommentOnChange RPC.
+	ConvergeServiceCommentOnChangeProcedure = "/converge.v1.ConvergeService/CommentOnChange"
 )
 
 // ConvergeServiceClient is a client for the converge.v1.ConvergeService service.
@@ -205,6 +208,7 @@ type ConvergeServiceClient interface {
 	EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error)
 	ListConnectedOAuth(context.Context, *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error)
 	RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error)
+	CommentOnChange(context.Context, *connect.Request[v1.CommentOnChangeRequest]) (*connect.Response[v1.CommentOnChangeResponse], error)
 }
 
 // NewConvergeServiceClient constructs a client for the converge.v1.ConvergeService service. By
@@ -470,6 +474,12 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("RevokeConnectedOAuth")),
 			connect.WithClientOptions(opts...),
 		),
+		commentOnChange: connect.NewClient[v1.CommentOnChangeRequest, v1.CommentOnChangeResponse](
+			httpClient,
+			baseURL+ConvergeServiceCommentOnChangeProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("CommentOnChange")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -517,6 +527,7 @@ type convergeServiceClient struct {
 	escalateRun          *connect.Client[v1.EscalateRunRequest, v1.EscalateRunResponse]
 	listConnectedOAuth   *connect.Client[v1.ListConnectedOAuthRequest, v1.ListConnectedOAuthResponse]
 	revokeConnectedOAuth *connect.Client[v1.RevokeConnectedOAuthRequest, v1.RevokeConnectedOAuthResponse]
+	commentOnChange      *connect.Client[v1.CommentOnChangeRequest, v1.CommentOnChangeResponse]
 }
 
 // SubmitWorkOrder calls converge.v1.ConvergeService.SubmitWorkOrder.
@@ -729,6 +740,11 @@ func (c *convergeServiceClient) RevokeConnectedOAuth(ctx context.Context, req *c
 	return c.revokeConnectedOAuth.CallUnary(ctx, req)
 }
 
+// CommentOnChange calls converge.v1.ConvergeService.CommentOnChange.
+func (c *convergeServiceClient) CommentOnChange(ctx context.Context, req *connect.Request[v1.CommentOnChangeRequest]) (*connect.Response[v1.CommentOnChangeResponse], error) {
+	return c.commentOnChange.CallUnary(ctx, req)
+}
+
 // ConvergeServiceHandler is an implementation of the converge.v1.ConvergeService service.
 type ConvergeServiceHandler interface {
 	SubmitWorkOrder(context.Context, *connect.Request[v1.SubmitWorkOrderRequest]) (*connect.Response[v1.SubmitWorkOrderResponse], error)
@@ -773,6 +789,7 @@ type ConvergeServiceHandler interface {
 	EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error)
 	ListConnectedOAuth(context.Context, *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error)
 	RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error)
+	CommentOnChange(context.Context, *connect.Request[v1.CommentOnChangeRequest]) (*connect.Response[v1.CommentOnChangeResponse], error)
 }
 
 // NewConvergeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1034,6 +1051,12 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("RevokeConnectedOAuth")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceCommentOnChangeHandler := connect.NewUnaryHandler(
+		ConvergeServiceCommentOnChangeProcedure,
+		svc.CommentOnChange,
+		connect.WithSchema(convergeServiceMethods.ByName("CommentOnChange")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/converge.v1.ConvergeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConvergeServiceSubmitWorkOrderProcedure:
@@ -1120,6 +1143,8 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceListConnectedOAuthHandler.ServeHTTP(w, r)
 		case ConvergeServiceRevokeConnectedOAuthProcedure:
 			convergeServiceRevokeConnectedOAuthHandler.ServeHTTP(w, r)
+		case ConvergeServiceCommentOnChangeProcedure:
+			convergeServiceCommentOnChangeHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1295,4 +1320,8 @@ func (UnimplementedConvergeServiceHandler) ListConnectedOAuth(context.Context, *
 
 func (UnimplementedConvergeServiceHandler) RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.RevokeConnectedOAuth is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) CommentOnChange(context.Context, *connect.Request[v1.CommentOnChangeRequest]) (*connect.Response[v1.CommentOnChangeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.CommentOnChange is not implemented"))
 }

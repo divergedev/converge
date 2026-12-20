@@ -533,6 +533,7 @@ func run(ctx context.Context, args []string) error {
 			MissionStream:     missionStream,
 			ReadBroker:        readBroker,
 			SpecPlanner:       specPlanner,
+			ChangeCommenter:   vcsInit.commenter,
 		})
 	}
 
@@ -732,6 +733,7 @@ type vcsWiring struct {
 	poller     activities.ChangeStatusPoller
 	digest     activities.DigestReporter
 	reverter   canary.Reverter
+	commenter  api.ChangeCommenter
 	notePoster *vcs.GitLabNotePoster
 	httpClient *http.Client
 }
@@ -824,6 +826,7 @@ func initVCS(cfg WorkerConfig, metricsReg *metrics.Registry, sweeper *janitor.Co
 			poller:     gl,
 			digest:     gl,
 			reverter:   gl,
+			commenter:  gl,
 			notePoster: poster,
 			httpClient: pubHTTPClient,
 		}, nil
@@ -837,6 +840,7 @@ func initVCS(cfg WorkerConfig, metricsReg *metrics.Registry, sweeper *janitor.Co
 			return vcsWiring{}, fmt.Errorf("init github provider: %w", err)
 		}
 		return vcsWiring{
+			commenter: gh,
 			provider: vcs.NewRateLimitedVCSProvider(gh, vcs.RateLimitConfig{
 				ProviderName:      "github",
 				RequestsPerSecond: 10,

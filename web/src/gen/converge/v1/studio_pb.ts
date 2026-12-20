@@ -2144,3 +2144,125 @@ export class RedactMissionContentResponse extends Message<RedactMissionContentRe
   }
 }
 
+/**
+ * @generated from message converge.v1.CommentOnChangeRequest
+ */
+export class CommentOnChangeRequest extends Message<CommentOnChangeRequest> {
+  /**
+   * @generated from field: string workflow_id = 1;
+   */
+  workflowId = "";
+
+  /**
+   * @generated from field: string file_path = 2;
+   */
+  filePath = "";
+
+  /**
+   * @generated from field: int32 line = 3;
+   */
+  line = 0;
+
+  /**
+   * @generated from field: string body = 4;
+   */
+  body = "";
+
+  /**
+   * @generated from field: string expected_head_sha = 5;
+   */
+  expectedHeadSha = "";
+
+  /**
+   * @generated from field: bool request_changes = 6;
+   */
+  requestChanges = false;
+
+  constructor(data?: PartialMessage<CommentOnChangeRequest>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.CommentOnChangeRequest";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "workflow_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "file_path", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "line", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
+    { no: 4, name: "body", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 5, name: "expected_head_sha", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 6, name: "request_changes", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): CommentOnChangeRequest {
+    return new CommentOnChangeRequest().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): CommentOnChangeRequest {
+    return new CommentOnChangeRequest().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): CommentOnChangeRequest {
+    return new CommentOnChangeRequest().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: CommentOnChangeRequest | PlainMessage<CommentOnChangeRequest> | undefined, b: CommentOnChangeRequest | PlainMessage<CommentOnChangeRequest> | undefined): boolean {
+    return proto3.util.equals(CommentOnChangeRequest, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.CommentOnChangeResponse
+ */
+export class CommentOnChangeResponse extends Message<CommentOnChangeResponse> {
+  /**
+   * @generated from field: string comment_id = 1;
+   */
+  commentId = "";
+
+  /**
+   * @generated from field: bool posted_to_vcs = 2;
+   */
+  postedToVcs = false;
+
+  /**
+   * @generated from field: string change_url = 3;
+   */
+  changeUrl = "";
+
+  /**
+   * @generated from field: string message = 4;
+   */
+  message = "";
+
+  constructor(data?: PartialMessage<CommentOnChangeResponse>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.CommentOnChangeResponse";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "comment_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "posted_to_vcs", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 3, name: "change_url", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 4, name: "message", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): CommentOnChangeResponse {
+    return new CommentOnChangeResponse().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): CommentOnChangeResponse {
+    return new CommentOnChangeResponse().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): CommentOnChangeResponse {
+    return new CommentOnChangeResponse().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: CommentOnChangeResponse | PlainMessage<CommentOnChangeResponse> | undefined, b: CommentOnChangeResponse | PlainMessage<CommentOnChangeResponse> | undefined): boolean {
+    return proto3.util.equals(CommentOnChangeResponse, a, b);
+  }
+}
+

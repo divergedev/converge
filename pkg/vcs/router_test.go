@@ -23,6 +23,7 @@ type stubFullVCS struct {
 	digestURL string
 	retried   bool
 	lastRepo  string
+	lastCmt   string
 }
 
 func (s *stubFullVCS) GetMainHeadSHA(_ context.Context, repoPath string) (string, error) {
@@ -71,6 +72,12 @@ func (s *stubFullVCS) PublishWaveDigest(_ context.Context, _ activities.DigestRe
 func (s *stubFullVCS) RetryTransientCI(_ context.Context, repoPath, _, _ string) (bool, error) {
 	s.lastRepo = repoPath
 	return s.retried, nil
+}
+
+func (s *stubFullVCS) PostChangeComment(_ context.Context, repoPath, _, body string) error {
+	s.lastRepo = repoPath
+	s.lastCmt = body
+	return nil
 }
 
 type stubPusher struct {
@@ -128,6 +135,9 @@ func TestRoutingVCSProviderStagerAndPusher(t *testing.T) {
 	retried, err := router.RetryTransientCI(ctx, "github.com/org/svc", "12", "gh-sha")
 	if err != nil || !retried {
 		t.Fatalf("expected retried=true, got %v err=%v", retried, err)
+	}
+	if err := router.PostChangeComment(ctx, "github.com/org/special/repo", "9", "LGTM"); err != nil || special.lastCmt != "LGTM" {
+		t.Fatalf("PostChangeComment route failed: cmt=%q err=%v", special.lastCmt, err)
 	}
 	digestURL, err := router.PublishWaveDigest(ctx, activities.DigestRequest{
 		Failures: []activities.WaveFailureItem{{RepoPath: "gitlab.com/group/svc"}},

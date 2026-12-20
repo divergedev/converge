@@ -109,4 +109,5 @@ service ConvergeService {
   rpc EscalateRun(EscalateRunRequest) returns (EscalateRunResponse);
   rpc ListConnectedOAuth(ListConnectedOAuthRequest) returns (ListConnectedOAuthResponse);
   rpc RevokeConnectedOAuth(RevokeConnectedOAuthRequest) returns (RevokeConnectedOAuthResponse);
+  rpc CommentOnChange(CommentOnChangeRequest) returns (CommentOnChangeResponse);
 }

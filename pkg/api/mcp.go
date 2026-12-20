@@ -261,6 +261,10 @@ func (b *serverMCPBridge) RevokeConnectedOAuth(ctx context.Context, req *converg
 	return callMCP(ctx, b.srv, b.authToken, req, b.srv.RevokeConnectedOAuth)
 }
 
+func (b *serverMCPBridge) CommentOnChange(ctx context.Context, req *convergev1.CommentOnChangeRequest) (*convergev1.CommentOnChangeResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.CommentOnChange)
+}
+
 // MCPHandler adapts Server onto the generated convergev1.ConvergeServiceMCPHandler interface.
 func (s *Server) MCPHandler(authToken string) convergev1.ConvergeServiceMCPHandler {
 	return &serverMCPBridge{srv: s, authToken: authToken}

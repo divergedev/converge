@@ -247,6 +247,61 @@ export class Capabilities extends Message<Capabilities> {
 }
 
 /**
+ * @generated from message converge.v1.StudioCellInfo
+ */
+export class StudioCellInfo extends Message<StudioCellInfo> {
+  /**
+   * @generated from field: string region = 1;
+   */
+  region = "";
+
+  /**
+   * @generated from field: string display_name = 2;
+   */
+  displayName = "";
+
+  /**
+   * @generated from field: string studio_url = 3;
+   */
+  studioUrl = "";
+
+  /**
+   * @generated from field: bool current = 4;
+   */
+  current = false;
+
+  constructor(data?: PartialMessage<StudioCellInfo>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.StudioCellInfo";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "region", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "display_name", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "studio_url", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 4, name: "current", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): StudioCellInfo {
+    return new StudioCellInfo().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): StudioCellInfo {
+    return new StudioCellInfo().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): StudioCellInfo {
+    return new StudioCellInfo().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: StudioCellInfo | PlainMessage<StudioCellInfo> | undefined, b: StudioCellInfo | PlainMessage<StudioCellInfo> | undefined): boolean {
+    return proto3.util.equals(StudioCellInfo, a, b);
+  }
+}
+
+/**
  * @generated from message converge.v1.CallerIdentity
  */
 export class CallerIdentity extends Message<CallerIdentity> {
@@ -320,6 +375,16 @@ export class CallerIdentity extends Message<CallerIdentity> {
    */
   capabilities?: Capabilities;
 
+  /**
+   * @generated from field: string cell_display_name = 15;
+   */
+  cellDisplayName = "";
+
+  /**
+   * @generated from field: repeated converge.v1.StudioCellInfo available_cells = 16;
+   */
+  availableCells: StudioCellInfo[] = [];
+
   constructor(data?: PartialMessage<CallerIdentity>) {
     super();
     proto3.util.initPartial(data, this);
@@ -342,6 +407,8 @@ export class CallerIdentity extends Message<CallerIdentity> {
     { no: 12, name: "session_refresh_url", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 13, name: "connected_oauth_connectors", kind: "scalar", T: 9 /* ScalarType.STRING */, repeated: true },
     { no: 14, name: "capabilities", kind: "message", T: Capabilities },
+    { no: 15, name: "cell_display_name", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 16, name: "available_cells", kind: "message", T: StudioCellInfo, repeated: true },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): CallerIdentity {

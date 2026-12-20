@@ -16,6 +16,47 @@ import (
 // DefaultReceiptMarker embeds a stable HTML comment key for sticky MR/PR receipt upserts.
 const DefaultReceiptMarker = "<!-- converge-receipt -->"
 
+// ChangeCommenter posts a review comment onto a pull/merge request on a VCS forge.
+type ChangeCommenter interface {
+	PostChangeComment(ctx context.Context, repoPath, changeID, body string) error
+}
+
+// PostChangeComment posts a review note on a GitLab merge request.
+func (g *GitLabProvider) PostChangeComment(ctx context.Context, repoPath, changeID, body string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return errors.New("comment body is required")
+	}
+	createURL := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/notes")
+	return doJSONRequest(ctx, g.client, "gitlab", http.MethodPost, createURL, g.headers(), map[string]string{
+		"body": trimmed,
+	}, nil)
+}
+
+// PostChangeComment posts a review comment on a GitHub pull request.
+func (g *GitHubProvider) PostChangeComment(ctx context.Context, repoPath, changeID, body string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return errors.New("comment body is required")
+	}
+	createURL := g.repoAPI(repoPath, "/issues/"+url.PathEscape(changeID)+"/comments")
+	return doJSONRequest(ctx, g.client, "github", http.MethodPost, createURL, g.headers(), map[string]string{
+		"body": trimmed,
+	}, nil)
+}
+
 // RebaseResult reports the outcome of a VCS server-side branch rebase/update attempt.
 type RebaseResult struct {
 	Rebased    bool   `json:"rebased"`
