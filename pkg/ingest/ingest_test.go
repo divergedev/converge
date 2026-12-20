@@ -435,3 +435,139 @@ func (c *dlpURIConnector) FetchSnapshot(_ context.Context, _ FetchRequest) (Sour
 		RawFramedText:    "Normal body",
 	}, nil
 }
+
+type stubTelemetryConnector struct {
+	id   string
+	kind SourceKind
+}
+
+func (c *stubTelemetryConnector) ID() string              { return c.id }
+func (c *stubTelemetryConnector) Kind() SourceKind        { return c.kind }
+func (c *stubTelemetryConnector) CanHandle(_ string) bool { return true }
+func (c *stubTelemetryConnector) FetchSnapshot(_ context.Context, req FetchRequest) (SourceSnapshot, error) {
+	body := req.Content
+	if body == "" {
+		body = "p95_latency_ms=142 error_rate=0.002"
+	}
+	return SourceSnapshot{
+		Kind:             c.kind,
+		CanonicalURI:     req.URL,
+		ExternalRevision: "rev-telemetry-1",
+		Title:            "Telemetry snapshot",
+		SanitizedSummary: "Sanitized summary",
+		RawFramedText:    body,
+	}, nil
+}
+
+func TestReadBrokerTier1TelemetryKinds(t *testing.T) {
+	telemetryKinds := []SourceKind{
+		SourceObservabilityMetrics,
+		SourceErrorFingerprint,
+		SourceWarehouseSchemaProfile,
+		SourceRuntimeEvents,
+	}
+
+	for _, k := range []SourceKind{SourceDesignSpec, SourceIssueTracker, SourceWikiDoc, SourceVCSChange, SourceIncidentAlert, SourceAPIContract, SourceUpload} {
+		if IsTelemetryKind(k) {
+			t.Fatalf("expected IsTelemetryKind(%s) == false", k)
+		}
+	}
+
+	dlpPayloads := []struct {
+		name    string
+		content string
+	}{
+		{"hl7_pid", "PID|1||99887766^^^HOSP^MR||DOE^JANE||19800101|F"},
+		{"mrn", "lookup failed for MRN: A12345678"},
+		{"ssn", "value 123-45-6789 in log"},
+		{"dob", "patient dob: 1984-07-12"},
+		{"email", "owner alice@example.org"},
+		{"patient_free_text", "context patient_name: Jane Doe"},
+	}
+
+	ctx := context.Background()
+	scope := auth.ReadScope{
+		ReadableTeams:   []string{"platform"},
+		ReadableTenants: []string{"tenant-a"},
+		AllowedRegions:  []string{"us-central1"},
+	}
+
+	for _, kind := range telemetryKinds {
+		t.Run(string(kind), func(t *testing.T) {
+			if !IsTelemetryKind(kind) {
+				t.Fatalf("expected IsTelemetryKind(%s) == true", kind)
+			}
+
+			conn := &stubTelemetryConnector{id: string(kind), kind: kind}
+			baseReq := FetchRequest{
+				MissionID:      "m-telemetry",
+				Kind:           kind,
+				URL:            "https://telemetry.example/" + string(kind),
+				Team:           "platform",
+				TenantID:       "tenant-a",
+				DataRegion:     "us-central1",
+				Classification: Tier1ZeroPHI,
+				Principal:      auth.Principal{ID: "operator@example.org"},
+				ReadScope:      scope,
+			}
+
+			// Allowed when read_only: true and team/tenant/region match.
+			roBroker := NewReadBroker([]AllowlistRule{
+				{
+					ID:             "ro-" + string(kind),
+					ConnectorID:    string(kind),
+					Kind:           kind,
+					Host:           "telemetry.example",
+					AllowedTeams:   []string{"platform"},
+					AllowedTenants: []string{"tenant-a"},
+					AllowedRegions: []string{"us-central1"},
+					ReadOnly:       true,
+				},
+			}, conn)
+
+			snap, err := roBroker.Fetch(ctx, baseReq)
+			if err != nil {
+				t.Fatalf("expected read_only telemetry fetch to succeed, got %v", err)
+			}
+			if len(snap.ContentSHA256) != 64 {
+				t.Fatalf("expected 64-hex ContentSHA256, got %q", snap.ContentSHA256)
+			}
+			if !strings.HasPrefix(snap.RawFramedText, "<untrusted_external_context ") || !strings.HasSuffix(snap.RawFramedText, "</untrusted_external_context>") {
+				t.Fatalf("expected untrusted_external_context framing, got %q", snap.RawFramedText)
+			}
+
+			// Rejected when read_only: false even with residencyCfg == nil.
+			rwBroker := NewReadBroker([]AllowlistRule{
+				{
+					ID:             "rw-" + string(kind),
+					ConnectorID:    string(kind),
+					Kind:           kind,
+					Host:           "telemetry.example",
+					AllowedTeams:   []string{"platform"},
+					AllowedTenants: []string{"tenant-a"},
+					AllowedRegions: []string{"us-central1"},
+					ReadOnly:       false,
+				},
+			}, conn)
+			if _, err := rwBroker.Fetch(ctx, baseReq); !errors.Is(err, ErrAllowlistDenied) {
+				t.Fatalf("expected ErrAllowlistDenied when read_only=false, got %v", err)
+			}
+
+			// Rejected when Classification == Tier3RawPHI.
+			phiReq := baseReq
+			phiReq.Classification = Tier3RawPHI
+			if _, err := roBroker.Fetch(ctx, phiReq); !errors.Is(err, ErrRawPHIDisallowed) {
+				t.Fatalf("expected ErrRawPHIDisallowed for Tier3RawPHI, got %v", err)
+			}
+
+			// Rejected when payload contains HL7 PID, MRN, SSN, DOB, email, or patient free text.
+			for _, tc := range dlpPayloads {
+				badReq := baseReq
+				badReq.Content = tc.content
+				if _, err := roBroker.Fetch(ctx, badReq); !errors.Is(err, ErrDLPViolation) {
+					t.Fatalf("expected ErrDLPViolation for %s payload %q, got %v", tc.name, tc.content, err)
+				}
+			}
+		})
+	}
+}

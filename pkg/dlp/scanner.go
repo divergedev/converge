@@ -19,8 +19,9 @@ var (
 	phoneRe      = regexp.MustCompile(`(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b`)
 	hl7MSHRe     = regexp.MustCompile(`(?m)^MSH\|[^\r\n]*`)
 	hl7PIDRe     = regexp.MustCompile(`(?m)^PID\|[^\r\n]*`)
-	mrnRe        = regexp.MustCompile(`(?i)\b(?:mrn|medical[\s_-]?record[\s_-]?(?:number|no|id))\s*[:=#]?\s*[A-Z0-9-]{4,}`)
-	patientDOBRe = regexp.MustCompile(`(?i)\b(?:dob|date[\s_-]?of[\s_-]?birth|patient[\s_-]?birth(?:date)?)\s*[:=#]?\s*(?:\d{4}[-/]\d{2}[-/]\d{2}|\d{2}[-/]\d{2}[-/]\d{4})`)
+	mrnRe         = regexp.MustCompile(`(?i)\b(?:mrn|medical[\s_-]?record[\s_-]?(?:number|no|id))\s*[:=#]?\s*[A-Z0-9-]{4,}`)
+	patientDOBRe  = regexp.MustCompile(`(?i)\b(?:dob|date[\s_-]?of[\s_-]?birth|patient[\s_-]?birth(?:date)?)\s*[:=#]?\s*(?:\d{4}[-/]\d{2}[-/]\d{2}|\d{2}[-/]\d{2}[-/]\d{4})`)
+	patientNameRe = regexp.MustCompile(`(?i)\b(?:patient[\s_-]?name|patient[\s_-]?id|first[\s_-]?name|last[\s_-]?name)\s*[:=#]\s*\S+`)
 )
 
 // CheckText scans an arbitrary text string for secrets, PII, HL7 segments, and PHI patterns,
@@ -56,6 +57,9 @@ func CheckText(raw string) []string {
 	}
 	if patientDOBRe.MatchString(raw) {
 		hits = append(hits, "phi_patient_dob")
+	}
+	if patientNameRe.MatchString(raw) {
+		hits = append(hits, "phi_patient_identifier")
 	}
 	if len(hits) == 0 {
 		return nil

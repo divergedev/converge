@@ -11,14 +11,31 @@ import (
 type SourceKind string
 
 const (
-	SourceDesignSpec    SourceKind = "design_spec"
-	SourceIssueTracker  SourceKind = "issue_tracker"
-	SourceWikiDoc       SourceKind = "wiki_doc"
-	SourceVCSChange     SourceKind = "vcs_change"
-	SourceIncidentAlert SourceKind = "incident_alert"
-	SourceAPIContract   SourceKind = "api_contract"
-	SourceUpload        SourceKind = "upload"
+	SourceDesignSpec             SourceKind = "design_spec"
+	SourceIssueTracker           SourceKind = "issue_tracker"
+	SourceWikiDoc                SourceKind = "wiki_doc"
+	SourceVCSChange              SourceKind = "vcs_change"
+	SourceIncidentAlert          SourceKind = "incident_alert"
+	SourceAPIContract            SourceKind = "api_contract"
+	SourceUpload                 SourceKind = "upload"
+	SourceObservabilityMetrics   SourceKind = "observability_metrics"
+	SourceErrorFingerprint       SourceKind = "error_fingerprint"
+	SourceWarehouseSchemaProfile SourceKind = "warehouse_schema_profile"
+	SourceRuntimeEvents          SourceKind = "runtime_events"
 )
+
+// IsTelemetryKind reports whether k is a Tier 1 zero-PHI telemetry SourceKind.
+func IsTelemetryKind(k SourceKind) bool {
+	switch k {
+	case SourceObservabilityMetrics,
+		SourceErrorFingerprint,
+		SourceWarehouseSchemaProfile,
+		SourceRuntimeEvents:
+		return true
+	default:
+		return false
+	}
+}
 
 // DataClassification labels the sensitivity tier of ingested context.
 type DataClassification string

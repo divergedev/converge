@@ -87,6 +87,9 @@ func (b *ReadBroker) Fetch(ctx context.Context, req FetchRequest) (SourceSnapsho
 	if !ok {
 		return SourceSnapshot{}, ErrAllowlistDenied
 	}
+	if IsTelemetryKind(conn.Kind()) && !rule.ReadOnly {
+		return SourceSnapshot{}, fmt.Errorf("%w: telemetry connector %s requires read_only=true", ErrAllowlistDenied, conn.Kind())
+	}
 	if err := b.checkResidencyConnectorPolicy(conn.Kind(), rule, req.URL); err != nil {
 		return SourceSnapshot{}, err
 	}

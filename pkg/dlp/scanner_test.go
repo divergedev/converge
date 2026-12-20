@@ -60,6 +60,11 @@ func TestDLPRefusesHL7PIDAndPHI(t *testing.T) {
 		{"hl7_pid", "PID|1||99887766^^^HOSP^MR||DOE^JANE||19800101|F", "phi_hl7_pid"},
 		{"mrn", "Investigate lookup failure for MRN: A12345678", "phi_mrn_pattern"},
 		{"patient_dob", "Verify chart import where patient dob: 1984-07-12 fails", "phi_patient_dob"},
+		{"patient_name_colon", "error log: patient_name: Jane Doe", "phi_patient_identifier"},
+		{"patient_name_space_eq", "patient name = Alice", "phi_patient_identifier"},
+		{"patient_id_hash", "trace patient-id#P9981", "phi_patient_identifier"},
+		{"first_name", "first_name: John", "phi_patient_identifier"},
+		{"last_name", "last-name=Smith", "phi_patient_identifier"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
