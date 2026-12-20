@@ -15,6 +15,7 @@ import { discoverCellConfig, isLoopbackHost, parsePairingInput } from '@/src/api
 import { QrScannerPanel } from '@/src/components/QrScannerPanel';
 import { useSessionStore } from '@/src/stores/session-store';
 import { regionBadgeColors, useTheme } from '@/src/theme/tokens';
+import type { CellConfig } from '@/src/types/cell';
 
 export default function PairScreen() {
   const theme = useTheme();
@@ -32,14 +33,16 @@ export default function PairScreen() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [pendingCell, setPendingCell] = useState<CellConfig | null>(null);
   const inFlightRef = useRef(false);
 
-  const handlePair = async (raw: string) => {
+  const handleDiscover = async (raw: string) => {
     if (inFlightRef.current) {
       return;
     }
     inFlightRef.current = true;
     setError(null);
+    setPendingCell(null);
     setBusy(true);
     try {
       const payload = parsePairingInput(raw, { isDev: __DEV__ });
@@ -47,10 +50,28 @@ export default function PairScreen() {
       if (__DEV__ && devToken.trim() && isLoopbackHost(new URL(cell.apiBaseUrl).hostname)) {
         cell.devBypassToken = devToken.trim();
       }
-      if (Platform.OS !== 'web' && !cell.devBypassToken) {
-        await authAdapter.signIn(cell);
+      setPendingCell(cell);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      inFlightRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmTrust = async () => {
+    if (!pendingCell || inFlightRef.current) {
+      return;
+    }
+    inFlightRef.current = true;
+    setError(null);
+    setBusy(true);
+    try {
+      if (Platform.OS !== 'web' && !pendingCell.devBypassToken) {
+        await authAdapter.signIn(pendingCell);
       }
-      addOrUpdateCell(cell, qc, true);
+      addOrUpdateCell(pendingCell, qc, true);
+      setPendingCell(null);
       router.replace('/(tabs)/inbox');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -75,7 +96,7 @@ export default function PairScreen() {
             onScanned={(data) => {
               setScanning(false);
               setInput(data);
-              void handlePair(data);
+              void handleDiscover(data);
             }}
           />
         ) : (
@@ -141,16 +162,73 @@ export default function PairScreen() {
         accessibilityRole="button"
         accessibilityLabel="Discover and connect cell"
         disabled={busy || !input.trim()}
-        onPress={() => void handlePair(input)}
+        onPress={() => void handleDiscover(input)}
         style={[
           styles.primaryBtn,
           { backgroundColor: busy || !input.trim() ? theme.border : theme.primary },
         ]}
       >
         <Text style={[styles.primaryBtnText, { color: theme.primaryText }]}>
-          {busy ? 'Connecting...' : 'Discover & Connect'}
+          {busy && !pendingCell ? 'Discovering...' : 'Discover & Connect'}
         </Text>
       </Pressable>
+
+      {pendingCell ? (
+        <View
+          accessibilityRole="alert"
+          style={[
+            styles.confirmCard,
+            { backgroundColor: theme.surface, borderColor: theme.warn },
+          ]}
+        >
+          <Text style={[styles.sectionTitle, { color: theme.text, marginTop: 0 }]}>
+            Confirm Cell Trust
+          </Text>
+          <Text style={[styles.hint, { color: theme.warnText }]}>
+            Verify the API endpoint and identity provider issuer before signing in.
+          </Text>
+          <View style={styles.confirmMeta}>
+            <Text style={[styles.cellName, { color: theme.text }]}>{pendingCell.displayName}</Text>
+            <Text style={[styles.cellUrl, { color: theme.textMuted }]}>
+              Region: {pendingCell.cellRegion.toUpperCase()}
+            </Text>
+            <Text style={[styles.cellUrl, { color: theme.text }]}>
+              API Endpoint: {pendingCell.apiBaseUrl}
+            </Text>
+            <Text style={[styles.cellUrl, { color: theme.text }]}>
+              OIDC Issuer: {pendingCell.issuer}
+            </Text>
+            <Text style={[styles.cellUrl, { color: theme.textMuted }]}>
+              Redirect URI: {pendingCell.redirectUri}
+            </Text>
+          </View>
+          <View style={styles.cellActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Trust & Sign In"
+              disabled={busy}
+              onPress={() => void handleConfirmTrust()}
+              style={[
+                styles.primaryBtn,
+                { flex: 1, backgroundColor: busy ? theme.border : theme.primary },
+              ]}
+            >
+              <Text style={[styles.primaryBtnText, { color: theme.primaryText }]}>
+                {busy ? 'Signing In...' : 'Trust & Sign In'}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cancel cell pairing"
+              disabled={busy}
+              onPress={() => setPendingCell(null)}
+              style={[styles.secondaryBtn, { borderColor: theme.border, paddingVertical: 12 }]}
+            >
+              <Text style={{ color: theme.text, fontWeight: '600' }}>Cancel</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
 
       <Text style={[styles.sectionTitle, { color: theme.text }]}>Paired Cells</Text>
       {pairedCells.length === 0 ? (
@@ -310,5 +388,14 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 6,
+  },
+  confirmCard: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 14,
+    gap: 10,
+  },
+  confirmMeta: {
+    gap: 4,
   },
 });

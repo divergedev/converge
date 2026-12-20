@@ -10,8 +10,9 @@ import (
 )
 
 var (
-	builtJSRefRe  = regexp.MustCompile(`src="(\./assets/[^"]+\.js)"`)
-	builtCSSRefRe = regexp.MustCompile(`href="(\./assets/[^"]+\.css)"`)
+	builtJSRefRe       = regexp.MustCompile(`src="(/ui/_expo/static/js/web/[^"]+\.js)"`)
+	builtResetCSSRefRe = regexp.MustCompile(`href="(/ui/reset\.css)"`)
+	builtRNWCSSRefRe   = regexp.MustCompile(`id="react-native-stylesheet"\s+href="(/ui/rnw-empty\.css)"`)
 )
 
 func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
@@ -72,9 +73,10 @@ func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
 		t.Fatalf("built index.html missing color-scheme meta: %s", htmlBody)
 	}
 	jsMatch := builtJSRefRe.FindStringSubmatch(htmlBody)
-	cssMatch := builtCSSRefRe.FindStringSubmatch(htmlBody)
-	if len(jsMatch) != 2 || len(cssMatch) != 2 {
-		t.Fatalf("expected ./assets/*.js and ./assets/*.css references in index.html, got:\n%s", htmlBody)
+	resetCSSMatch := builtResetCSSRefRe.FindStringSubmatch(htmlBody)
+	rnwCSSMatch := builtRNWCSSRefRe.FindStringSubmatch(htmlBody)
+	if len(jsMatch) != 2 || len(resetCSSMatch) != 2 || len(rnwCSSMatch) != 2 {
+		t.Fatalf("expected Expo universal bundle, reset.css, and 0-byte rnw-empty.css references in index.html, got:\n%s", htmlBody)
 	}
 
 	// HEAD /ui/ returns 200 with empty body.
@@ -84,19 +86,27 @@ func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
 		t.Fatalf("expected 200 with empty body for HEAD /ui/, got %d len=%d", headRec.Code, headRec.Body.Len())
 	}
 
-	// Built CSS asset has immutable cache & text/css content-type.
-	cssPath := "/ui/" + strings.TrimPrefix(cssMatch[1], "./")
-	cssRec := httptest.NewRecorder()
-	mux.ServeHTTP(cssRec, httptest.NewRequest(http.MethodGet, cssPath, nil))
-	if cssRec.Code != http.StatusOK || !strings.Contains(cssRec.Header().Get("Content-Type"), "text/css") {
-		t.Fatalf("unexpected %s response: code=%d ct=%q", cssPath, cssRec.Code, cssRec.Header().Get("Content-Type"))
+	// Static CSP-safe reset.css & 0-byte rnw-empty.css.
+	resetRec := httptest.NewRecorder()
+	mux.ServeHTTP(resetRec, httptest.NewRequest(http.MethodGet, resetCSSMatch[1], nil))
+	if resetRec.Code != http.StatusOK || !strings.Contains(resetRec.Header().Get("Content-Type"), "text/css") {
+		t.Fatalf("unexpected %s response: code=%d ct=%q", resetCSSMatch[1], resetRec.Code, resetRec.Header().Get("Content-Type"))
 	}
-	if cc := cssRec.Header().Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
-		t.Fatalf("expected immutable Cache-Control on %s, got %q", cssPath, cc)
+	if cc := resetRec.Header().Get("Cache-Control"); cc != "public, max-age=300, must-revalidate" {
+		t.Fatalf("expected revalidate Cache-Control on %s, got %q", resetCSSMatch[1], cc)
+	}
+
+	rnwRec := httptest.NewRecorder()
+	mux.ServeHTTP(rnwRec, httptest.NewRequest(http.MethodGet, rnwCSSMatch[1], nil))
+	if rnwRec.Code != http.StatusOK || !strings.Contains(rnwRec.Header().Get("Content-Type"), "text/css") || rnwRec.Body.Len() != 0 {
+		t.Fatalf("unexpected %s response: code=%d ct=%q len=%d (want 0 bytes)", rnwCSSMatch[1], rnwRec.Code, rnwRec.Header().Get("Content-Type"), rnwRec.Body.Len())
+	}
+	if cc := rnwRec.Header().Get("Cache-Control"); cc != "public, max-age=300, must-revalidate" {
+		t.Fatalf("expected revalidate Cache-Control on %s, got %q", rnwCSSMatch[1], cc)
 	}
 
 	// Built JS asset has immutable cache, text/javascript, and zero browser storage or document.write sinks.
-	jsPath := "/ui/" + strings.TrimPrefix(jsMatch[1], "./")
+	jsPath := jsMatch[1]
 	jsRec := httptest.NewRecorder()
 	mux.ServeHTTP(jsRec, httptest.NewRequest(http.MethodGet, jsPath, nil))
 	if jsRec.Code != http.StatusOK || !strings.Contains(jsRec.Header().Get("Content-Type"), "text/javascript") {
@@ -109,6 +119,15 @@ func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
 	for _, forbidden := range []string{"localStorage", "sessionStorage", "indexedDB", "document.write"} {
 		if strings.Contains(jsBody, forbidden) {
 			t.Fatalf("built studio JS bundle must not reference %q", forbidden)
+		}
+	}
+
+	// Allowlisted SPA routes serve embedded index.html with no-store & strict CSP.
+	for _, spaRoute := range []string{"/ui/inbox", "/ui/missions", "/ui/missions/mis-1", "/ui/runs/wf-1", "/ui/ops", "/ui/pair"} {
+		spaRec := httptest.NewRecorder()
+		mux.ServeHTTP(spaRec, httptest.NewRequest(http.MethodGet, spaRoute, nil))
+		if spaRec.Code != http.StatusOK || !strings.Contains(spaRec.Header().Get("Content-Type"), "text/html") || spaRec.Header().Get("Cache-Control") != "no-store" || spaRec.Header().Get("Content-Security-Policy") != uiCSP {
+			t.Fatalf("unexpected SPA response for %s: code=%d ct=%q cc=%q", spaRoute, spaRec.Code, spaRec.Header().Get("Content-Type"), spaRec.Header().Get("Cache-Control"))
 		}
 	}
 

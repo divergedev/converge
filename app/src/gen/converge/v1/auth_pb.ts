@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file converge/v1/auth.proto.
  */
 export const file_converge_v1_auth: GenFile = /*@__PURE__*/
-  fileDesc("ChZjb252ZXJnZS92MS9hdXRoLnByb3RvEgtjb252ZXJnZS52MSKDBgoMQ2FwYWJpbGl0aWVzEhoKEmNhbl9jcmVhdGVfbWlzc2lvbhgBIAEoCBIQCghjYW5fY2hhdBgCIAEoCBIXCg9jYW5fc3VibWl0X3Rhc2sYAyABKAgSFgoOY2FuX3N0ZWVyX3Rhc2sYBCABKAgSFgoOY2FuX2Fib3J0X3Rhc2sYBSABKAgSGAoQY2FuX2Fib3J0X2NoYW5nZRgGIAEoCBIYChBjYW5fYXBwcm92ZV9wbGFuGAcgASgIEhgKEGNhbl9tZXJnZV9jaGFuZ2UYCCABKAgSGQoRY2FuX2ZsZWV0X3JvbGxvdXQYCSABKAgSFwoPY2FuX3dyaXRlX2ZsYWdzGAogASgIEhgKEGNhbl9yZXNldF9jYW5hcnkYCyABKAgSGAoQY2FuX3ZlcmlmeV9hdWRpdBgMIAEoCBIZChFjYW5fZXhwbGFpbl9hdXRoehgNIAEoCBIaChJjYW5fcmVkYWN0X2NvbnRlbnQYDiABKAgSHQoVY2FuX2hhbmRvZmZfd29ya3NwYWNlGA8gASgIEh8KF2ludGVyYWN0aXZlX3dlYl9zZXNzaW9uGBAgASgIEhAKCG1heF90aWVyGBEgASgFEhwKFG1heF9idWRnZXRfY2VudHNfdXNkGBIgASgFEhYKDnJlYWRhYmxlX3RlYW1zGBMgAygJEhYKDndyaXRhYmxlX3RlYW1zGBQgAygJEhgKEHJlYWRhYmxlX3RlbmFudHMYFSADKAkSGAoQd3JpdGFibGVfdGVuYW50cxgWIAMoCRJGCg9lbGV2YXRpb25faGludHMYFyADKAsyLS5jb252ZXJnZS52MS5DYXBhYmlsaXRpZXMuRWxldmF0aW9uSGludHNFbnRyeRIYChBjYW5fcHJvcG9zZV9ydWxlGBggASgIEiIKGmludGVyYWN0aXZlX21vYmlsZV9zZXNzaW9uGBkgASgIGjUKE0VsZXZhdGlvbkhpbnRzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASJbCg5TdHVkaW9DZWxsSW5mbxIOCgZyZWdpb24YASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEhIKCnN0dWRpb191cmwYAyABKAkSDwoHY3VycmVudBgEIAEoCCK+BAoOQ2FsbGVySWRlbnRpdHkSCgoCaWQYASABKAkSDQoFZW1haWwYAiABKAkSDAoEbmFtZRgDIAEoCRIoCgRraW5kGAQgASgOMhouY29udmVyZ2UudjEuUHJpbmNpcGFsS2luZBIrCgdjaGFubmVsGAUgASgOMhouY29udmVyZ2UudjEuQ2FsbGVyQ2hhbm5lbBIaChJkZWxlZ2F0ZWRfYnlfYWdlbnQYBiABKAkSEQoJYXV0aF9tb2RlGAcgASgJEhQKDGdsb2JhbF9yb2xlcxgIIAMoCRJCCgxzY29wZWRfcm9sZXMYCSADKAsyLC5jb252ZXJnZS52MS5DYWxsZXJJZGVudGl0eS5TY29wZWRSb2xlc0VudHJ5EhcKD2FsbG93ZWRfcmVnaW9ucxgKIAMoCRITCgtjZWxsX3JlZ2lvbhgLIAEoCRIbChNzZXNzaW9uX3JlZnJlc2hfdXJsGAwgASgJEiIKGmNvbm5lY3RlZF9vYXV0aF9jb25uZWN0b3JzGA0gAygJEi8KDGNhcGFiaWxpdGllcxgOIAEoCzIZLmNvbnZlcmdlLnYxLkNhcGFiaWxpdGllcxIZChFjZWxsX2Rpc3BsYXlfbmFtZRgPIAEoCRI0Cg9hdmFpbGFibGVfY2VsbHMYECADKAsyGy5jb252ZXJnZS52MS5TdHVkaW9DZWxsSW5mbxoyChBTY29wZWRSb2xlc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiGgoYR2V0Q2FsbGVySWRlbnRpdHlSZXF1ZXN0IkoKGUdldENhbGxlcklkZW50aXR5UmVzcG9uc2USLQoIaWRlbnRpdHkYASABKAsyGy5jb252ZXJnZS52MS5DYWxsZXJJZGVudGl0eSKEAgoTRXhwbGFpbkF1dGh6UmVxdWVzdBIOCgZhY3Rpb24YASABKAkSEwoLcmVzb3VyY2VfaWQYAiABKAkSDAoEdGVhbRgDIAEoCRIRCgl0ZW5hbnRfaWQYBCABKAkSEwoLZW52aXJvbm1lbnQYBSABKAkSEwoLZGF0YV9yZWdpb24YBiABKAkSEQoJcmVwb19wYXRoGAcgASgJEicKBHRpZXIYCCABKA4yGS5jb252ZXJnZS52MS5BdXRvbm9teVRpZXISJwoIcHJpb3JpdHkYCSABKA4yFS5jb252ZXJnZS52MS5Qcmlvcml0eRIYChBidWRnZXRfY2VudHNfdXNkGAogASgFIr4BChRFeHBsYWluQXV0aHpSZXNwb25zZRIPCgdhbGxvd2VkGAEgASgIEgwKBGNvZGUYAiABKAkSDgoGcmVhc29uGAMgASgJEhQKDHJ1bGVfbWF0Y2hlZBgEIAEoCRIVCg1yZXF1aXJlZF9yb2xlGAUgASgJEhYKDmVsZXZhdGlvbl9oaW50GAYgASgJEhgKEGNvbmZpcm1hdGlvbl91cmwYByABKAkSGAoQZXZhbHVhdGlvbl90cmFjZRgIIAMoCSKvAQoVQ29ubmVjdGVkT0F1dGhBY2NvdW50EhEKCWNvbm5lY3RvchgBIAEoCRITCgtkYXRhX3JlZ2lvbhgCIAEoCRIOCgZzY29wZXMYAyADKAkSLgoKdXBkYXRlZF9hdBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKZXhwaXJlc19hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAiGwoZTGlzdENvbm5lY3RlZE9BdXRoUmVxdWVzdCJnChpMaXN0Q29ubmVjdGVkT0F1dGhSZXNwb25zZRITCgtkYXRhX3JlZ2lvbhgBIAEoCRI0CghhY2NvdW50cxgCIAMoCzIiLmNvbnZlcmdlLnYxLkNvbm5lY3RlZE9BdXRoQWNjb3VudCIwChtSZXZva2VDb25uZWN0ZWRPQXV0aFJlcXVlc3QSEQoJY29ubmVjdG9yGAEgASgJIlcKHFJldm9rZUNvbm5lY3RlZE9BdXRoUmVzcG9uc2USDwoHcmV2b2tlZBgBIAEoCBIRCgljb25uZWN0b3IYAiABKAkSEwoLZGF0YV9yZWdpb24YAyABKAkqZQoNUHJpbmNpcGFsS2luZBIeChpQUklOQ0lQQUxfS0lORF9VTlNQRUNJRklFRBAAEhgKFFBSSU5DSVBBTF9LSU5EX0hVTUFOEAESGgoWUFJJTkNJUEFMX0tJTkRfU0VSVklDRRACKtABCg1DYWxsZXJDaGFubmVsEh4KGkNBTExFUl9DSEFOTkVMX1VOU1BFQ0lGSUVEEAASIgoeQ0FMTEVSX0NIQU5ORUxfV0VCX0lOVEVSQUNUSVZFEAESGgoWQ0FMTEVSX0NIQU5ORUxfQ0xJX0pXVBACEhwKGENBTExFUl9DSEFOTkVMX0FHRU5UX09CTxADEhoKFkNBTExFUl9DSEFOTkVMX1NFUlZJQ0UQBBIlCiFDQUxMRVJfQ0hBTk5FTF9NT0JJTEVfSU5URVJBQ1RJVkUQBUI7WjlnaXRodWIuY29tL2RpdmVyZ2VkZXYvY29udmVyZ2UvZ2VuL2NvbnZlcmdlL3YxO2NvbnZlcmdldjFiBnByb3RvMw", [file_converge_v1_converge, file_google_protobuf_timestamp]);
+  fileDesc("ChZjb252ZXJnZS92MS9hdXRoLnByb3RvEgtjb252ZXJnZS52MSKDBgoMQ2FwYWJpbGl0aWVzEhoKEmNhbl9jcmVhdGVfbWlzc2lvbhgBIAEoCBIQCghjYW5fY2hhdBgCIAEoCBIXCg9jYW5fc3VibWl0X3Rhc2sYAyABKAgSFgoOY2FuX3N0ZWVyX3Rhc2sYBCABKAgSFgoOY2FuX2Fib3J0X3Rhc2sYBSABKAgSGAoQY2FuX2Fib3J0X2NoYW5nZRgGIAEoCBIYChBjYW5fYXBwcm92ZV9wbGFuGAcgASgIEhgKEGNhbl9tZXJnZV9jaGFuZ2UYCCABKAgSGQoRY2FuX2ZsZWV0X3JvbGxvdXQYCSABKAgSFwoPY2FuX3dyaXRlX2ZsYWdzGAogASgIEhgKEGNhbl9yZXNldF9jYW5hcnkYCyABKAgSGAoQY2FuX3ZlcmlmeV9hdWRpdBgMIAEoCBIZChFjYW5fZXhwbGFpbl9hdXRoehgNIAEoCBIaChJjYW5fcmVkYWN0X2NvbnRlbnQYDiABKAgSHQoVY2FuX2hhbmRvZmZfd29ya3NwYWNlGA8gASgIEh8KF2ludGVyYWN0aXZlX3dlYl9zZXNzaW9uGBAgASgIEhAKCG1heF90aWVyGBEgASgFEhwKFG1heF9idWRnZXRfY2VudHNfdXNkGBIgASgFEhYKDnJlYWRhYmxlX3RlYW1zGBMgAygJEhYKDndyaXRhYmxlX3RlYW1zGBQgAygJEhgKEHJlYWRhYmxlX3RlbmFudHMYFSADKAkSGAoQd3JpdGFibGVfdGVuYW50cxgWIAMoCRJGCg9lbGV2YXRpb25faGludHMYFyADKAsyLS5jb252ZXJnZS52MS5DYXBhYmlsaXRpZXMuRWxldmF0aW9uSGludHNFbnRyeRIYChBjYW5fcHJvcG9zZV9ydWxlGBggASgIEiIKGmludGVyYWN0aXZlX21vYmlsZV9zZXNzaW9uGBkgASgIGjUKE0VsZXZhdGlvbkhpbnRzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASJbCg5TdHVkaW9DZWxsSW5mbxIOCgZyZWdpb24YASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEhIKCnN0dWRpb191cmwYAyABKAkSDwoHY3VycmVudBgEIAEoCCK+BAoOQ2FsbGVySWRlbnRpdHkSCgoCaWQYASABKAkSDQoFZW1haWwYAiABKAkSDAoEbmFtZRgDIAEoCRIoCgRraW5kGAQgASgOMhouY29udmVyZ2UudjEuUHJpbmNpcGFsS2luZBIrCgdjaGFubmVsGAUgASgOMhouY29udmVyZ2UudjEuQ2FsbGVyQ2hhbm5lbBIaChJkZWxlZ2F0ZWRfYnlfYWdlbnQYBiABKAkSEQoJYXV0aF9tb2RlGAcgASgJEhQKDGdsb2JhbF9yb2xlcxgIIAMoCRJCCgxzY29wZWRfcm9sZXMYCSADKAsyLC5jb252ZXJnZS52MS5DYWxsZXJJZGVudGl0eS5TY29wZWRSb2xlc0VudHJ5EhcKD2FsbG93ZWRfcmVnaW9ucxgKIAMoCRITCgtjZWxsX3JlZ2lvbhgLIAEoCRIbChNzZXNzaW9uX3JlZnJlc2hfdXJsGAwgASgJEiIKGmNvbm5lY3RlZF9vYXV0aF9jb25uZWN0b3JzGA0gAygJEi8KDGNhcGFiaWxpdGllcxgOIAEoCzIZLmNvbnZlcmdlLnYxLkNhcGFiaWxpdGllcxIZChFjZWxsX2Rpc3BsYXlfbmFtZRgPIAEoCRI0Cg9hdmFpbGFibGVfY2VsbHMYECADKAsyGy5jb252ZXJnZS52MS5TdHVkaW9DZWxsSW5mbxoyChBTY29wZWRSb2xlc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiGgoYR2V0Q2FsbGVySWRlbnRpdHlSZXF1ZXN0IkoKGUdldENhbGxlcklkZW50aXR5UmVzcG9uc2USLQoIaWRlbnRpdHkYASABKAsyGy5jb252ZXJnZS52MS5DYWxsZXJJZGVudGl0eSKEAgoTRXhwbGFpbkF1dGh6UmVxdWVzdBIOCgZhY3Rpb24YASABKAkSEwoLcmVzb3VyY2VfaWQYAiABKAkSDAoEdGVhbRgDIAEoCRIRCgl0ZW5hbnRfaWQYBCABKAkSEwoLZW52aXJvbm1lbnQYBSABKAkSEwoLZGF0YV9yZWdpb24YBiABKAkSEQoJcmVwb19wYXRoGAcgASgJEicKBHRpZXIYCCABKA4yGS5jb252ZXJnZS52MS5BdXRvbm9teVRpZXISJwoIcHJpb3JpdHkYCSABKA4yFS5jb252ZXJnZS52MS5Qcmlvcml0eRIYChBidWRnZXRfY2VudHNfdXNkGAogASgFIr4BChRFeHBsYWluQXV0aHpSZXNwb25zZRIPCgdhbGxvd2VkGAEgASgIEgwKBGNvZGUYAiABKAkSDgoGcmVhc29uGAMgASgJEhQKDHJ1bGVfbWF0Y2hlZBgEIAEoCRIVCg1yZXF1aXJlZF9yb2xlGAUgASgJEhYKDmVsZXZhdGlvbl9oaW50GAYgASgJEhgKEGNvbmZpcm1hdGlvbl91cmwYByABKAkSGAoQZXZhbHVhdGlvbl90cmFjZRgIIAMoCSLaAQoVQ29ubmVjdGVkT0F1dGhBY2NvdW50EhEKCWNvbm5lY3RvchgBIAEoCRITCgtkYXRhX3JlZ2lvbhgCIAEoCRIOCgZzY29wZXMYAyADKAkSLgoKdXBkYXRlZF9hdBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKZXhwaXJlc19hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASGQoRaGFzX3JlZnJlc2hfdG9rZW4YBiABKAgSDgoGc3RhdHVzGAcgASgJIoMBChdBdmFpbGFibGVPQXV0aENvbm5lY3RvchIRCgljb25uZWN0b3IYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEgwKBGtpbmQYAyABKAkSDgoGc2NvcGVzGAQgAygJEhEKCWNvbm5lY3RlZBgFIAEoCBIOCgZzdGF0dXMYBiABKAkiGwoZTGlzdENvbm5lY3RlZE9BdXRoUmVxdWVzdCKrAQoaTGlzdENvbm5lY3RlZE9BdXRoUmVzcG9uc2USEwoLZGF0YV9yZWdpb24YASABKAkSNAoIYWNjb3VudHMYAiADKAsyIi5jb252ZXJnZS52MS5Db25uZWN0ZWRPQXV0aEFjY291bnQSQgoUYXZhaWxhYmxlX2Nvbm5lY3RvcnMYAyADKAsyJC5jb252ZXJnZS52MS5BdmFpbGFibGVPQXV0aENvbm5lY3RvciJCChhTdGFydE9BdXRoQ29ubmVjdFJlcXVlc3QSEQoJY29ubmVjdG9yGAEgASgJEhMKC3JldHVybl9wYXRoGAIgASgJIl4KGVN0YXJ0T0F1dGhDb25uZWN0UmVzcG9uc2USGQoRYXV0aG9yaXphdGlvbl91cmwYASABKAkSEQoJY29ubmVjdG9yGAIgASgJEhMKC2RhdGFfcmVnaW9uGAMgASgJIjAKG1Jldm9rZUNvbm5lY3RlZE9BdXRoUmVxdWVzdBIRCgljb25uZWN0b3IYASABKAkiVwocUmV2b2tlQ29ubmVjdGVkT0F1dGhSZXNwb25zZRIPCgdyZXZva2VkGAEgASgIEhEKCWNvbm5lY3RvchgCIAEoCRITCgtkYXRhX3JlZ2lvbhgDIAEoCSplCg1QcmluY2lwYWxLaW5kEh4KGlBSSU5DSVBBTF9LSU5EX1VOU1BFQ0lGSUVEEAASGAoUUFJJTkNJUEFMX0tJTkRfSFVNQU4QARIaChZQUklOQ0lQQUxfS0lORF9TRVJWSUNFEAIq0AEKDUNhbGxlckNoYW5uZWwSHgoaQ0FMTEVSX0NIQU5ORUxfVU5TUEVDSUZJRUQQABIiCh5DQUxMRVJfQ0hBTk5FTF9XRUJfSU5URVJBQ1RJVkUQARIaChZDQUxMRVJfQ0hBTk5FTF9DTElfSldUEAISHAoYQ0FMTEVSX0NIQU5ORUxfQUdFTlRfT0JPEAMSGgoWQ0FMTEVSX0NIQU5ORUxfU0VSVklDRRAEEiUKIUNBTExFUl9DSEFOTkVMX01PQklMRV9JTlRFUkFDVElWRRAFQjtaOWdpdGh1Yi5jb20vZGl2ZXJnZWRldi9jb252ZXJnZS9nZW4vY29udmVyZ2UvdjE7Y29udmVyZ2V2MWIGcHJvdG8z", [file_converge_v1_converge, file_google_protobuf_timestamp]);
 
 /**
  * @generated from message converge.v1.Capabilities
@@ -449,6 +449,16 @@ export type ConnectedOAuthAccount = Message<"converge.v1.ConnectedOAuthAccount">
    * @generated from field: google.protobuf.Timestamp expires_at = 5;
    */
   expiresAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: bool has_refresh_token = 6;
+   */
+  hasRefreshToken: boolean;
+
+  /**
+   * @generated from field: string status = 7;
+   */
+  status: string;
 };
 
 /**
@@ -457,6 +467,48 @@ export type ConnectedOAuthAccount = Message<"converge.v1.ConnectedOAuthAccount">
  */
 export const ConnectedOAuthAccountSchema: GenMessage<ConnectedOAuthAccount> = /*@__PURE__*/
   messageDesc(file_converge_v1_auth, 7);
+
+/**
+ * @generated from message converge.v1.AvailableOAuthConnector
+ */
+export type AvailableOAuthConnector = Message<"converge.v1.AvailableOAuthConnector"> & {
+  /**
+   * @generated from field: string connector = 1;
+   */
+  connector: string;
+
+  /**
+   * @generated from field: string display_name = 2;
+   */
+  displayName: string;
+
+  /**
+   * @generated from field: string kind = 3;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: repeated string scopes = 4;
+   */
+  scopes: string[];
+
+  /**
+   * @generated from field: bool connected = 5;
+   */
+  connected: boolean;
+
+  /**
+   * @generated from field: string status = 6;
+   */
+  status: string;
+};
+
+/**
+ * Describes the message converge.v1.AvailableOAuthConnector.
+ * Use `create(AvailableOAuthConnectorSchema)` to create a new message.
+ */
+export const AvailableOAuthConnectorSchema: GenMessage<AvailableOAuthConnector> = /*@__PURE__*/
+  messageDesc(file_converge_v1_auth, 8);
 
 /**
  * @generated from message converge.v1.ListConnectedOAuthRequest
@@ -469,7 +521,7 @@ export type ListConnectedOAuthRequest = Message<"converge.v1.ListConnectedOAuthR
  * Use `create(ListConnectedOAuthRequestSchema)` to create a new message.
  */
 export const ListConnectedOAuthRequestSchema: GenMessage<ListConnectedOAuthRequest> = /*@__PURE__*/
-  messageDesc(file_converge_v1_auth, 8);
+  messageDesc(file_converge_v1_auth, 9);
 
 /**
  * @generated from message converge.v1.ListConnectedOAuthResponse
@@ -484,6 +536,11 @@ export type ListConnectedOAuthResponse = Message<"converge.v1.ListConnectedOAuth
    * @generated from field: repeated converge.v1.ConnectedOAuthAccount accounts = 2;
    */
   accounts: ConnectedOAuthAccount[];
+
+  /**
+   * @generated from field: repeated converge.v1.AvailableOAuthConnector available_connectors = 3;
+   */
+  availableConnectors: AvailableOAuthConnector[];
 };
 
 /**
@@ -491,7 +548,56 @@ export type ListConnectedOAuthResponse = Message<"converge.v1.ListConnectedOAuth
  * Use `create(ListConnectedOAuthResponseSchema)` to create a new message.
  */
 export const ListConnectedOAuthResponseSchema: GenMessage<ListConnectedOAuthResponse> = /*@__PURE__*/
-  messageDesc(file_converge_v1_auth, 9);
+  messageDesc(file_converge_v1_auth, 10);
+
+/**
+ * @generated from message converge.v1.StartOAuthConnectRequest
+ */
+export type StartOAuthConnectRequest = Message<"converge.v1.StartOAuthConnectRequest"> & {
+  /**
+   * @generated from field: string connector = 1;
+   */
+  connector: string;
+
+  /**
+   * @generated from field: string return_path = 2;
+   */
+  returnPath: string;
+};
+
+/**
+ * Describes the message converge.v1.StartOAuthConnectRequest.
+ * Use `create(StartOAuthConnectRequestSchema)` to create a new message.
+ */
+export const StartOAuthConnectRequestSchema: GenMessage<StartOAuthConnectRequest> = /*@__PURE__*/
+  messageDesc(file_converge_v1_auth, 11);
+
+/**
+ * @generated from message converge.v1.StartOAuthConnectResponse
+ */
+export type StartOAuthConnectResponse = Message<"converge.v1.StartOAuthConnectResponse"> & {
+  /**
+   * @generated from field: string authorization_url = 1;
+   */
+  authorizationUrl: string;
+
+  /**
+   * @generated from field: string connector = 2;
+   */
+  connector: string;
+
+  /**
+   * @generated from field: string data_region = 3;
+   */
+  dataRegion: string;
+};
+
+/**
+ * Describes the message converge.v1.StartOAuthConnectResponse.
+ * Use `create(StartOAuthConnectResponseSchema)` to create a new message.
+ */
+export const StartOAuthConnectResponseSchema: GenMessage<StartOAuthConnectResponse> = /*@__PURE__*/
+  messageDesc(file_converge_v1_auth, 12);
 
 /**
  * @generated from message converge.v1.RevokeConnectedOAuthRequest
@@ -508,7 +614,7 @@ export type RevokeConnectedOAuthRequest = Message<"converge.v1.RevokeConnectedOA
  * Use `create(RevokeConnectedOAuthRequestSchema)` to create a new message.
  */
 export const RevokeConnectedOAuthRequestSchema: GenMessage<RevokeConnectedOAuthRequest> = /*@__PURE__*/
-  messageDesc(file_converge_v1_auth, 10);
+  messageDesc(file_converge_v1_auth, 13);
 
 /**
  * @generated from message converge.v1.RevokeConnectedOAuthResponse
@@ -535,7 +641,7 @@ export type RevokeConnectedOAuthResponse = Message<"converge.v1.RevokeConnectedO
  * Use `create(RevokeConnectedOAuthResponseSchema)` to create a new message.
  */
 export const RevokeConnectedOAuthResponseSchema: GenMessage<RevokeConnectedOAuthResponse> = /*@__PURE__*/
-  messageDesc(file_converge_v1_auth, 11);
+  messageDesc(file_converge_v1_auth, 14);
 
 /**
  * @generated from enum converge.v1.PrincipalKind

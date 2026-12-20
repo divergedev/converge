@@ -55,6 +55,9 @@ function removeMaps(dir) {
 }
 removeMaps(outDir);
 
+// 3b. Remove unused Expo export metadata so only served runtime assets are embedded.
+fs.rmSync(path.join(outDir, 'metadata.json'), { force: true });
+
 // 4. Copy static CSP-safe assets (reset.css, 0-byte rnw-empty.css, manifest.webmanifest).
 for (const file of ['reset.css', 'rnw-empty.css', 'manifest.webmanifest']) {
   const src = path.join(publicDir, file);

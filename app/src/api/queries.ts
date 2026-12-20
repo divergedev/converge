@@ -263,7 +263,11 @@ export function useConnectedOAuth() {
     enabled: Boolean(client),
     queryFn: async () => {
       const res = await client!.listConnectedOAuth({});
-      return { accounts: res.accounts, dataRegion: res.dataRegion };
+      return {
+        accounts: res.accounts,
+        availableConnectors: res.availableConnectors,
+        dataRegion: res.dataRegion,
+      };
     },
   });
 }
@@ -341,6 +345,22 @@ export function useExplainAuthz() {
   });
 }
 
+export function useStartOAuthConnect() {
+  const client = useConvergeClient();
+  const onError = useReportMutationError();
+
+  return useMutation({
+    mutationFn: async (input: { connector: string; returnPath: string }) => {
+      if (!client) throw new Error('UNAUTHENTICATED: No active cell.');
+      return client.startOAuthConnect({
+        connector: input.connector,
+        returnPath: input.returnPath,
+      });
+    },
+    onError,
+  });
+}
+
 export function useRevokeConnectedOAuth() {
   const client = useConvergeClient();
   const qc = useQueryClient();
@@ -353,6 +373,7 @@ export function useRevokeConnectedOAuth() {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['connectedOAuth'] });
+      void qc.invalidateQueries({ queryKey: ['callerIdentity'] });
     },
     onError,
   });

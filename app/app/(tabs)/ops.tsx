@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
+import { openAuthUrl } from '@/src/utils/open-auth-url';
 import {
   formatTimestamp,
   useCallerIdentity,
@@ -11,6 +12,7 @@ import {
   useResetCanaryCircuit,
   useRevokeConnectedOAuth,
   useSetControlFlags,
+  useStartOAuthConnect,
   useSubmitWorkOrder,
   useVerifyAuditChain,
 } from '@/src/api/queries';
@@ -31,6 +33,30 @@ const PRIORITIES = [
   { value: Priority.P2_PRODUCT, label: 'P2 Product' },
 ] as const;
 
+function oauthStatusMeta(raw: string): { status: string; label: string; tone: 'ok' | 'warn' | 'err' } {
+  switch (raw) {
+    case 'connected':
+      return { status: 'connected', label: 'Connected', tone: 'ok' };
+    case 'refreshable':
+      return { status: 'refreshable', label: 'Connected (auto-refresh)', tone: 'ok' };
+    case 'expiring_soon':
+      return { status: 'expiring_soon', label: 'Expiring soon', tone: 'warn' };
+    case 'needs_reconnect':
+      return { status: 'needs_reconnect', label: 'Needs reconnect', tone: 'err' };
+    default:
+      return { status: 'not_connected', label: 'Not connected', tone: 'warn' };
+  }
+}
+
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export default function OpsScreen() {
   const theme = useTheme();
   const router = useRouter();
@@ -49,8 +75,35 @@ export default function OpsScreen() {
   const resetCanary = useResetCanaryCircuit();
   const verifyAudit = useVerifyAuditChain();
   const explainAuthz = useExplainAuthz();
+  const startOAuthConnect = useStartOAuthConnect();
   const revokeOAuth = useRevokeConnectedOAuth();
   const submitWorkOrder = useSubmitWorkOrder();
+
+  const [oauthStatusMessage, setOauthStatusMessage] = useState('');
+  const [oauthErrorMessage, setOauthErrorMessage] = useState('');
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const connected = params.get('oauth_connected');
+    const oauthErrParam = params.get('oauth_error');
+    if (connected) {
+      setOauthStatusMessage(`Connected delegated OAuth account for ${connected}.`);
+      setOauthErrorMessage('');
+    } else if (oauthErrParam) {
+      setOauthErrorMessage(`Delegated OAuth connection failed: ${oauthErrParam}.`);
+      setOauthStatusMessage('');
+    }
+    if (connected || oauthErrParam) {
+      params.delete('oauth_connected');
+      params.delete('oauth_error');
+      const nextSearch = params.toString();
+      const nextURL = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState(null, '', nextURL);
+    }
+  }, []);
 
   const [auditDate, setAuditDate] = useState(new Date().toISOString().slice(0, 10));
   const [auditMax, setAuditMax] = useState('100');
@@ -88,7 +141,27 @@ export default function OpsScreen() {
   const auditHint = capabilities?.elevationHints?.['audit:verify'] ?? '';
   const submitHint = capabilities?.elevationHints?.['task:submit'] ?? '';
 
+  const canConnectOAuth = Boolean(capabilities?.interactiveWebSession || capabilities?.interactiveMobileSession);
   const oauthAccounts = oauthData?.accounts ?? [];
+  const availableOAuthConnectors = oauthData?.availableConnectors ?? [];
+
+  const handleConnectOAuth = async (connector: string) => {
+    setOauthErrorMessage('');
+    setOauthStatusMessage('');
+    try {
+      const res = await startOAuthConnect.mutateAsync({ connector, returnPath: '/ui/ops' });
+      if (!res.authorizationUrl || !isSafeHttpUrl(res.authorizationUrl)) {
+        setOauthErrorMessage('Received unsafe OAuth authorization URL from server.');
+        return;
+      }
+      await openAuthUrl(res.authorizationUrl);
+      if (Platform.OS !== 'web') {
+        void refetchOAuth();
+      }
+    } catch (err) {
+      setOauthErrorMessage(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
@@ -490,6 +563,22 @@ export default function OpsScreen() {
             <Text style={{ color: theme.text, fontWeight: '600', fontSize: 12 }}>Refresh OAuth</Text>
           </Pressable>
         </View>
+        {oauthStatusMessage ? (
+          <View
+            accessibilityRole="alert"
+            style={[styles.oauthCard, { borderColor: theme.ok, backgroundColor: theme.okBg }]}
+          >
+            <Text style={{ color: theme.okText, fontSize: 13 }}>{oauthStatusMessage}</Text>
+          </View>
+        ) : null}
+        {oauthErrorMessage ? (
+          <View
+            accessibilityRole="alert"
+            style={[styles.oauthCard, { borderColor: theme.danger, backgroundColor: theme.dangerBg }]}
+          >
+            <Text style={{ color: theme.dangerText, fontSize: 13 }}>{oauthErrorMessage}</Text>
+          </View>
+        ) : null}
         {oauthLoading ? (
           <Text style={{ color: theme.textMuted, fontSize: 13 }}>Loading connected OAuth accounts...</Text>
         ) : oauthError ? (
@@ -505,34 +594,119 @@ export default function OpsScreen() {
               {oauthErr instanceof Error ? oauthErr.message : String(oauthErr)}
             </Text>
           </View>
-        ) : oauthAccounts.length === 0 ? (
-          <Text style={{ color: theme.textMuted, fontSize: 13 }}>
-            No delegated OAuth connectors active in this cell.
-          </Text>
         ) : (
-          oauthAccounts.map((acct) => (
-            <View
-              key={`${acct.connector}-${acct.dataRegion}`}
-              style={[styles.oauthCard, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}
-            >
-              <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>
-                {acct.connector} ({acct.dataRegion || oauthData?.dataRegion || 'default'})
+          <>
+            {availableOAuthConnectors.length > 0 ? (
+              <View style={{ gap: 8 }}>
+                <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>
+                  Available OAuth Connectors
+                </Text>
+                {availableOAuthConnectors.map((item) => {
+                  const health = oauthStatusMeta(item.status || (item.connected ? 'connected' : 'not_connected'));
+                  const needsPrimary = health.status === 'not_connected' || health.status === 'needs_reconnect';
+                  const actionVerb = health.status === 'not_connected' ? 'Connect' : 'Reconnect';
+                  const pillColors =
+                    health.tone === 'ok'
+                      ? { bg: theme.okBg, fg: theme.okText }
+                      : health.tone === 'err'
+                        ? { bg: theme.dangerBg, fg: theme.dangerText }
+                        : { bg: theme.warnBg, fg: theme.warnText };
+                  const disabled = !canConnectOAuth || startOAuthConnect.isPending;
+                  return (
+                    <View
+                      key={item.connector}
+                      style={[styles.oauthCard, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}
+                    >
+                      <View style={styles.headerRow}>
+                        <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>
+                          {item.displayName || item.connector}
+                        </Text>
+                        <View style={[styles.statusPill, { backgroundColor: pillColors.bg }]}>
+                          <Text style={{ color: pillColors.fg, fontSize: 11, fontWeight: '700' }}>
+                            {health.label}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text style={[styles.meta, { color: theme.textMuted }]}>
+                        {item.connector}
+                        {item.kind ? ` · ${item.kind}` : ''}
+                        {item.scopes.length ? ` · Scopes: ${item.scopes.join(', ')}` : ''}
+                      </Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={disabled}
+                        onPress={() => void handleConnectOAuth(item.connector)}
+                        style={
+                          needsPrimary
+                            ? [styles.btn, { backgroundColor: disabled ? theme.border : theme.primary }]
+                            : [styles.secondaryBtn, { borderColor: theme.border, opacity: disabled ? 0.6 : 1 }]
+                        }
+                      >
+                        <Text
+                          style={{
+                            color: needsPrimary ? theme.primaryText : theme.text,
+                            fontWeight: '700',
+                            fontSize: 12,
+                          }}
+                        >
+                          {actionVerb} {item.displayName || item.connector}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
+
+            {oauthAccounts.length === 0 ? (
+              <Text style={{ color: theme.textMuted, fontSize: 13 }}>
+                No delegated OAuth connectors active in this cell.
               </Text>
-              <Text style={[styles.meta, { color: theme.textMuted }]}>
-                Scopes: {acct.scopes.join(', ') || '—'} · Updated: {formatTimestamp(acct.updatedAt)} · Expires:{' '}
-                {acct.expiresAt ? formatTimestamp(acct.expiresAt) : 'None'}
-              </Text>
-              <SlideToConfirm
-                label={`Revoke ${acct.connector}`}
-                confirmLabel="Revoke"
-                danger
-                busy={revokeOAuth.isPending}
-                onConfirm={async () => {
-                  await revokeOAuth.mutateAsync(acct.connector);
-                }}
-              />
-            </View>
-          ))
+            ) : (
+              oauthAccounts.map((acct) => {
+                const health = oauthStatusMeta(acct.status || 'connected');
+                const pillColors =
+                  health.tone === 'ok'
+                    ? { bg: theme.okBg, fg: theme.okText }
+                    : health.tone === 'err'
+                      ? { bg: theme.dangerBg, fg: theme.dangerText }
+                      : { bg: theme.warnBg, fg: theme.warnText };
+                return (
+                  <View
+                    key={`${acct.connector}-${acct.dataRegion}`}
+                    style={[styles.oauthCard, { borderColor: theme.border, backgroundColor: theme.surfaceAlt }]}
+                  >
+                    <View style={styles.headerRow}>
+                      <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>
+                        {acct.connector} ({acct.dataRegion || oauthData?.dataRegion || 'default'})
+                      </Text>
+                      <View style={[styles.statusPill, { backgroundColor: pillColors.bg }]}>
+                        <Text style={{ color: pillColors.fg, fontSize: 11, fontWeight: '700' }}>
+                          {health.label}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={[styles.meta, { color: theme.textMuted }]}>
+                      {acct.hasRefreshToken ? 'Auto-refresh' : 'Manual'} · Scopes: {acct.scopes.join(', ') || '—'} ·
+                      Updated: {formatTimestamp(acct.updatedAt)} · Expires:{' '}
+                      {acct.expiresAt ? formatTimestamp(acct.expiresAt) : 'None'}
+                    </Text>
+                    <SlideToConfirm
+                      label={`Revoke ${acct.connector}`}
+                      confirmLabel="Revoke"
+                      danger
+                      busy={revokeOAuth.isPending}
+                      onConfirm={async () => {
+                        await revokeOAuth.mutateAsync(acct.connector);
+                        setOauthStatusMessage(`Revoked delegated OAuth connection for ${acct.connector}.`);
+                        setOauthErrorMessage('');
+                      }}
+                    />
+                  </View>
+                );
+              })
+            )}
+          </>
         )}
       </View>
     </ScrollView>
@@ -593,6 +767,11 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     padding: 10,
     gap: 6,
+  },
+  statusPill: {
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
   },
   input: {
     borderWidth: 1,
