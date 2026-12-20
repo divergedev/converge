@@ -813,10 +813,17 @@ func (s *Server) WatchRunEvents(ctx context.Context, req *connect.Request[conver
 			return connect.NewError(connect.CodeInternal, err)
 		}
 		defer unsub()
+		interval := s.keepaliveInterval()
+		keepalive := time.NewTicker(interval)
+		defer keepalive.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return nil
+			case <-keepalive.C:
+				if err := stream.Send(&convergev1.WatchRunEventsResponse{Heartbeat: true}); err != nil {
+					return err
+				}
 			case ev, ok := <-ch:
 				if !ok {
 					return nil
@@ -824,46 +831,60 @@ func (s *Server) WatchRunEvents(ctx context.Context, req *connect.Request[conver
 				if err := stream.Send(&convergev1.WatchRunEventsResponse{Event: runEventToProto(ev)}); err != nil {
 					return err
 				}
+				keepalive.Reset(interval)
 			}
 		}
 	}
 
 	// Polling fallback when StreamBroker is not explicitly wired.
 	cursor := afterSeq
-	sendBacklog := func() error {
+	sendBacklog := func() (bool, error) {
 		events, err := s.cfg.RunIndex.ListRunEvents(ctx, scope, rec.WorkflowID, cursor, 200)
 		if err != nil {
-			return err
+			return false, err
 		}
+		sent := false
 		for _, ev := range events {
 			if ev.Seq <= cursor {
 				continue
 			}
 			if err := stream.Send(&convergev1.WatchRunEventsResponse{Event: runEventToProto(ev)}); err != nil {
-				return err
+				return sent, err
 			}
 			cursor = ev.Seq
+			sent = true
 		}
-		return nil
+		return sent, nil
 	}
-	if err := sendBacklog(); err != nil {
+	if _, err := sendBacklog(); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return connect.NewError(connect.CodeInternal, err)
 	}
+	interval := s.keepaliveInterval()
+	keepalive := time.NewTicker(interval)
+	defer keepalive.Stop()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-keepalive.C:
+			if err := stream.Send(&convergev1.WatchRunEventsResponse{Heartbeat: true}); err != nil {
+				return err
+			}
 		case <-ticker.C:
-			if err := sendBacklog(); err != nil {
+			sent, err := sendBacklog()
+			if err != nil {
 				if ctx.Err() != nil {
 					return nil
 				}
 				return connect.NewError(connect.CodeInternal, err)
+			}
+			if sent {
+				keepalive.Reset(interval)
 			}
 		}
 	}

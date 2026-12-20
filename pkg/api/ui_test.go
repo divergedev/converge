@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 var (
@@ -129,5 +130,95 @@ func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
 	srv.UIHandler().ServeHTTP(travRec, httptest.NewRequest(http.MethodGet, "/assets/../index.html", nil))
 	if travRec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 on UIHandler direct traversal path, got %d", travRec.Code)
+	}
+}
+
+func TestUIHandler_ExpoUniversalLayoutAndSPARoutes(t *testing.T) {
+	mockFS := fstest.MapFS{
+		"index.html":                                 {Data: []byte("<!doctype html><html><body>expo</body></html>")},
+		"reset.css":                                  {Data: []byte("html,body,#root{height:100%}")},
+		"rnw-empty.css":                              {Data: []byte{}},
+		"manifest.webmanifest":                       {Data: []byte(`{"name":"Converge"}`)},
+		"icons/icon-192.png":                         {Data: []byte("png-bytes")},
+		"_expo/static/js/web/entry-abc123.js":        {Data: []byte("console.log('ok')")},
+		"_expo/static/js/web/entry-abc123.js.map":    {Data: []byte("{}")},
+		".env":                                       {Data: []byte("SECRET=1")},
+		"assets/app-def456.css":                      {Data: []byte("body{}")},
+		"assets/app-def456.css.map":                  {Data: []byte("{}")},
+	}
+	handler := uiHandlerWithFS(mockFS)
+
+	// Immutable Expo static bundles.
+	for _, tc := range []struct {
+		path string
+		ct   string
+		cc   string
+	}{
+		{"/_expo/static/js/web/entry-abc123.js", "text/javascript", "public, max-age=31536000, immutable"},
+		{"/assets/app-def456.css", "text/css", "public, max-age=31536000, immutable"},
+		{"/reset.css", "text/css; charset=utf-8", "public, max-age=300, must-revalidate"},
+		{"/rnw-empty.css", "text/css; charset=utf-8", "public, max-age=300, must-revalidate"},
+		{"/manifest.webmanifest", "application/manifest+json; charset=utf-8", "public, max-age=300, must-revalidate"},
+		{"/icons/icon-192.png", "image/png", "public, max-age=300, must-revalidate"},
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", tc.path, rec.Code)
+		}
+		if gotCT := rec.Header().Get("Content-Type"); !strings.Contains(gotCT, tc.ct) {
+			t.Fatalf("GET %s Content-Type = %q, want substring %q", tc.path, gotCT, tc.ct)
+		}
+		if gotCC := rec.Header().Get("Cache-Control"); gotCC != tc.cc {
+			t.Fatalf("GET %s Cache-Control = %q, want %q", tc.path, gotCC, tc.cc)
+		}
+		if rec.Header().Get("Content-Security-Policy") != uiCSP {
+			t.Fatalf("GET %s did not preserve strict uiCSP", tc.path)
+		}
+	}
+
+	// Allowlisted extensionless SPA routes serve index.html with no-store.
+	for _, route := range []string{
+		"/inbox",
+		"/inbox/",
+		"/missions",
+		"/missions/m-123",
+		"/runs/wf-456",
+		"/floor",
+		"/catalog",
+		"/ops",
+		"/pair",
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, route, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", route, rec.Code)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("GET %s Cache-Control = %q, want no-store", route, cc)
+		}
+		if !strings.Contains(rec.Body.String(), "expo") {
+			t.Fatalf("GET %s did not serve index.html, got %q", route, rec.Body.String())
+		}
+	}
+
+	// Reject dotfiles, source maps, traversal, backslashes, multi-segment SPA paths, and unknown paths.
+	for _, bad := range []string{
+		"/.env",
+		"/_expo/static/js/web/entry-abc123.js.map",
+		"/assets/app-def456.css.map",
+		"/_expo/static/../index.html",
+		"/icons/../index.html",
+		`/assets\..\index.html`,
+		"/missions/a/b",
+		"/missions/foo.js",
+		"/runs/",
+		"/unknown",
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, bad, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %q = %d, want 404", bad, rec.Code)
+		}
 	}
 }

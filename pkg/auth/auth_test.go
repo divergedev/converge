@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -774,5 +775,232 @@ func TestPolicyEngine_SeparationOfDutiesMatchesEmailAndExternalIDs(t *testing.T)
 		ProposerActor: "alice-vcs",
 	}); err != nil || !d.Allowed {
 		t.Fatalf("expected distinct peer bob allowed to approve alice's Tier 3 plan, got %+v err=%v", d, err)
+	}
+}
+
+func TestOIDCJWTAuthenticator_MobileClientIDsAndPrecedence(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	verifier := NewOIDCJWTAuthenticator(OIDCJWTConfig{
+		Issuer:          "https://idp.example.com",
+		Audience:        "converge-api",
+		StaticKeys:      map[string]crypto.PublicKey{"ec-mobile": &ecKey.PublicKey},
+		MobileClientIDs: []string{" converge-mobile ", "converge-ios"},
+		Now:             func() time.Time { return now },
+	})
+
+	sign := func(claims map[string]any) string {
+		hdr, _ := json.Marshal(map[string]string{"alg": "ES256", "kid": "ec-mobile", "typ": "JWT"})
+		pld, _ := json.Marshal(claims)
+		input := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(pld)
+		h := sha256.Sum256([]byte(input))
+		r, s, signErr := ecdsa.Sign(rand.Reader, ecKey, h[:])
+		if signErr != nil {
+			t.Fatal(signErr)
+		}
+		sig := append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...)
+		return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+	}
+
+	// Matching azp classifies as MOBILE_INTERACTIVE with oidc-mobile-pkce and AMR populated.
+	azpTok := sign(map[string]any{
+		"iss":       "https://idp.example.com",
+		"aud":       "converge-api",
+		"sub":       "u-1",
+		"email":     "mobile@example.com",
+		"azp":       "converge-mobile",
+		"amr":       []string{"hwk", "user"},
+		"auth_time": now.Add(-2 * time.Minute).Unix(),
+		"exp":       now.Add(time.Hour).Unix(),
+	})
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+azpTok)
+	p, err := verifier.Authenticate(t.Context(), req)
+	if err != nil {
+		t.Fatalf("azp mobile auth failed: %v", err)
+	}
+	if p.Channel != ChannelMobileInteractive || p.AuthMode != "oidc-mobile-pkce" || p.ClientID != "converge-mobile" {
+		t.Fatalf("unexpected mobile principal: %+v", p)
+	}
+	if len(p.AMR) != 2 || p.AMR[0] != "hwk" || p.AMR[1] != "user" {
+		t.Fatalf("unexpected mobile AMR: %+v", p.AMR)
+	}
+
+	// client_id fallback when azp is absent.
+	cidTok := sign(map[string]any{
+		"iss":       "https://idp.example.com",
+		"aud":       "converge-api",
+		"sub":       "u-2",
+		"email":     "ios@example.com",
+		"client_id": "converge-ios",
+		"auth_time": now.Unix(),
+		"exp":       now.Add(time.Hour).Unix(),
+	})
+	cidReq := httptest.NewRequest(http.MethodPost, "/", nil)
+	cidReq.Header.Set("Authorization", "Bearer "+cidTok)
+	cidP, err := verifier.Authenticate(t.Context(), cidReq)
+	if err != nil {
+		t.Fatalf("client_id fallback mobile auth failed: %v", err)
+	}
+	if cidP.Channel != ChannelMobileInteractive || cidP.AuthMode != "oidc-mobile-pkce" || cidP.ClientID != "converge-ios" {
+		t.Fatalf("unexpected client_id fallback principal: %+v", cidP)
+	}
+
+	// Delegation act claim ALWAYS beats MobileClientIDs.
+	oboTok := sign(map[string]any{
+		"iss":   "https://idp.example.com",
+		"aud":   "converge-api",
+		"sub":   "u-1",
+		"email": "mobile@example.com",
+		"azp":   "converge-mobile",
+		"act":   map[string]string{"sub": "delegate-agent"},
+		"exp":   now.Add(time.Hour).Unix(),
+	})
+	oboReq := httptest.NewRequest(http.MethodPost, "/", nil)
+	oboReq.Header.Set("Authorization", "Bearer "+oboTok)
+	oboP, err := verifier.Authenticate(t.Context(), oboReq)
+	if err != nil {
+		t.Fatalf("OBO mobile-azp auth failed: %v", err)
+	}
+	if oboP.Channel != ChannelAgentOBO || oboP.DelegatedByAgent != "delegate-agent" || oboP.AuthMode != "oidc-jwt" {
+		t.Fatalf("act claim must beat MobileClientIDs, got %+v", oboP)
+	}
+
+	// Non-matching azp stays CLI_JWT (case-sensitive).
+	cliTok := sign(map[string]any{
+		"iss":   "https://idp.example.com",
+		"aud":   "converge-api",
+		"sub":   "u-3",
+		"email": "cli@example.com",
+		"azp":   "CONVERGE-MOBILE",
+		"exp":   now.Add(time.Hour).Unix(),
+	})
+	cliReq := httptest.NewRequest(http.MethodPost, "/", nil)
+	cliReq.Header.Set("Authorization", "Bearer "+cliTok)
+	cliP, err := verifier.Authenticate(t.Context(), cliReq)
+	if err != nil {
+		t.Fatalf("cli auth failed: %v", err)
+	}
+	if cliP.Channel != ChannelCLIJWT || cliP.AuthMode != "oidc-jwt" {
+		t.Fatalf("non-matching azp must stay CLI_JWT, got %+v", cliP)
+	}
+
+	// OIDCBFFCookieAuthenticator stays WEB_INTERACTIVE even when azp matches MobileClientIDs.
+	cookieAuth := &OIDCBFFCookieAuthenticator{CookieName: "converge_session", Verifier: verifier}
+	cookieReq := httptest.NewRequest(http.MethodPost, "/", nil)
+	cookieReq.AddCookie(&http.Cookie{Name: "converge_session", Value: azpTok})
+	cookieP, err := cookieAuth.Authenticate(t.Context(), cookieReq)
+	if err != nil {
+		t.Fatalf("cookie auth failed: %v", err)
+	}
+	if cookieP.Channel != ChannelWebInteractive || cookieP.AuthMode != "oidc-cookie" {
+		t.Fatalf("cookie auth must stay WEB_INTERACTIVE, got %+v", cookieP)
+	}
+}
+
+func TestPolicyEngine_MobileInteractiveGuardrailsAndPasskeyAMR(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+
+	mobileAdmin := Principal{
+		ID:          "admin@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelMobileInteractive,
+		AuthMode:    "oidc-mobile-pkce",
+		AuthTime:    now,
+		GlobalRoles: []string{"platform-admin"},
+	}
+
+	// 1. Default policy is fail-closed for MOBILE_INTERACTIVE on gates.
+	defaultEng, err := NewPolicyEngine(DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []Action{ActionPlanApprove, ActionFlagsWrite} {
+		d, authErr := defaultEng.Authorize(ctx, AuthzRequest{
+			Principal: mobileAdmin,
+			Action:    action,
+			Now:       now,
+		})
+		if authErr != nil || d.Allowed || d.Code != "HUMAN_CONFIRMATION_REQUIRED" {
+			t.Fatalf("default policy should deny MOBILE_INTERACTIVE on %s with HUMAN_CONFIRMATION_REQUIRED, got %+v err=%v", action, d, authErr)
+		}
+	}
+	caps, err := defaultEng.Capabilities(ctx, mobileAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !caps.InteractiveMobileSession || caps.InteractiveWebSession || caps.CanApprovePlan || caps.CanWriteFlags {
+		t.Fatalf("unexpected default mobile capabilities: %+v", caps)
+	}
+
+	// 2. Opt-in mobile gates without AMR allow MOBILE_INTERACTIVE, still deny CLI_JWT & AGENT_OBO.
+	optIn := DefaultPolicy()
+	optIn.Guardrails.AllowMobileInteractiveForGates = true
+	optInEng, err := NewPolicyEngine(optIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, authErr := optInEng.Authorize(ctx, AuthzRequest{Principal: mobileAdmin, Action: ActionFlagsWrite, Now: now}); authErr != nil || !d.Allowed {
+		t.Fatalf("opt-in mobile flags:write should succeed, got %+v err=%v", d, authErr)
+	}
+	for _, ch := range []CallerChannel{ChannelCLIJWT, ChannelAgentOBO} {
+		nonMobile := mobileAdmin
+		nonMobile.Channel = ch
+		if d, authErr := optInEng.Authorize(ctx, AuthzRequest{Principal: nonMobile, Action: ActionFlagsWrite, Now: now}); authErr != nil || d.Allowed || d.Code != "HUMAN_CONFIRMATION_REQUIRED" {
+			t.Fatalf("channel %s must remain denied, got %+v err=%v", ch, d, authErr)
+		}
+	}
+
+	// 3. LoadPolicy YAML round-trip with require_mobile_passkey_amr enforces PASSKEY_REQUIRED.
+	yamlPol := `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: AuthzPolicy
+roles:
+  platform-admin:
+    scope: global
+    allow: ["*"]
+guardrails:
+  require_human_principal: ["flags:write", "plan:approve"]
+  require_interactive_web_session: ["flags:write", "plan:approve"]
+  allow_mobile_interactive_for_gates: true
+  require_mobile_passkey_amr: ["hwk", "fido", "passkey"]
+  require_fresh_auth_minutes:
+    "flags:write": 15
+`
+	loaded, err := LoadPolicy([]byte(yamlPol))
+	if err != nil {
+		t.Fatalf("LoadPolicy failed: %v", err)
+	}
+	if !loaded.Guardrails.AllowMobileInteractiveForGates || len(loaded.Guardrails.RequireMobilePasskeyAMR) != 3 {
+		t.Fatalf("unexpected loaded mobile guardrails: %+v", loaded.Guardrails)
+	}
+	passkeyEng, err := NewPolicyEngine(loaded)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing AMR and password-only AMR return PASSKEY_REQUIRED.
+	for _, amr := range [][]string{nil, {"pwd"}, {"pwd", "otp"}} {
+		p := mobileAdmin
+		p.AMR = amr
+		d, authErr := passkeyEng.Authorize(ctx, AuthzRequest{Principal: p, Action: ActionFlagsWrite, Now: now})
+		if authErr != nil || d.Allowed || d.Code != "PASSKEY_REQUIRED" || d.RuleMatched != "guardrails.require_mobile_passkey_amr" {
+			t.Fatalf("expected PASSKEY_REQUIRED for AMR=%v, got %+v err=%v", amr, d, authErr)
+		}
+	}
+
+	// Matching AMR (case-insensitive) succeeds.
+	for _, amr := range [][]string{{"hwk"}, {"FIDO"}, {"pwd", "passkey"}} {
+		p := mobileAdmin
+		p.AMR = amr
+		d, authErr := passkeyEng.Authorize(ctx, AuthzRequest{Principal: p, Action: ActionFlagsWrite, Now: now})
+		if authErr != nil || !d.Allowed {
+			t.Fatalf("expected allowed for AMR=%v, got %+v err=%v", amr, d, authErr)
+		}
 	}
 }

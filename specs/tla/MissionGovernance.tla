@@ -9,7 +9,8 @@ CONSTANTS
 Regions == {"cell", "remote"}
 Lanes == {"FAST", "SPEC", "HIGH_ASSURANCE"}
 Tiers == {0, 1, 2, 3}
-Channels == {"WEB_INTERACTIVE", "CLI_JWT", "AGENT_OBO", "SERVICE"}
+Channels == {"WEB_INTERACTIVE", "MOBILE_INTERACTIVE", "CLI_JWT", "AGENT_OBO", "SERVICE"}
+InteractiveChannels == {"WEB_INTERACTIVE", "MOBILE_INTERACTIVE"}
 Kinds == {"HUMAN", "SERVICE"}
 States == {
   "DRAFT", "CLARIFYING", "READY_FOR_BUILD", "PLAN_REVIEW",
@@ -121,7 +122,7 @@ ApprovePlanAndExecute(actor, kind, ch) ==
   /\ specSha # 0
   /\ TenantHasAccess(actor)
   /\ kind = "HUMAN"
-  /\ ch = "WEB_INTERACTIVE"
+  /\ ch \in InteractiveChannels
   /\ (missionLane = "HIGH_ASSURANCE" => actor # proposerActor)
   /\ missionState' = "EXECUTING"
   /\ planApproverActor' = actor
@@ -147,7 +148,7 @@ HumanApproveMerge(actor, kind, ch) ==
   /\ missionRegion = cellRegion
   /\ TenantHasAccess(actor)
   /\ kind = "HUMAN"
-  /\ ch = "WEB_INTERACTIVE"
+  /\ ch \in InteractiveChannels
   /\ actor # proposerActor
   /\ missionState' = "CONVERGED"
   /\ mergeApproverActor' = actor
@@ -163,7 +164,7 @@ AbortMission(actor, kind, ch) ==
   /\ missionRegion = cellRegion
   /\ TenantHasAccess(actor)
   /\ kind = "HUMAN"
-  /\ ch = "WEB_INTERACTIVE"
+  /\ ch \in InteractiveChannels
   /\ missionState' = "ABORTED"
   /\ callerKind' = kind
   /\ callerChannel' = ch
@@ -214,7 +215,7 @@ SpecFrozenBeforeExecute ==
 InteractiveWebSessionForGates ==
   ((missionState = "EXECUTING" /\ planApproverActor # "NONE") \/
    (missionState = "CONVERGED" /\ mergeApproverActor # "NONE")) =>
-    (callerKind = "HUMAN" /\ callerChannel = "WEB_INTERACTIVE")
+    (callerKind = "HUMAN" /\ callerChannel \in InteractiveChannels)
 
 NoSelfPlanAckOnHighAssurance ==
   (missionLane = "HIGH_ASSURANCE" /\ planApproverActor # "NONE") =>

@@ -20,10 +20,11 @@ const (
 type CallerChannel string
 
 const (
-	ChannelWebInteractive CallerChannel = "WEB_INTERACTIVE"
-	ChannelCLIJWT         CallerChannel = "CLI_JWT"
-	ChannelAgentOBO       CallerChannel = "AGENT_OBO"
-	ChannelService        CallerChannel = "SERVICE"
+	ChannelWebInteractive    CallerChannel = "WEB_INTERACTIVE"
+	ChannelMobileInteractive CallerChannel = "MOBILE_INTERACTIVE"
+	ChannelCLIJWT            CallerChannel = "CLI_JWT"
+	ChannelAgentOBO          CallerChannel = "AGENT_OBO"
+	ChannelService           CallerChannel = "SERVICE"
 )
 
 // Action is a normalized permission identifier evaluated by Authorizer.
@@ -65,6 +66,8 @@ type Principal struct {
 	Name              string            `json:"name,omitempty"`
 	Kind              PrincipalKind     `json:"kind"`
 	Channel           CallerChannel     `json:"channel"`
+	ClientID          string            `json:"clientId,omitempty"`
+	AMR               []string          `json:"amr,omitempty"`
 	DelegatedByAgent  string            `json:"delegatedByAgent,omitempty"`
 	AuthMode          string            `json:"authMode,omitempty"`
 	AuthTime          time.Time         `json:"authTime,omitempty"`
@@ -157,8 +160,9 @@ type Capabilities struct {
 	CanExplainAuthz       bool              `json:"canExplainAuthz"`
 	CanRedactContent      bool              `json:"canRedactContent"`
 	CanHandoffWorkspace   bool              `json:"canHandoffWorkspace"`
-	CanProposeRule        bool              `json:"canProposeRule"`
-	InteractiveWebSession bool              `json:"interactiveWebSession"`
+	CanProposeRule           bool              `json:"canProposeRule"`
+	InteractiveWebSession    bool              `json:"interactiveWebSession"`
+	InteractiveMobileSession bool              `json:"interactiveMobileSession"`
 	MaxTier               int               `json:"maxTier"`
 	MaxBudgetCentsUSD     int               `json:"maxBudgetCentsUsd"`
 	ReadableTeams         []string          `json:"readableTeams,omitempty"`

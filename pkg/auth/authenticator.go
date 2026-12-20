@@ -430,6 +430,7 @@ type OIDCJWTConfig struct {
 	NameClaim         string
 	RolesClaim        string
 	RegionsClaim      string
+	MobileClientIDs   []string
 	RequireAuthTime   bool
 	SessionRefreshURL string
 	Now               func() time.Time
@@ -610,14 +611,20 @@ func (o *OIDCJWTAuthenticator) VerifyToken(ctx context.Context, rawToken string,
 		roles = stringSliceClaim(claims["groups"])
 	}
 	regions := stringSliceClaim(claims[o.cfg.RegionsClaim])
+	clientID := strings.TrimSpace(firstStringClaim(claims["azp"], claims["client_id"]))
+	amr := stringSliceClaim(claims["amr"])
 
 	channel := defaultChannel
 	if channel == "" {
 		channel = ChannelCLIJWT
 	}
 	delegatedBy := extractActorClaim(claims["act"])
-	if delegatedBy != "" {
+	switch {
+	case delegatedBy != "":
 		channel = ChannelAgentOBO
+	case channel == ChannelCLIJWT && clientID != "" && matchesClientID(o.cfg.MobileClientIDs, clientID):
+		channel = ChannelMobileInteractive
+		authMode = "oidc-mobile-pkce"
 	}
 
 	return Principal{
@@ -626,6 +633,8 @@ func (o *OIDCJWTAuthenticator) VerifyToken(ctx context.Context, rawToken string,
 		Name:              name,
 		Kind:              PrincipalHuman,
 		Channel:           channel,
+		ClientID:          clientID,
+		AMR:               amr,
 		DelegatedByAgent:  delegatedBy,
 		AuthMode:          authMode,
 		AuthTime:          authTime,
@@ -965,4 +974,27 @@ func extractActorClaim(val any) string {
 		}
 	}
 	return ""
+}
+
+func firstStringClaim(vals ...any) string {
+	for _, val := range vals {
+		if s, ok := val.(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func matchesClientID(allowed []string, clientID string) bool {
+	if clientID == "" {
+		return false
+	}
+	for _, candidate := range allowed {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" && trimmed == clientID {
+			return true
+		}
+	}
+	return false
 }

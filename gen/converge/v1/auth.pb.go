@@ -74,11 +74,12 @@ func (PrincipalKind) EnumDescriptor() ([]byte, []int) {
 type CallerChannel int32
 
 const (
-	CallerChannel_CALLER_CHANNEL_UNSPECIFIED     CallerChannel = 0
-	CallerChannel_CALLER_CHANNEL_WEB_INTERACTIVE CallerChannel = 1
-	CallerChannel_CALLER_CHANNEL_CLI_JWT         CallerChannel = 2
-	CallerChannel_CALLER_CHANNEL_AGENT_OBO       CallerChannel = 3
-	CallerChannel_CALLER_CHANNEL_SERVICE         CallerChannel = 4
+	CallerChannel_CALLER_CHANNEL_UNSPECIFIED        CallerChannel = 0
+	CallerChannel_CALLER_CHANNEL_WEB_INTERACTIVE    CallerChannel = 1
+	CallerChannel_CALLER_CHANNEL_CLI_JWT            CallerChannel = 2
+	CallerChannel_CALLER_CHANNEL_AGENT_OBO          CallerChannel = 3
+	CallerChannel_CALLER_CHANNEL_SERVICE            CallerChannel = 4
+	CallerChannel_CALLER_CHANNEL_MOBILE_INTERACTIVE CallerChannel = 5
 )
 
 // Enum value maps for CallerChannel.
@@ -89,13 +90,15 @@ var (
 		2: "CALLER_CHANNEL_CLI_JWT",
 		3: "CALLER_CHANNEL_AGENT_OBO",
 		4: "CALLER_CHANNEL_SERVICE",
+		5: "CALLER_CHANNEL_MOBILE_INTERACTIVE",
 	}
 	CallerChannel_value = map[string]int32{
-		"CALLER_CHANNEL_UNSPECIFIED":     0,
-		"CALLER_CHANNEL_WEB_INTERACTIVE": 1,
-		"CALLER_CHANNEL_CLI_JWT":         2,
-		"CALLER_CHANNEL_AGENT_OBO":       3,
-		"CALLER_CHANNEL_SERVICE":         4,
+		"CALLER_CHANNEL_UNSPECIFIED":        0,
+		"CALLER_CHANNEL_WEB_INTERACTIVE":    1,
+		"CALLER_CHANNEL_CLI_JWT":            2,
+		"CALLER_CHANNEL_AGENT_OBO":          3,
+		"CALLER_CHANNEL_SERVICE":            4,
+		"CALLER_CHANNEL_MOBILE_INTERACTIVE": 5,
 	}
 )
 
@@ -127,33 +130,34 @@ func (CallerChannel) EnumDescriptor() ([]byte, []int) {
 }
 
 type Capabilities struct {
-	state                 protoimpl.MessageState `protogen:"open.v1"`
-	CanCreateMission      bool                   `protobuf:"varint,1,opt,name=can_create_mission,json=canCreateMission,proto3" json:"can_create_mission,omitempty"`
-	CanChat               bool                   `protobuf:"varint,2,opt,name=can_chat,json=canChat,proto3" json:"can_chat,omitempty"`
-	CanSubmitTask         bool                   `protobuf:"varint,3,opt,name=can_submit_task,json=canSubmitTask,proto3" json:"can_submit_task,omitempty"`
-	CanSteerTask          bool                   `protobuf:"varint,4,opt,name=can_steer_task,json=canSteerTask,proto3" json:"can_steer_task,omitempty"`
-	CanAbortTask          bool                   `protobuf:"varint,5,opt,name=can_abort_task,json=canAbortTask,proto3" json:"can_abort_task,omitempty"`
-	CanAbortChange        bool                   `protobuf:"varint,6,opt,name=can_abort_change,json=canAbortChange,proto3" json:"can_abort_change,omitempty"`
-	CanApprovePlan        bool                   `protobuf:"varint,7,opt,name=can_approve_plan,json=canApprovePlan,proto3" json:"can_approve_plan,omitempty"`
-	CanMergeChange        bool                   `protobuf:"varint,8,opt,name=can_merge_change,json=canMergeChange,proto3" json:"can_merge_change,omitempty"`
-	CanFleetRollout       bool                   `protobuf:"varint,9,opt,name=can_fleet_rollout,json=canFleetRollout,proto3" json:"can_fleet_rollout,omitempty"`
-	CanWriteFlags         bool                   `protobuf:"varint,10,opt,name=can_write_flags,json=canWriteFlags,proto3" json:"can_write_flags,omitempty"`
-	CanResetCanary        bool                   `protobuf:"varint,11,opt,name=can_reset_canary,json=canResetCanary,proto3" json:"can_reset_canary,omitempty"`
-	CanVerifyAudit        bool                   `protobuf:"varint,12,opt,name=can_verify_audit,json=canVerifyAudit,proto3" json:"can_verify_audit,omitempty"`
-	CanExplainAuthz       bool                   `protobuf:"varint,13,opt,name=can_explain_authz,json=canExplainAuthz,proto3" json:"can_explain_authz,omitempty"`
-	CanRedactContent      bool                   `protobuf:"varint,14,opt,name=can_redact_content,json=canRedactContent,proto3" json:"can_redact_content,omitempty"`
-	CanHandoffWorkspace   bool                   `protobuf:"varint,15,opt,name=can_handoff_workspace,json=canHandoffWorkspace,proto3" json:"can_handoff_workspace,omitempty"`
-	InteractiveWebSession bool                   `protobuf:"varint,16,opt,name=interactive_web_session,json=interactiveWebSession,proto3" json:"interactive_web_session,omitempty"`
-	MaxTier               int32                  `protobuf:"varint,17,opt,name=max_tier,json=maxTier,proto3" json:"max_tier,omitempty"`
-	MaxBudgetCentsUsd     int32                  `protobuf:"varint,18,opt,name=max_budget_cents_usd,json=maxBudgetCentsUsd,proto3" json:"max_budget_cents_usd,omitempty"`
-	ReadableTeams         []string               `protobuf:"bytes,19,rep,name=readable_teams,json=readableTeams,proto3" json:"readable_teams,omitempty"`
-	WritableTeams         []string               `protobuf:"bytes,20,rep,name=writable_teams,json=writableTeams,proto3" json:"writable_teams,omitempty"`
-	ReadableTenants       []string               `protobuf:"bytes,21,rep,name=readable_tenants,json=readableTenants,proto3" json:"readable_tenants,omitempty"`
-	WritableTenants       []string               `protobuf:"bytes,22,rep,name=writable_tenants,json=writableTenants,proto3" json:"writable_tenants,omitempty"`
-	ElevationHints        map[string]string      `protobuf:"bytes,23,rep,name=elevation_hints,json=elevationHints,proto3" json:"elevation_hints,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	CanProposeRule        bool                   `protobuf:"varint,24,opt,name=can_propose_rule,json=canProposeRule,proto3" json:"can_propose_rule,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	CanCreateMission         bool                   `protobuf:"varint,1,opt,name=can_create_mission,json=canCreateMission,proto3" json:"can_create_mission,omitempty"`
+	CanChat                  bool                   `protobuf:"varint,2,opt,name=can_chat,json=canChat,proto3" json:"can_chat,omitempty"`
+	CanSubmitTask            bool                   `protobuf:"varint,3,opt,name=can_submit_task,json=canSubmitTask,proto3" json:"can_submit_task,omitempty"`
+	CanSteerTask             bool                   `protobuf:"varint,4,opt,name=can_steer_task,json=canSteerTask,proto3" json:"can_steer_task,omitempty"`
+	CanAbortTask             bool                   `protobuf:"varint,5,opt,name=can_abort_task,json=canAbortTask,proto3" json:"can_abort_task,omitempty"`
+	CanAbortChange           bool                   `protobuf:"varint,6,opt,name=can_abort_change,json=canAbortChange,proto3" json:"can_abort_change,omitempty"`
+	CanApprovePlan           bool                   `protobuf:"varint,7,opt,name=can_approve_plan,json=canApprovePlan,proto3" json:"can_approve_plan,omitempty"`
+	CanMergeChange           bool                   `protobuf:"varint,8,opt,name=can_merge_change,json=canMergeChange,proto3" json:"can_merge_change,omitempty"`
+	CanFleetRollout          bool                   `protobuf:"varint,9,opt,name=can_fleet_rollout,json=canFleetRollout,proto3" json:"can_fleet_rollout,omitempty"`
+	CanWriteFlags            bool                   `protobuf:"varint,10,opt,name=can_write_flags,json=canWriteFlags,proto3" json:"can_write_flags,omitempty"`
+	CanResetCanary           bool                   `protobuf:"varint,11,opt,name=can_reset_canary,json=canResetCanary,proto3" json:"can_reset_canary,omitempty"`
+	CanVerifyAudit           bool                   `protobuf:"varint,12,opt,name=can_verify_audit,json=canVerifyAudit,proto3" json:"can_verify_audit,omitempty"`
+	CanExplainAuthz          bool                   `protobuf:"varint,13,opt,name=can_explain_authz,json=canExplainAuthz,proto3" json:"can_explain_authz,omitempty"`
+	CanRedactContent         bool                   `protobuf:"varint,14,opt,name=can_redact_content,json=canRedactContent,proto3" json:"can_redact_content,omitempty"`
+	CanHandoffWorkspace      bool                   `protobuf:"varint,15,opt,name=can_handoff_workspace,json=canHandoffWorkspace,proto3" json:"can_handoff_workspace,omitempty"`
+	InteractiveWebSession    bool                   `protobuf:"varint,16,opt,name=interactive_web_session,json=interactiveWebSession,proto3" json:"interactive_web_session,omitempty"`
+	MaxTier                  int32                  `protobuf:"varint,17,opt,name=max_tier,json=maxTier,proto3" json:"max_tier,omitempty"`
+	MaxBudgetCentsUsd        int32                  `protobuf:"varint,18,opt,name=max_budget_cents_usd,json=maxBudgetCentsUsd,proto3" json:"max_budget_cents_usd,omitempty"`
+	ReadableTeams            []string               `protobuf:"bytes,19,rep,name=readable_teams,json=readableTeams,proto3" json:"readable_teams,omitempty"`
+	WritableTeams            []string               `protobuf:"bytes,20,rep,name=writable_teams,json=writableTeams,proto3" json:"writable_teams,omitempty"`
+	ReadableTenants          []string               `protobuf:"bytes,21,rep,name=readable_tenants,json=readableTenants,proto3" json:"readable_tenants,omitempty"`
+	WritableTenants          []string               `protobuf:"bytes,22,rep,name=writable_tenants,json=writableTenants,proto3" json:"writable_tenants,omitempty"`
+	ElevationHints           map[string]string      `protobuf:"bytes,23,rep,name=elevation_hints,json=elevationHints,proto3" json:"elevation_hints,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	CanProposeRule           bool                   `protobuf:"varint,24,opt,name=can_propose_rule,json=canProposeRule,proto3" json:"can_propose_rule,omitempty"`
+	InteractiveMobileSession bool                   `protobuf:"varint,25,opt,name=interactive_mobile_session,json=interactiveMobileSession,proto3" json:"interactive_mobile_session,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *Capabilities) Reset() {
@@ -350,6 +354,13 @@ func (x *Capabilities) GetElevationHints() map[string]string {
 func (x *Capabilities) GetCanProposeRule() bool {
 	if x != nil {
 		return x.CanProposeRule
+	}
+	return false
+}
+
+func (x *Capabilities) GetInteractiveMobileSession() bool {
+	if x != nil {
+		return x.InteractiveMobileSession
 	}
 	return false
 }
@@ -1154,7 +1165,7 @@ var File_converge_v1_auth_proto protoreflect.FileDescriptor
 
 const file_converge_v1_auth_proto_rawDesc = "" +
 	"\n" +
-	"\x16converge/v1/auth.proto\x12\vconverge.v1\x1a\x1aconverge/v1/converge.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xec\b\n" +
+	"\x16converge/v1/auth.proto\x12\vconverge.v1\x1a\x1aconverge/v1/converge.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xaa\t\n" +
 	"\fCapabilities\x12,\n" +
 	"\x12can_create_mission\x18\x01 \x01(\bR\x10canCreateMission\x12\x19\n" +
 	"\bcan_chat\x18\x02 \x01(\bR\acanChat\x12&\n" +
@@ -1180,7 +1191,8 @@ const file_converge_v1_auth_proto_rawDesc = "" +
 	"\x10readable_tenants\x18\x15 \x03(\tR\x0freadableTenants\x12)\n" +
 	"\x10writable_tenants\x18\x16 \x03(\tR\x0fwritableTenants\x12V\n" +
 	"\x0felevation_hints\x18\x17 \x03(\v2-.converge.v1.Capabilities.ElevationHintsEntryR\x0eelevationHints\x12(\n" +
-	"\x10can_propose_rule\x18\x18 \x01(\bR\x0ecanProposeRule\x1aA\n" +
+	"\x10can_propose_rule\x18\x18 \x01(\bR\x0ecanProposeRule\x12<\n" +
+	"\x1ainteractive_mobile_session\x18\x19 \x01(\bR\x18interactiveMobileSession\x1aA\n" +
 	"\x13ElevationHintsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x84\x01\n" +
@@ -1262,13 +1274,14 @@ const file_converge_v1_auth_proto_rawDesc = "" +
 	"\rPrincipalKind\x12\x1e\n" +
 	"\x1aPRINCIPAL_KIND_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14PRINCIPAL_KIND_HUMAN\x10\x01\x12\x1a\n" +
-	"\x16PRINCIPAL_KIND_SERVICE\x10\x02*\xa9\x01\n" +
+	"\x16PRINCIPAL_KIND_SERVICE\x10\x02*\xd0\x01\n" +
 	"\rCallerChannel\x12\x1e\n" +
 	"\x1aCALLER_CHANNEL_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eCALLER_CHANNEL_WEB_INTERACTIVE\x10\x01\x12\x1a\n" +
 	"\x16CALLER_CHANNEL_CLI_JWT\x10\x02\x12\x1c\n" +
 	"\x18CALLER_CHANNEL_AGENT_OBO\x10\x03\x12\x1a\n" +
-	"\x16CALLER_CHANNEL_SERVICE\x10\x04B;Z9github.com/divergedev/converge/gen/converge/v1;convergev1b\x06proto3"
+	"\x16CALLER_CHANNEL_SERVICE\x10\x04\x12%\n" +
+	"!CALLER_CHANNEL_MOBILE_INTERACTIVE\x10\x05B;Z9github.com/divergedev/converge/gen/converge/v1;convergev1b\x06proto3"
 
 var (
 	file_converge_v1_auth_proto_rawDescOnce sync.Once

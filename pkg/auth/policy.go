@@ -67,13 +67,15 @@ type RoleConstraints struct {
 	AllowAutoMergeRequest     *bool  `yaml:"allow_auto_merge_request" json:"allow_auto_merge_request"`
 }
 
-// GuardrailsPolicy enforces human-only gates, web-session channel binding, fresh auth, and SoD.
+// GuardrailsPolicy enforces human-only gates, interactive session channel binding, fresh auth, and SoD.
 type GuardrailsPolicy struct {
-	RequireHumanPrincipal        []string                 `yaml:"require_human_principal" json:"require_human_principal"`
-	RequireInteractiveWebSession []string                 `yaml:"require_interactive_web_session" json:"require_interactive_web_session"`
-	DenyAgentOBO                 []string                 `yaml:"deny_agent_obo" json:"deny_agent_obo"`
-	RequireFreshAuthMinutes      map[string]int           `yaml:"require_fresh_auth_minutes" json:"require_fresh_auth_minutes"`
-	SeparationOfDuties           SeparationOfDutiesPolicy `yaml:"separation_of_duties" json:"separation_of_duties"`
+	RequireHumanPrincipal          []string                 `yaml:"require_human_principal" json:"require_human_principal"`
+	RequireInteractiveWebSession   []string                 `yaml:"require_interactive_web_session" json:"require_interactive_web_session"`
+	AllowMobileInteractiveForGates bool                     `yaml:"allow_mobile_interactive_for_gates" json:"allow_mobile_interactive_for_gates"`
+	RequireMobilePasskeyAMR        []string                 `yaml:"require_mobile_passkey_amr" json:"require_mobile_passkey_amr"`
+	DenyAgentOBO                   []string                 `yaml:"deny_agent_obo" json:"deny_agent_obo"`
+	RequireFreshAuthMinutes        map[string]int           `yaml:"require_fresh_auth_minutes" json:"require_fresh_auth_minutes"`
+	SeparationOfDuties             SeparationOfDutiesPolicy `yaml:"separation_of_duties" json:"separation_of_duties"`
 }
 
 // SeparationOfDutiesPolicy enforces non-self-merge and non-self-plan-ack invariants.
@@ -418,13 +420,26 @@ func (e *PolicyEngine) Explain(_ context.Context, req AuthzRequest) (ExplainResu
 		})
 	}
 
-	if matchesAnyPattern(g.RequireInteractiveWebSession, req.Action, req.Tier) && p.Channel != ChannelWebInteractive {
-		return deny(Decision{
-			Code:            "HUMAN_CONFIRMATION_REQUIRED",
-			Reason:          fmt.Sprintf("action %q requires an interactive web session (channel=%s rejected)", req.Action, p.Channel),
-			RuleMatched:     "guardrails.require_interactive_web_session",
-			ConfirmationURL: confirmationURL(req),
-		})
+	if matchesAnyPattern(g.RequireInteractiveWebSession, req.Action, req.Tier) {
+		switch {
+		case p.Channel == ChannelWebInteractive:
+			// Allowed
+		case p.Channel == ChannelMobileInteractive && g.AllowMobileInteractiveForGates:
+			if len(g.RequireMobilePasskeyAMR) > 0 && !amrSatisfied(p.AMR, g.RequireMobilePasskeyAMR) {
+				return deny(Decision{
+					Code:        "PASSKEY_REQUIRED",
+					Reason:      fmt.Sprintf("action %q on mobile requires phishing-resistant MFA (%v)", req.Action, g.RequireMobilePasskeyAMR),
+					RuleMatched: "guardrails.require_mobile_passkey_amr",
+				})
+			}
+		default:
+			return deny(Decision{
+				Code:            "HUMAN_CONFIRMATION_REQUIRED",
+				Reason:          fmt.Sprintf("action %q requires an interactive session (channel=%s rejected)", req.Action, p.Channel),
+				RuleMatched:     "guardrails.require_interactive_web_session",
+				ConfirmationURL: confirmationURL(req),
+			})
+		}
 	}
 
 	if matchesAnyPattern(g.DenyAgentOBO, req.Action, req.Tier) && p.Channel == ChannelAgentOBO {
@@ -742,10 +757,11 @@ func (e *PolicyEngine) Capabilities(ctx context.Context, p Principal) (Capabilit
 		return Capabilities{}, err
 	}
 	caps := Capabilities{
-		InteractiveWebSession: p.Channel == ChannelWebInteractive && p.Kind == PrincipalHuman,
-		ReadableTeams:         rs.ReadableTeams,
-		ReadableTenants:       rs.ReadableTenants,
-		ElevationHints:        make(map[string]string),
+		InteractiveWebSession:    p.Channel == ChannelWebInteractive && p.Kind == PrincipalHuman,
+		InteractiveMobileSession: p.Channel == ChannelMobileInteractive && p.Kind == PrincipalHuman,
+		ReadableTeams:            rs.ReadableTeams,
+		ReadableTenants:          rs.ReadableTenants,
+		ElevationHints:           make(map[string]string),
 	}
 
 	can := func(action Action) bool {
@@ -1264,4 +1280,23 @@ func (p *predParser) parsePrimary() (predicateNode, error) {
 	default:
 		return nil, errors.New("expected '==', '!=', or 'in'")
 	}
+}
+
+func amrSatisfied(principalAMR, requiredAMR []string) bool {
+	if len(principalAMR) == 0 || len(requiredAMR) == 0 {
+		return false
+	}
+	for _, have := range principalAMR {
+		trimmedHave := strings.TrimSpace(have)
+		if trimmedHave == "" {
+			continue
+		}
+		for _, want := range requiredAMR {
+			trimmedWant := strings.TrimSpace(want)
+			if trimmedWant != "" && strings.EqualFold(trimmedHave, trimmedWant) {
+				return true
+			}
+		}
+	}
+	return false
 }

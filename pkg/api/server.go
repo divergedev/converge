@@ -28,7 +28,10 @@ import (
 	sdkclient "go.temporal.io/sdk/client"
 )
 
-const defaultMaxBodyBytes int64 = 256 << 10
+const (
+	defaultMaxBodyBytes            int64 = 256 << 10
+	defaultStreamKeepaliveInterval       = 25 * time.Second
+)
 
 // WorkflowController starts, queries, and signals Converge Temporal workflows.
 type WorkflowController interface {
@@ -75,14 +78,16 @@ type TaskPreflightCheck func(ctx context.Context, in workflows.RepoTaskInput, op
 
 // Config configures the fail-closed ConnectRPC ConvergeService and legacy REST intake server.
 type Config struct {
-	AuthToken           string
-	Authenticator       auth.Authenticator
-	Directory           auth.DirectoryProvider
-	Authorizer          auth.Authorizer
-	Residency           *residency.Config
-	TokenVault          auth.TokenVault
-	ConfirmationBaseURL string
-	AllowedOrigins      []string
+	AuthToken               string
+	Authenticator           auth.Authenticator
+	AuthDiscovery           *AuthDiscoveryConfig
+	Directory               auth.DirectoryProvider
+	Authorizer              auth.Authorizer
+	Residency               *residency.Config
+	TokenVault              auth.TokenVault
+	ConfirmationBaseURL     string
+	AllowedOrigins          []string
+	StreamKeepaliveInterval time.Duration
 	Controller          WorkflowController
 	ControlFlags        activities.ControlFlagsProvider
 	RunIndex            index.RunIndex
@@ -157,6 +162,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	path, handler := convergev1connect.NewConvergeServiceHandler(s)
 	mux.Handle(path, s.withHTTPContext(handler))
 	mux.Handle("/mcp", s.MCPHTTPHandler())
+	mux.Handle("/auth/config", s.AuthConfigHandler())
 	mux.Handle("/ui/", http.StripPrefix("/ui", s.UIHandler()))
 	mux.Handle("/api/v1/workorders", s.LegacyWorkOrderHandler())
 }
@@ -167,6 +173,13 @@ func (s *Server) withHTTPContext(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), httpRequestContextKey{}, r)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func (s *Server) keepaliveInterval() time.Duration {
+	if s != nil && s.cfg.StreamKeepaliveInterval > 0 {
+		return s.cfg.StreamKeepaliveInterval
+	}
+	return defaultStreamKeepaliveInterval
 }
 
 func (s *Server) isAuthConfigured() bool {

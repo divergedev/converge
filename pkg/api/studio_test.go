@@ -900,3 +900,67 @@ func TestPhase6_MultiCellIdentityCommentOnChangeAndStandaloneMerge(t *testing.T)
 		t.Fatalf("expected 404 NotFound on cross-region ApproveAndMerge, got %v", err)
 	}
 }
+
+func TestWatchRunEvents_KeepaliveHeartbeats(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name       string
+		withBroker bool
+	}{
+		{name: "stream_broker", withBroker: true},
+		{name: "polling_fallback", withBroker: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := index.NewMemoryStore()
+			if err := store.UpsertRun(t.Context(), index.RunRecord{
+				WorkflowID: "wf-hb-1",
+				RunID:      "run-hb-1",
+				State:      "RUNNING",
+				Team:       "platform",
+				Visibility: auth.VisibilityOrgWide,
+				UpdatedAt:  now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var broker index.StreamBroker
+			if tc.withBroker {
+				broker = index.NewMemoryBroker(store)
+			}
+			srv := NewServer(Config{
+				Authenticator: missionFnAuth{fn: func(_ context.Context, _ *http.Request) (auth.Principal, error) {
+					return auth.Principal{
+						ID:          "viewer@example.com",
+						Kind:        auth.PrincipalHuman,
+						Channel:     auth.ChannelMobileInteractive,
+						ScopedRoles: map[string]string{"team:platform": "viewer"},
+					}, nil
+				}},
+				RunIndex:                store,
+				Stream:                  broker,
+				StreamKeepaliveInterval: 25 * time.Millisecond,
+			})
+			mux := http.NewServeMux()
+			srv.Register(mux)
+			ts := httptest.NewServer(mux)
+			defer ts.Close()
+
+			client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			stream, err := client.WatchRunEvents(ctx, connect.NewRequest(&convergev1.WatchRunEventsRequest{
+				WorkflowId: "wf-hb-1",
+			}))
+			if err != nil {
+				t.Fatalf("WatchRunEvents failed: %v", err)
+			}
+			if !stream.Receive() {
+				t.Fatalf("expected keepalive heartbeat frame, stream err=%v", stream.Err())
+			}
+			if !stream.Msg().GetHeartbeat() || stream.Msg().GetEvent() != nil {
+				t.Fatalf("expected empty heartbeat frame, got %+v", stream.Msg())
+			}
+			cancel()
+			_ = stream.Close()
+		})
+	}
+}

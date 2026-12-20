@@ -608,10 +608,18 @@ func (s *Server) WatchMission(ctx context.Context, req *connect.Request[converge
 	}
 	defer unsub()
 
+	interval := s.keepaliveInterval()
+	keepalive := time.NewTicker(interval)
+	defer keepalive.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-keepalive.C:
+			if err := stream.Send(&convergev1.WatchMissionResponse{Heartbeat: true}); err != nil {
+				return err
+			}
 		case msg, ok := <-ch:
 			if !ok {
 				return nil
@@ -629,6 +637,7 @@ func (s *Server) WatchMission(ctx context.Context, req *connect.Request[converge
 			}); err != nil {
 				return err
 			}
+			keepalive.Reset(interval)
 		}
 	}
 }

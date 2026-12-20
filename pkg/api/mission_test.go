@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1057,4 +1058,74 @@ func callWithHeaders[Req any, Resp any](
 		req.Header()[k] = vs
 	}
 	return fn(ctx, req)
+}
+
+type countingMissionIndex struct {
+	index.MissionIndex
+	getMissionCalls atomic.Int32
+}
+
+func (c *countingMissionIndex) GetMission(ctx context.Context, scope auth.ReadScope, missionID string) (index.MissionRecord, error) {
+	c.getMissionCalls.Add(1)
+	return c.MissionIndex.GetMission(ctx, scope, missionID)
+}
+
+func TestWatchMission_KeepaliveSkipsGetMission(t *testing.T) {
+	now := time.Now().UTC()
+	store := index.NewMemoryStore()
+	if err := store.UpsertMission(t.Context(), index.MissionRecord{
+		MissionID:  "m-hb-1",
+		Team:       "platform",
+		Visibility: auth.VisibilityOrgWide,
+		Title:      "Heartbeat test",
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	counting := &countingMissionIndex{MissionIndex: store}
+	broker := index.NewMemoryBroker(store)
+
+	srv := NewServer(Config{
+		Authenticator: missionFnAuth{fn: func(_ context.Context, _ *http.Request) (auth.Principal, error) {
+			return auth.Principal{
+				ID:          "viewer@example.com",
+				Kind:        auth.PrincipalHuman,
+				Channel:     auth.ChannelMobileInteractive,
+				ScopedRoles: map[string]string{"team:platform": "viewer"},
+			}, nil
+		}},
+		MissionIndex:            counting,
+		MissionStream:           broker,
+		StreamKeepaliveInterval: 25 * time.Millisecond,
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+
+	stream, err := client.WatchMission(ctx, connect.NewRequest(&convergev1.WatchMissionRequest{
+		MissionId: "m-hb-1",
+	}))
+	if err != nil {
+		t.Fatalf("WatchMission failed: %v", err)
+	}
+	for range 2 {
+		if !stream.Receive() {
+			t.Fatalf("expected heartbeat frame, stream err=%v", stream.Err())
+		}
+		if !stream.Msg().GetHeartbeat() || stream.Msg().GetMessage() != nil {
+			t.Fatalf("expected pure heartbeat frame, got %+v", stream.Msg())
+		}
+	}
+	cancel()
+	_ = stream.Close()
+
+	if calls := counting.getMissionCalls.Load(); calls != 1 {
+		t.Fatalf("expected exactly 1 GetMission call (initial load only), got %d", calls)
+	}
 }

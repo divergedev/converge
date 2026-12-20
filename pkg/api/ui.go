@@ -29,6 +29,10 @@ func contentTypeForUIPath(cleanPath string) string {
 		return "image/png"
 	case ".webp":
 		return "image/webp"
+	case ".ico":
+		return "image/x-icon"
+	case ".webmanifest":
+		return "application/manifest+json; charset=utf-8"
 	case ".json":
 		return "application/json; charset=utf-8"
 	default:
@@ -37,6 +41,63 @@ func contentTypeForUIPath(cleanPath string) string {
 		}
 		return "application/octet-stream"
 	}
+}
+
+func isAllowedSPARoute(rawPath string) bool {
+	if !strings.HasPrefix(rawPath, "/") {
+		return false
+	}
+	if strings.ContainsAny(rawPath, ".\\") || strings.Contains(rawPath, "//") {
+		return false
+	}
+	trimmed := strings.TrimSuffix(rawPath, "/")
+	switch trimmed {
+	case "/inbox", "/missions", "/floor", "/catalog", "/ops", "/pair":
+		return true
+	}
+	for _, prefix := range []string{"/missions/", "/runs/"} {
+		if strings.HasPrefix(trimmed, prefix) {
+			id := strings.TrimPrefix(trimmed, prefix)
+			if id != "" && !strings.ContainsAny(id, "/ \t\r\n") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func resolveUIRequest(rawPath string) (relPath, cacheControl string, ok bool) {
+	if strings.Contains(rawPath, "..") || strings.Contains(rawPath, `\`) || strings.ContainsRune(rawPath, '\x00') {
+		return "", "", false
+	}
+	switch rawPath {
+	case "", "/", "/index.html":
+		return "index.html", "no-store", true
+	case "/reset.css", "/rnw-empty.css", "/manifest.webmanifest":
+		return strings.TrimPrefix(rawPath, "/"), "public, max-age=300, must-revalidate", true
+	}
+	if strings.HasPrefix(rawPath, "/assets/") || strings.HasPrefix(rawPath, "/_expo/static/") {
+		cleaned := strings.TrimPrefix(path.Clean(rawPath), "/")
+		if (!strings.HasPrefix(cleaned, "assets/") && !strings.HasPrefix(cleaned, "_expo/static/")) ||
+			strings.Contains(cleaned, "..") ||
+			strings.HasSuffix(strings.ToLower(cleaned), ".map") {
+			return "", "", false
+		}
+		return cleaned, "public, max-age=31536000, immutable", true
+	}
+	if strings.HasPrefix(rawPath, "/icons/") {
+		cleaned := strings.TrimPrefix(path.Clean(rawPath), "/")
+		if !strings.HasPrefix(cleaned, "icons/") ||
+			strings.Contains(cleaned, "..") ||
+			strings.HasSuffix(strings.ToLower(cleaned), ".map") {
+			return "", "", false
+		}
+		return cleaned, "public, max-age=300, must-revalidate", true
+	}
+	if isAllowedSPARoute(rawPath) {
+		return "index.html", "no-store", true
+	}
+	return "", "", false
 }
 
 // UIHandler serves the embedded Converge Studio production bundle with strict CSP,
@@ -48,7 +109,10 @@ func (s *Server) UIHandler() http.Handler {
 			http.NotFound(w, nil)
 		})
 	}
+	return uiHandlerWithFS(distFS)
+}
 
+func uiHandlerWithFS(distFS fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -56,25 +120,10 @@ func (s *Server) UIHandler() http.Handler {
 			return
 		}
 
-		rawPath := strings.TrimSpace(r.URL.Path)
-		var relPath string
-		var cacheControl string
-		switch rawPath {
-		case "", "/", "/index.html":
-			relPath = "index.html"
-			cacheControl = "no-store"
-		default:
-			if strings.Contains(rawPath, "..") || !strings.HasPrefix(rawPath, "/assets/") {
-				http.NotFound(w, r)
-				return
-			}
-			cleaned := strings.TrimPrefix(path.Clean(rawPath), "/")
-			if !strings.HasPrefix(cleaned, "assets/") || strings.Contains(cleaned, "..") {
-				http.NotFound(w, r)
-				return
-			}
-			relPath = cleaned
-			cacheControl = "public, max-age=31536000, immutable"
+		relPath, cacheControl, ok := resolveUIRequest(strings.TrimSpace(r.URL.Path))
+		if !ok {
+			http.NotFound(w, r)
+			return
 		}
 
 		info, statErr := fs.Stat(distFS, relPath)

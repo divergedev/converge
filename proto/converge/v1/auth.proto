@@ -18,6 +18,7 @@ enum CallerChannel {
   CALLER_CHANNEL_CLI_JWT = 2;
   CALLER_CHANNEL_AGENT_OBO = 3;
   CALLER_CHANNEL_SERVICE = 4;
+  CALLER_CHANNEL_MOBILE_INTERACTIVE = 5;
 }
 
 message Capabilities {
@@ -45,6 +46,7 @@ message Capabilities {
   repeated string writable_tenants = 22;
   map<string, string> elevation_hints = 23;
   bool can_propose_rule = 24;
+  bool interactive_mobile_session = 25;
 }
 
 message StudioCellInfo {

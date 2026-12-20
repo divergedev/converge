@@ -65,6 +65,8 @@ func CallerChannelToProto(c auth.CallerChannel) convergev1.CallerChannel {
 	switch c {
 	case auth.ChannelWebInteractive:
 		return convergev1.CallerChannel_CALLER_CHANNEL_WEB_INTERACTIVE
+	case auth.ChannelMobileInteractive:
+		return convergev1.CallerChannel_CALLER_CHANNEL_MOBILE_INTERACTIVE
 	case auth.ChannelCLIJWT:
 		return convergev1.CallerChannel_CALLER_CHANNEL_CLI_JWT
 	case auth.ChannelAgentOBO:
@@ -94,8 +96,9 @@ func CapabilitiesToProto(c auth.Capabilities) *convergev1.Capabilities {
 		CanExplainAuthz:       c.CanExplainAuthz,
 		CanRedactContent:      c.CanRedactContent,
 		CanHandoffWorkspace:   c.CanHandoffWorkspace,
-		CanProposeRule:        c.CanProposeRule,
-		InteractiveWebSession: c.InteractiveWebSession,
+		CanProposeRule:           c.CanProposeRule,
+		InteractiveWebSession:    c.InteractiveWebSession,
+		InteractiveMobileSession: c.InteractiveMobileSession,
 		MaxTier:               int32(c.MaxTier),
 		MaxBudgetCentsUsd:     int32(c.MaxBudgetCentsUSD),
 		ReadableTeams:         slices.Clone(c.ReadableTeams),
