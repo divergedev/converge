@@ -112,6 +112,31 @@ message ControlFlags {
   bool auto_merge_paused = 2;
 }
 
+message AttemptCellSummary {
+  string cell_id = 1;
+  string base_sha = 2;
+  string parent_cell_id = 3;
+  string strategy = 4;
+  string model_rung = 5;
+  string failure_fp = 6;
+  string steer_sha256 = 7;
+  string status = 8;
+  string patch_sha256 = 9;
+  string alias_of = 10;
+  int32 diff_lines = 11;
+  int32 changed_files = 12;
+  bool inspector_ok = 13;
+  bool preverify_ok = 14;
+  string diff_judge_verdict = 15;
+  int32 diff_judge_conf = 16;
+  string post_ci_status = 17;
+  optional bool holdout_ok = 18;
+  map<string, string> criteria = 19;
+  int32 spend_cents = 20;
+  int32 dispatch_seq = 21;
+  int32 infra_retry_count = 22;
+}
+
 message TaskStateSnapshot {
   string run_id = 1;
   string repo_path = 2;
@@ -128,6 +153,7 @@ message TaskStateSnapshot {
   string visibility = 13;
   string paused_from = 14;
   string pause_reason = 15;
+  repeated AttemptCellSummary archive_cells = 16;
 }
 
 message RolloutStateSnapshot {

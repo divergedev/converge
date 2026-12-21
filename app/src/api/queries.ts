@@ -798,12 +798,36 @@ export function useSteerTask() {
       workflowId: string;
       expectedHeadSha: string;
       instructions: string;
+      forkFromCell?: string;
     }) => {
       if (!client) throw new Error('UNAUTHENTICATED: No active cell.');
       return client.steerTask(input);
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['mission'] });
+      void qc.invalidateQueries({ queryKey: ['run'] });
+      void qc.invalidateQueries({ queryKey: ['runs'] });
+    },
+    onError,
+  });
+}
+
+export function usePromoteCell() {
+  const client = useConvergeClient();
+  const qc = useQueryClient();
+  const onError = useReportMutationError();
+
+  return useMutation({
+    mutationFn: async (input: {
+      missionId: string;
+      workflowId: string;
+      cellId: string;
+      expectedHeadSha: string;
+    }) => {
+      if (!client) throw new Error('UNAUTHENTICATED: No active cell.');
+      return client.promoteCell(input);
+    },
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['run'] });
       void qc.invalidateQueries({ queryKey: ['runs'] });
     },

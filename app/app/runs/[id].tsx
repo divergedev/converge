@@ -21,6 +21,7 @@ import {
   useEscalateRun,
   useFetchRunArtifact,
   useProposeFactoryRule,
+  usePromoteCell,
   useRedactMissionContent,
   useRunDetail,
   useRunDiff,
@@ -28,6 +29,7 @@ import {
   useSteerTask,
   useVerifyAuditChain,
 } from '@/src/api/queries';
+import { ArchiveMatrix } from '@/src/components/ArchiveMatrix';
 import { DiffViewer } from '@/src/components/DiffViewer';
 import { EscalateRunDialog } from '@/src/components/EscalateRunDialog';
 import { SaveRuleDialog } from '@/src/components/SaveRuleDialog';
@@ -87,6 +89,7 @@ export default function RunWorkbenchScreen() {
   const escalateRun = useEscalateRun();
   const createReviewThread = useCreateReviewThread();
   const steerTask = useSteerTask();
+  const promoteCell = usePromoteCell();
 
   const summary = detail?.summary;
   const capabilities = identity?.capabilities;
@@ -445,6 +448,31 @@ export default function RunWorkbenchScreen() {
               </Text>
             </View>
           ))}
+          {(detail?.snapshot?.archiveCells ?? []).length > 0 ? (
+            <ArchiveMatrix
+              cells={detail?.snapshot?.archiveCells ?? []}
+              canPromote={Boolean(capabilities?.canPromoteCell)}
+              canSteer={Boolean(capabilities?.canSteerTask)}
+              loading={promoteCell.isPending || steerTask.isPending}
+              onPromoteCell={(cellId) => {
+                void promoteCell.mutateAsync({
+                  missionId: summary?.missionId ?? '',
+                  workflowId,
+                  cellId,
+                  expectedHeadSha: detail?.snapshot?.headSha || summary?.headSha || '',
+                });
+              }}
+              onForkFromCell={(cellId) => {
+                void steerTask.mutateAsync({
+                  missionId: summary?.missionId ?? '',
+                  workflowId,
+                  expectedHeadSha: detail?.snapshot?.headSha || summary?.headSha || '',
+                  instructions: `Fork from archived cell ${cellId.slice(0, 8)}`,
+                  forkFromCell: cellId,
+                });
+              }}
+            />
+          ) : null}
         </View>
       ) : null}
 

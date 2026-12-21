@@ -27,6 +27,8 @@ const (
 	SignalTaskResume = "converge.task.resume"
 	// SignalTaskSteer queues or preemptively injects operator steering instructions into RepoTaskWorkflow.
 	SignalTaskSteer = "converge.task.steer"
+	// SignalTaskPromoteCell promotes an archived candidate cell under the exclusive PUBLISHING lease.
+	SignalTaskPromoteCell = "converge.task.promote_cell"
 	// QueryTaskState returns a read-only state snapshot matching FactoryControlPlane.tla.
 	QueryTaskState = "converge.task.state"
 
@@ -127,6 +129,13 @@ type TaskSteerSignal struct {
 	ForkFromCell       string `json:"forkFromCell,omitempty"` // "" | "root" | <cellId>
 }
 
+// PromoteCellSignal requests lease-guarded promotion of an archived candidate cell.
+type PromoteCellSignal struct {
+	CellID          string `json:"cellId"`
+	ExpectedHeadSHA string `json:"expectedHeadSha,omitempty"`
+	Actor           string `json:"actor,omitempty"`
+}
+
 // RolloutControlSignal pauses, resumes, or aborts a FleetRolloutWorkflow or FactoryRunWorkflow.
 type RolloutControlSignal struct {
 	Mode   string `json:"mode,omitempty"` // "" | "drain_and_hold" | "freeze_all"
@@ -170,7 +179,7 @@ type RolloutStateSnapshot struct {
 
 // TaskControlUpdateRequest carries a synchronously validated control command for RepoTaskWorkflow.
 type TaskControlUpdateRequest struct {
-	Action             string `json:"action"` // pause | resume | steer | abort
+	Action             string `json:"action"` // pause | resume | steer | abort | promote_cell
 	Reason             string `json:"reason,omitempty"`
 	Actor              string `json:"actor,omitempty"`
 	Instructions       string `json:"instructions,omitempty"`
@@ -178,6 +187,7 @@ type TaskControlUpdateRequest struct {
 	PreserveCheckpoint bool   `json:"preserveCheckpoint,omitempty"`
 	ExpectedHeadSHA    string `json:"expectedHeadSha,omitempty"`
 	ForkFromCell       string `json:"forkFromCell,omitempty"` // "" | "root" | <cellId>
+	CellID             string `json:"cellId,omitempty"`
 }
 
 // TaskControlUpdateResponse reports accepted execution metadata from UpdateTaskControl.

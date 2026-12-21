@@ -164,6 +164,7 @@ type Activities struct {
 	LeaseEnsurer             LeaseEnsurer
 	BodyUpdater              ChangeBodyUpdater
 	ProofCollector           ProofCollector
+	BranchReplacer           converge.BranchReplacer
 	TraceSink                converge.TraceSink
 	CodeGraph                converge.CodeGraph
 	Janitor                  JanitorSweeper
@@ -804,4 +805,30 @@ func sanitizeMilestoneURL(raw string) string {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
+}
+
+// ReplaceBranchWithLeaseRequest asks a BranchReplacer to atomically replace a bot-owned
+// branch tip under an exclusive PUBLISHING lease when promoting an archived candidate cell.
+type ReplaceBranchWithLeaseRequest struct {
+	RepoPath        string `json:"repoPath"`
+	Branch          string `json:"branch"`
+	ExpectedHeadSHA string `json:"expectedHeadSha"`
+	BaseSHA         string `json:"baseSha"`
+	PatchURI        string `json:"patchUri"`
+	PatchSHA256     string `json:"patchSha256"`
+}
+
+// ReplaceBranchWithLease delegates to a.BranchReplacer or a.VCS.(converge.BranchReplacer),
+// failing closed with non-retryable ERR_UNSUPPORTED if neither is configured.
+func (a *Activities) ReplaceBranchWithLease(ctx context.Context, req ReplaceBranchWithLeaseRequest) (string, error) {
+	replacer := a.BranchReplacer
+	if replacer == nil {
+		if r, ok := a.VCS.(converge.BranchReplacer); ok {
+			replacer = r
+		}
+	}
+	if replacer == nil {
+		return "", temporal.NewNonRetryableApplicationError("branch replacer not configured", "ERR_UNSUPPORTED", nil)
+	}
+	return replacer.ReplaceBranchWithLease(ctx, req.RepoPath, req.Branch, req.ExpectedHeadSHA, req.BaseSHA, req.PatchURI, req.PatchSHA256)
 }

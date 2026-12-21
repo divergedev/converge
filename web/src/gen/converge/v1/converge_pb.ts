@@ -753,6 +753,169 @@ export class ControlFlags extends Message<ControlFlags> {
 }
 
 /**
+ * @generated from message converge.v1.AttemptCellSummary
+ */
+export class AttemptCellSummary extends Message<AttemptCellSummary> {
+  /**
+   * @generated from field: string cell_id = 1;
+   */
+  cellId = "";
+
+  /**
+   * @generated from field: string base_sha = 2;
+   */
+  baseSha = "";
+
+  /**
+   * @generated from field: string parent_cell_id = 3;
+   */
+  parentCellId = "";
+
+  /**
+   * @generated from field: string strategy = 4;
+   */
+  strategy = "";
+
+  /**
+   * @generated from field: string model_rung = 5;
+   */
+  modelRung = "";
+
+  /**
+   * @generated from field: string failure_fp = 6;
+   */
+  failureFp = "";
+
+  /**
+   * @generated from field: string steer_sha256 = 7;
+   */
+  steerSha256 = "";
+
+  /**
+   * @generated from field: string status = 8;
+   */
+  status = "";
+
+  /**
+   * @generated from field: string patch_sha256 = 9;
+   */
+  patchSha256 = "";
+
+  /**
+   * @generated from field: string alias_of = 10;
+   */
+  aliasOf = "";
+
+  /**
+   * @generated from field: int32 diff_lines = 11;
+   */
+  diffLines = 0;
+
+  /**
+   * @generated from field: int32 changed_files = 12;
+   */
+  changedFiles = 0;
+
+  /**
+   * @generated from field: bool inspector_ok = 13;
+   */
+  inspectorOk = false;
+
+  /**
+   * @generated from field: bool preverify_ok = 14;
+   */
+  preverifyOk = false;
+
+  /**
+   * @generated from field: string diff_judge_verdict = 15;
+   */
+  diffJudgeVerdict = "";
+
+  /**
+   * @generated from field: int32 diff_judge_conf = 16;
+   */
+  diffJudgeConf = 0;
+
+  /**
+   * @generated from field: string post_ci_status = 17;
+   */
+  postCiStatus = "";
+
+  /**
+   * @generated from field: optional bool holdout_ok = 18;
+   */
+  holdoutOk?: boolean;
+
+  /**
+   * @generated from field: map<string, string> criteria = 19;
+   */
+  criteria: { [key: string]: string } = {};
+
+  /**
+   * @generated from field: int32 spend_cents = 20;
+   */
+  spendCents = 0;
+
+  /**
+   * @generated from field: int32 dispatch_seq = 21;
+   */
+  dispatchSeq = 0;
+
+  /**
+   * @generated from field: int32 infra_retry_count = 22;
+   */
+  infraRetryCount = 0;
+
+  constructor(data?: PartialMessage<AttemptCellSummary>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.AttemptCellSummary";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "cell_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "base_sha", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "parent_cell_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 4, name: "strategy", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 5, name: "model_rung", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 6, name: "failure_fp", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 7, name: "steer_sha256", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 8, name: "status", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 9, name: "patch_sha256", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 10, name: "alias_of", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 11, name: "diff_lines", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
+    { no: 12, name: "changed_files", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
+    { no: 13, name: "inspector_ok", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 14, name: "preverify_ok", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 15, name: "diff_judge_verdict", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 16, name: "diff_judge_conf", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
+    { no: 17, name: "post_ci_status", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 18, name: "holdout_ok", kind: "scalar", T: 8 /* ScalarType.BOOL */, opt: true },
+    { no: 19, name: "criteria", kind: "map", K: 9 /* ScalarType.STRING */, V: {kind: "scalar", T: 9 /* ScalarType.STRING */} },
+    { no: 20, name: "spend_cents", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
+    { no: 21, name: "dispatch_seq", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
+    { no: 22, name: "infra_retry_count", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): AttemptCellSummary {
+    return new AttemptCellSummary().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): AttemptCellSummary {
+    return new AttemptCellSummary().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): AttemptCellSummary {
+    return new AttemptCellSummary().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: AttemptCellSummary | PlainMessage<AttemptCellSummary> | undefined, b: AttemptCellSummary | PlainMessage<AttemptCellSummary> | undefined): boolean {
+    return proto3.util.equals(AttemptCellSummary, a, b);
+  }
+}
+
+/**
  * @generated from message converge.v1.TaskStateSnapshot
  */
 export class TaskStateSnapshot extends Message<TaskStateSnapshot> {
@@ -831,6 +994,11 @@ export class TaskStateSnapshot extends Message<TaskStateSnapshot> {
    */
   pauseReason = "";
 
+  /**
+   * @generated from field: repeated converge.v1.AttemptCellSummary archive_cells = 16;
+   */
+  archiveCells: AttemptCellSummary[] = [];
+
   constructor(data?: PartialMessage<TaskStateSnapshot>) {
     super();
     proto3.util.initPartial(data, this);
@@ -854,6 +1022,7 @@ export class TaskStateSnapshot extends Message<TaskStateSnapshot> {
     { no: 13, name: "visibility", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 14, name: "paused_from", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 15, name: "pause_reason", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 16, name: "archive_cells", kind: "message", T: AttemptCellSummary, repeated: true },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): TaskStateSnapshot {

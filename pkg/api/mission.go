@@ -1024,12 +1024,13 @@ func (s *Server) SteerTask(ctx context.Context, req *connect.Request[convergev1.
 	}
 	preemptCurrent := req.Msg.GetPreemptCurrent()
 	preserveCheckpoint := req.Msg.GetPreserveCheckpoint()
-	if p.Channel == auth.ChannelAgentOBO && preemptCurrent {
+	forkFromCell := strings.TrimSpace(req.Msg.GetForkFromCell())
+	if p.Channel == auth.ChannelAgentOBO && (preemptCurrent || (forkFromCell != "" && !strings.EqualFold(forkFromCell, "root"))) {
 		fail := &authFailure{
 			httpStatus:  http.StatusForbidden,
 			connectCode: connect.CodePermissionDenied,
 			code:        "AGENT_OBO_DENIED",
-			err:         errors.New("AGENT_OBO_DENIED: preempt_current steer is forbidden for AGENT_OBO callers"),
+			err:         errors.New("AGENT_OBO_DENIED: preemptive or cell-fork steer is forbidden for AGENT_OBO callers"),
 		}
 		s.recordAuthzAudit(ctx, p, auth.ActionTaskSteer, "run:"+strings.TrimSpace(req.Msg.GetWorkflowId()), fail)
 		return nil, connect.NewError(fail.connectCode, fail.err)
@@ -1171,6 +1172,7 @@ func (s *Server) steerStandaloneTask(ctx context.Context, p auth.Principal, msg 
 				Actor:              p.ID,
 				PreemptCurrent:     preemptCurrent,
 				PreserveCheckpoint: preserveCheckpoint,
+				ForkFromCell:       strings.TrimSpace(msg.GetForkFromCell()),
 			}); err != nil {
 				return nil, mapUpdateError(err)
 			}
@@ -1191,6 +1193,7 @@ func (s *Server) steerStandaloneTask(ctx context.Context, p auth.Principal, msg 
 		Actor:              p.ID,
 		PreemptCurrent:     preemptCurrent,
 		PreserveCheckpoint: preserveCheckpoint,
+		ForkFromCell:       strings.TrimSpace(msg.GetForkFromCell()),
 	}); err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
@@ -1199,6 +1202,106 @@ func (s *Server) steerStandaloneTask(ctx context.Context, p auth.Principal, msg 
 		WorkflowId: wfID,
 		RunId:      rec.RunID,
 	}), nil
+}
+
+// PromoteCell promotes a non-winning archived candidate cell under the exclusive PUBLISHING lease.
+// AGENT_OBO callers are always denied; Tier 3 / HIGH_ASSURANCE requires an interactive session.
+func (s *Server) PromoteCell(ctx context.Context, req *connect.Request[convergev1.PromoteCellRequest]) (*connect.Response[convergev1.PromoteCellResponse], error) {
+	p, err := s.authenticateConnect(ctx, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	wfID := strings.TrimSpace(req.Msg.GetWorkflowId())
+	cellID := strings.TrimSpace(req.Msg.GetCellId())
+	if wfID == "" || cellID == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("workflow_id and cell_id are required"))
+	}
+	if p.Channel == auth.ChannelAgentOBO {
+		fail := &authFailure{
+			httpStatus:  http.StatusForbidden,
+			connectCode: connect.CodePermissionDenied,
+			code:        "AGENT_OBO_DENIED",
+			err:         errors.New("AGENT_OBO_DENIED: PromoteCell is forbidden for AGENT_OBO callers"),
+		}
+		s.recordAuthzAudit(ctx, p, auth.ActionTaskPromoteCell, "run:"+wfID, fail)
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+	if s.cfg.RunIndex == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("run index is not configured"))
+	}
+	scope, err := s.scopedReadScope(ctx, p)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	rec, err := s.cfg.RunIndex.GetRun(ctx, scope, wfID)
+	if err != nil {
+		if errors.Is(err, index.ErrNotFound) {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
+		}
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	tier := parseMissionTierString(rec.Tier)
+	if fail := s.authorizeStrict(ctx, p, auth.AuthzRequest{
+		Action:      auth.ActionTaskPromoteCell,
+		ResourceID:  wfID,
+		Team:        rec.Team,
+		TenantID:    rec.TenantID,
+		Environment: rec.Environment,
+		DataRegion:  rec.DataRegion,
+		RepoPath:    rec.RepoPath,
+		Tier:        tier,
+		Visibility:  rec.Visibility,
+	}); fail != nil {
+		s.recordAuthzAudit(ctx, p, auth.ActionTaskPromoteCell, "run:"+wfID, fail)
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+	expectedSHA := strings.TrimSpace(req.Msg.GetExpectedHeadSha())
+	if s.cfg.UseTemporalUpdates {
+		if tu, ok := s.cfg.Controller.(TaskUpdateController); ok && tu != nil {
+			resp, updErr := tu.UpdateTaskControl(ctx, wfID, workflows.TaskControlUpdateRequest{
+				Action:          "promote_cell",
+				CellID:          cellID,
+				ExpectedHeadSHA: expectedSHA,
+				Actor:           p.ID,
+				Reason:          "operator_promote_cell",
+			})
+			if updErr != nil {
+				return nil, mapUpdateError(updErr)
+			}
+			s.recordAuthzAudit(ctx, p, auth.ActionTaskPromoteCell, "run:"+wfID, nil)
+			return connect.NewResponse(&convergev1.PromoteCellResponse{
+				Applied: resp.Accepted,
+				Snapshot: &convergev1.TaskStateSnapshot{
+					RunId:    rec.RunID,
+					RepoPath: rec.RepoPath,
+					State:    resp.State,
+					HeadSha:  resp.HeadSHA,
+					Attempts: int32(resp.Attempt),
+				},
+			}), nil
+		}
+	}
+	if promoter, ok := s.cfg.Controller.(TaskCellPromoter); ok && promoter != nil {
+		if sigErr := promoter.PromoteCell(ctx, wfID, workflows.PromoteCellSignal{
+			CellID:          cellID,
+			ExpectedHeadSHA: expectedSHA,
+			Actor:           p.ID,
+		}); sigErr != nil {
+			return nil, connect.NewError(connect.CodeInternal, sigErr)
+		}
+		s.recordAuthzAudit(ctx, p, auth.ActionTaskPromoteCell, "run:"+wfID, nil)
+		return connect.NewResponse(&convergev1.PromoteCellResponse{
+			Applied: true,
+			Snapshot: &convergev1.TaskStateSnapshot{
+				RunId:    rec.RunID,
+				RepoPath: rec.RepoPath,
+				State:    rec.State,
+				HeadSha:  rec.HeadSHA,
+				Attempts: int32(rec.Attempts),
+			},
+		}), nil
+	}
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task controller does not support cell promotion"))
 }
 
 // ControlTask pauses or resumes a mission-scoped or standalone RepoTaskWorkflow.

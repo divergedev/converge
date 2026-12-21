@@ -71,6 +71,12 @@ type TaskUpdateController interface {
 	UpdateTaskControl(ctx context.Context, workflowID string, req workflows.TaskControlUpdateRequest) (workflows.TaskControlUpdateResponse, error)
 }
 
+// TaskCellPromoter is optionally implemented by WorkflowController backends that support
+// signaling archived cell promotion outside Temporal Updates.
+type TaskCellPromoter interface {
+	PromoteCell(ctx context.Context, workflowID string, sig workflows.PromoteCellSignal) error
+}
+
 // MissionUpdateController is optionally implemented by MissionController backends that support
 // synchronous Temporal Update calls on MissionWorkflow.
 type MissionUpdateController interface {
@@ -95,10 +101,13 @@ func mapUpdateError(err error) error {
 		switch appErr.Type() {
 		case workflows.UpdateErrSelfApprovalForbidden:
 			return connect.NewError(connect.CodePermissionDenied, err)
+		case workflows.UpdateErrCellNotFound:
+			return connect.NewError(connect.CodeNotFound, err)
 		case workflows.UpdateErrSpecSHAMismatch,
 			workflows.UpdateErrHeadSHAStale,
 			workflows.UpdateErrAlreadyPaused,
-			workflows.UpdateErrInvalidState:
+			workflows.UpdateErrInvalidState,
+			workflows.UpdateErrStaleBase:
 			return connect.NewError(connect.CodeFailedPrecondition, err)
 		}
 	}

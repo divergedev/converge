@@ -453,6 +453,7 @@ export function App() {
       missionId: string;
       instructions: string;
       preemptCurrent: boolean;
+      forkFromCell?: string;
     }) => {
       setLoading(true);
       setErrorBanner('');
@@ -463,11 +464,14 @@ export function App() {
           instructions: input.instructions,
           preemptCurrent: input.preemptCurrent,
           preserveCheckpoint: false,
+          forkFromCell: input.forkFromCell ?? '',
         });
         setLiveStatus(
-          input.preemptCurrent
-            ? `Sent interrupt steer to ${input.workflowId}.`
-            : `Queued steering instructions for ${input.workflowId}.`,
+          input.forkFromCell
+            ? `Queued fork-and-steer from cell ${input.forkFromCell.slice(0, 8)} for ${input.workflowId}.`
+            : input.preemptCurrent
+              ? `Sent interrupt steer to ${input.workflowId}.`
+              : `Queued steering instructions for ${input.workflowId}.`,
         );
       } catch (err) {
         reportError(err);
@@ -1388,6 +1392,23 @@ export function App() {
                 onApproveAndMerge={handleRunApproveAndMerge}
                 onControlTask={handleRunControlTask}
                 onSteerTask={handleRunSteerTask}
+                onPromoteCell={async (input) => {
+                  setLoading(true);
+                  setErrorBanner('');
+                  try {
+                    await convergeClient.promoteCell({
+                      workflowId: input.workflowId,
+                      missionId: input.missionId,
+                      cellId: input.cellId,
+                      expectedHeadSha: input.expectedHeadSha,
+                    });
+                    setLiveStatus(`Promoted cell ${input.cellId.slice(0, 8)} for ${input.workflowId}.`);
+                  } catch (err) {
+                    reportError(err);
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
               />
             ) : null}
           </div>
@@ -1440,6 +1461,23 @@ export function App() {
                 onApproveAndMerge={handleRunApproveAndMerge}
                 onControlTask={handleRunControlTask}
                 onSteerTask={handleRunSteerTask}
+                onPromoteCell={async (input) => {
+                  setLoading(true);
+                  setErrorBanner('');
+                  try {
+                    await convergeClient.promoteCell({
+                      workflowId: input.workflowId,
+                      missionId: input.missionId,
+                      cellId: input.cellId,
+                      expectedHeadSha: input.expectedHeadSha,
+                    });
+                    setLiveStatus(`Promoted cell ${input.cellId.slice(0, 8)} for ${input.workflowId}.`);
+                  } catch (err) {
+                    reportError(err);
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
               />
             ) : null}
           </div>

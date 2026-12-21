@@ -273,6 +273,10 @@ func (b *serverMCPBridge) CommentOnChange(ctx context.Context, req *convergev1.C
 	return callMCP(ctx, b.srv, b.authToken, req, b.srv.CommentOnChange)
 }
 
+func (b *serverMCPBridge) PromoteCell(ctx context.Context, req *convergev1.PromoteCellRequest) (*convergev1.PromoteCellResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.PromoteCell)
+}
+
 // MCPHandler adapts Server onto the generated convergev1.ConvergeServiceMCPHandler interface.
 func (s *Server) MCPHandler(authToken string) convergev1.ConvergeServiceMCPHandler {
 	return &serverMCPBridge{srv: s, authToken: authToken}

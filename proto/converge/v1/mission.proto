@@ -315,11 +315,24 @@ message SteerTaskRequest {
   string instructions = 4;
   bool preempt_current = 5;
   bool preserve_checkpoint = 6;
+  string fork_from_cell = 7;
 }
 
 message SteerTaskResponse {
   string workflow_id = 1;
   string run_id = 2;
+}
+
+message PromoteCellRequest {
+  string workflow_id = 1;
+  string cell_id = 2;
+  string expected_head_sha = 3;
+  string mission_id = 4;
+}
+
+message PromoteCellResponse {
+  bool applied = 1;
+  TaskStateSnapshot snapshot = 2;
 }
 
 message ControlTaskRequest {

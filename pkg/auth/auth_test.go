@@ -1062,4 +1062,25 @@ func TestPolicyEngine_LiveControlPauseAndTier3SteerGuardrails(t *testing.T) {
 	}); err != nil || !d.Allowed {
 		t.Fatalf("expected WEB_INTERACTIVE Tier 3 task:steer allowed, got %+v err=%v", d, err)
 	}
+
+	// task:promote_cell denies AGENT_OBO and Tier 3 CLI, allows Tier 3 WEB_INTERACTIVE.
+	if d, err := eng.Authorize(ctx, AuthzRequest{Principal: oboEng, Action: ActionTaskPromoteCell}); err != nil || d.Allowed || d.Code != "AGENT_OBO_DENIED" {
+		t.Fatalf("expected AGENT_OBO task:promote_cell denied, got %+v err=%v", d, err)
+	}
+	if d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal: cliLead,
+		Action:    ActionTaskPromoteCell,
+		Team:      "platform",
+		Tier:      converge.AutonomyTier3HighAssurance,
+	}); err != nil || d.Allowed || d.Code != "HUMAN_CONFIRMATION_REQUIRED" {
+		t.Fatalf("expected CLI Tier 3 task:promote_cell denied, got %+v err=%v", d, err)
+	}
+	if d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal: webLead,
+		Action:    ActionTaskPromoteCell,
+		Team:      "platform",
+		Tier:      converge.AutonomyTier3HighAssurance,
+	}); err != nil || !d.Allowed {
+		t.Fatalf("expected WEB_INTERACTIVE Tier 3 task:promote_cell allowed, got %+v err=%v", d, err)
+	}
 }

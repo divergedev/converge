@@ -7,6 +7,7 @@ import (
 	convergev1 "github.com/divergedev/converge/gen/converge/v1"
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/auth"
+	"github.com/divergedev/converge/pkg/repair"
 	"github.com/divergedev/converge/pkg/workflows"
 )
 
@@ -85,6 +86,7 @@ func CapabilitiesToProto(c auth.Capabilities) *convergev1.Capabilities {
 		CanChat:               c.CanChat,
 		CanSubmitTask:         c.CanSubmitTask,
 		CanSteerTask:          c.CanSteerTask,
+		CanPromoteCell:        c.CanPromoteCell,
 		CanPauseTask:          c.CanPauseTask,
 		CanAbortTask:          c.CanAbortTask,
 		CanAbortChange:        c.CanAbortChange,
@@ -108,6 +110,45 @@ func CapabilitiesToProto(c auth.Capabilities) *convergev1.Capabilities {
 		WritableTenants:       slices.Clone(c.WritableTenants),
 		ElevationHints:        maps.Clone(c.ElevationHints),
 	}
+}
+
+// AttemptCellsToProto converts workflow AttemptCell records into proto AttemptCellSummary slices.
+func AttemptCellsToProto(cells []repair.AttemptCell) []*convergev1.AttemptCellSummary {
+	if len(cells) == 0 {
+		return nil
+	}
+	out := make([]*convergev1.AttemptCellSummary, 0, len(cells))
+	for _, c := range cells {
+		pb := &convergev1.AttemptCellSummary{
+			CellId:           c.CellID,
+			BaseSha:          c.Key.BaseSHA,
+			ParentCellId:     c.Key.ParentCellID,
+			Strategy:         string(c.Key.Strategy),
+			ModelRung:        c.Key.ModelRung,
+			FailureFp:        c.Key.FailureFP,
+			SteerSha256:      c.Key.SteerSHA256,
+			Status:           string(c.Status),
+			PatchSha256:      c.PatchSHA256,
+			AliasOf:          c.AliasOf,
+			DiffLines:        int32(c.DiffLines),
+			ChangedFiles:     int32(c.ChangedFiles),
+			InspectorOk:      c.InspectorOK,
+			PreverifyOk:      c.PreverifyOK,
+			DiffJudgeVerdict: c.DiffJudgeVerdict,
+			DiffJudgeConf:    int32(c.DiffJudgeConf),
+			PostCiStatus:     c.PostCIStatus,
+			Criteria:         maps.Clone(c.Criteria),
+			SpendCents:       int32(c.SpendCents),
+			DispatchSeq:      int32(c.DispatchSeq),
+			InfraRetryCount:  int32(c.InfraRetryCount),
+		}
+		if c.HoldoutOK != nil {
+			v := *c.HoldoutOK
+			pb.HoldoutOk = &v
+		}
+		out = append(out, pb)
+	}
+	return out
 }
 
 // CallerIdentityToProto converts an authenticated auth.Principal, Capabilities, and cell region

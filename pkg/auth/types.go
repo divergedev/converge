@@ -46,6 +46,7 @@ const (
 	ActionAuthzExplain               Action = "authz:explain"
 	ActionTaskSubmit                 Action = "task:submit"
 	ActionTaskSteer                  Action = "task:steer"
+	ActionTaskPromoteCell            Action = "task:promote_cell"
 	ActionTaskPause                  Action = "task:pause"
 	ActionTaskAbort                  Action = "task:abort"
 	ActionChangeAbort                Action = "change:abort"
@@ -150,6 +151,7 @@ type Capabilities struct {
 	CanChat               bool              `json:"canChat"`
 	CanSubmitTask         bool              `json:"canSubmitTask"`
 	CanSteerTask          bool              `json:"canSteerTask"`
+	CanPromoteCell        bool              `json:"canPromoteCell"`
 	CanPauseTask          bool              `json:"canPauseTask"`
 	CanAbortTask          bool              `json:"canAbortTask"`
 	CanAbortChange        bool              `json:"canAbortChange"`

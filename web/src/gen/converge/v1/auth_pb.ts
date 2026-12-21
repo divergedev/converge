@@ -211,6 +211,11 @@ export class Capabilities extends Message<Capabilities> {
    */
   canPauseTask = false;
 
+  /**
+   * @generated from field: bool can_promote_cell = 27;
+   */
+  canPromoteCell = false;
+
   constructor(data?: PartialMessage<Capabilities>) {
     super();
     proto3.util.initPartial(data, this);
@@ -245,6 +250,7 @@ export class Capabilities extends Message<Capabilities> {
     { no: 24, name: "can_propose_rule", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
     { no: 25, name: "interactive_mobile_session", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
     { no: 26, name: "can_pause_task", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 27, name: "can_promote_cell", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): Capabilities {

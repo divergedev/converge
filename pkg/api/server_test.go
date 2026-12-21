@@ -466,8 +466,8 @@ func TestProto2MCP_RegisterConvergeServiceTools(t *testing.T) {
 	srv.RegisterMCP(reg, "mcp-secret")
 
 	tools := reg.Tools()
-	if len(tools) != 43 {
-		t.Fatalf("expected 43 MCP tools from ConvergeService, got %d", len(tools))
+	if len(tools) != 44 {
+		t.Fatalf("expected 44 MCP tools from ConvergeService, got %d", len(tools))
 	}
 	for _, tool := range tools {
 		var schema map[string]any
@@ -601,8 +601,8 @@ func TestMCPHTTPHandler_AuthInitializeListAndCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	if listOut.Error != nil || len(listOut.Result.Tools) != 43 {
-		t.Fatalf("expected 43 tools, got err=%+v len=%d", listOut.Error, len(listOut.Result.Tools))
+	if listOut.Error != nil || len(listOut.Result.Tools) != 44 {
+		t.Fatalf("expected 44 tools, got err=%+v len=%d", listOut.Error, len(listOut.Result.Tools))
 	}
 	seenTools := make(map[string]bool, len(listOut.Result.Tools))
 	for i, tool := range listOut.Result.Tools {
@@ -611,7 +611,7 @@ func TestMCPHTTPHandler_AuthInitializeListAndCall(t *testing.T) {
 			t.Fatalf("expected strictly sorted tools, got %q before %q", listOut.Result.Tools[i-1].Name, tool.Name)
 		}
 	}
-	if !seenTools[convergev1.ConvergeService_AbortChangeName] || !seenTools[convergev1.ConvergeService_GetControlFlagsName] || !seenTools[convergev1.ConvergeService_ControlTaskName] {
+	if !seenTools[convergev1.ConvergeService_AbortChangeName] || !seenTools[convergev1.ConvergeService_GetControlFlagsName] || !seenTools[convergev1.ConvergeService_ControlTaskName] || !seenTools[convergev1.ConvergeService_PromoteCellName] {
 		t.Fatalf("missing expected tools in %+v", seenTools)
 	}
 

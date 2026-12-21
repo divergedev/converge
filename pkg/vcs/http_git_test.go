@@ -4,6 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -479,5 +482,70 @@ func TestHTTPGitClient_TryCleanRebase(t *testing.T) {
 	// Protected branch rejected.
 	if _, err := client.TryCleanRebase(t.Context(), "repo.git", "main", mainHead, mainHead); err == nil {
 		t.Fatal("expected error rebasing protected branch")
+	}
+}
+
+type staticPatchFetcher struct {
+	data map[string][]byte
+}
+
+func (f staticPatchFetcher) FetchPatch(_ context.Context, uri string, _ int64) ([]byte, error) {
+	b, ok := f.data[uri]
+	if !ok {
+		return nil, errors.New("patch not found")
+	}
+	return b, nil
+}
+
+func TestGitLabCommitPusher_ReplaceBranchWithLease(t *testing.T) {
+	goodPatch := []byte("diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-old\n+new\n")
+	sum := sha256.Sum256(goodPatch)
+	goodDigest := hex.EncodeToString(sum[:])
+
+	var gotPayload map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/branches/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"commit": map[string]any{"id": "head-live"},
+			})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/files/"):
+			_, _ = w.Write([]byte("old\n"))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/repository/commits"):
+			_ = json.NewDecoder(r.Body).Decode(&gotPayload)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "head-replaced"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	pusher, err := NewGitLabCommitPusher(GitLabConfig{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pusher.WithPatchFetcher(staticPatchFetcher{
+		data: map[string][]byte{"gs://bkt/p1.diff": goodPatch},
+	})
+
+	newSHA, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", "head-live", "base-1", "gs://bkt/p1.diff", goodDigest)
+	if err != nil || newSHA != "head-replaced" {
+		t.Fatalf("ReplaceBranchWithLease = (%q, %v), want (head-replaced, nil)", newSHA, err)
+	}
+	if gotPayload["start_sha"] != "base-1" || gotPayload["force"] != true {
+		t.Fatalf("expected start_sha=base-1 and force=true, got %+v", gotPayload)
+	}
+
+	// Stale expectedHeadSHA fails closed.
+	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", "head-stale", "base-1", "gs://bkt/p1.diff", goodDigest); !errors.Is(err, ErrHumanCommitDetected) {
+		t.Fatalf("expected ErrHumanCommitDetected on stale head, got %v", err)
+	}
+	// Protected branch fails closed.
+	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "main", "head-live", "base-1", "gs://bkt/p1.diff", goodDigest); err == nil {
+		t.Fatal("expected protected branch rejected")
+	}
+	// SHA-256 mismatch fails closed.
+	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", "head-live", "base-1", "gs://bkt/p1.diff", strings.Repeat("0", 64)); err == nil {
+		t.Fatal("expected SHA mismatch rejected")
 	}
 }
