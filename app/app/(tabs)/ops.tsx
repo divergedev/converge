@@ -130,6 +130,7 @@ export default function OpsScreen() {
   const [woCodemodOnly, setWoCodemodOnly] = useState(false);
   const [woAutoMerge, setWoAutoMerge] = useState(false);
   const [lastWorkflowId, setLastWorkflowId] = useState('');
+  const [woError, setWoError] = useState('');
   const workOrderAttemptRef = useRef<{ payloadKey: string; runId: string }>({
     payloadKey: '',
     runId: generateWorkOrderRunId(),
@@ -518,6 +519,7 @@ export default function OpsScreen() {
           accessibilityRole="button"
           disabled={!canSubmit || !woRepo.trim() || !woTeam.trim() || !woIntent.trim() || submitWorkOrder.isPending}
           onPress={async () => {
+            setWoError('');
             const payload = {
               repoPath: woRepo.trim(),
               team: woTeam.trim(),
@@ -540,12 +542,16 @@ export default function OpsScreen() {
             } else {
               workOrderAttemptRef.current.payloadKey = payloadKey;
             }
-            const res = await submitWorkOrder.mutateAsync({
-              runId: workOrderAttemptRef.current.runId,
-              ...payload,
-            });
-            setLastWorkflowId(res.workflowId);
-            workOrderAttemptRef.current = { payloadKey: '', runId: generateWorkOrderRunId() };
+            try {
+              const res = await submitWorkOrder.mutateAsync({
+                runId: workOrderAttemptRef.current.runId,
+                ...payload,
+              });
+              setLastWorkflowId(res.workflowId);
+              workOrderAttemptRef.current = { payloadKey: '', runId: generateWorkOrderRunId() };
+            } catch (err) {
+              setWoError(err instanceof Error ? err.message : String(err));
+            }
           }}
           style={[
             styles.btn,
@@ -556,6 +562,11 @@ export default function OpsScreen() {
             {submitWorkOrder.isPending ? 'Submitting...' : 'Submit Work Order'}
           </Text>
         </Pressable>
+        {woError ? (
+          <Text accessibilityRole="alert" style={{ color: theme.dangerText, fontSize: 12 }}>
+            {woError}
+          </Text>
+        ) : null}
         {!canSubmit && submitHint ? <Text style={[styles.meta, { color: theme.textMuted }]}>{submitHint}</Text> : null}
         {lastWorkflowId ? (
           <Pressable
