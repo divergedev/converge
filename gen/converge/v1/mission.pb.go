@@ -3094,15 +3094,17 @@ func (x *PromoteCellResponse) GetSnapshot() *TaskStateSnapshot {
 }
 
 type ControlTaskRequest struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	MissionId       string                 `protobuf:"bytes,1,opt,name=mission_id,json=missionId,proto3" json:"mission_id,omitempty"`
-	WorkflowId      string                 `protobuf:"bytes,2,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
-	Action          string                 `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"` // pause | resume
-	Reason          string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
-	Instructions    string                 `protobuf:"bytes,5,opt,name=instructions,proto3" json:"instructions,omitempty"`
-	ExpectedHeadSha string                 `protobuf:"bytes,6,opt,name=expected_head_sha,json=expectedHeadSha,proto3" json:"expected_head_sha,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	MissionId          string                 `protobuf:"bytes,1,opt,name=mission_id,json=missionId,proto3" json:"mission_id,omitempty"`
+	WorkflowId         string                 `protobuf:"bytes,2,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	Action             string                 `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"` // pause | resume
+	Reason             string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	Instructions       string                 `protobuf:"bytes,5,opt,name=instructions,proto3" json:"instructions,omitempty"`
+	ExpectedHeadSha    string                 `protobuf:"bytes,6,opt,name=expected_head_sha,json=expectedHeadSha,proto3" json:"expected_head_sha,omitempty"`
+	PreserveCheckpoint bool                   `protobuf:"varint,7,opt,name=preserve_checkpoint,json=preserveCheckpoint,proto3" json:"preserve_checkpoint,omitempty"`
+	KeepWip            bool                   `protobuf:"varint,8,opt,name=keep_wip,json=keepWip,proto3" json:"keep_wip,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ControlTaskRequest) Reset() {
@@ -3175,6 +3177,20 @@ func (x *ControlTaskRequest) GetExpectedHeadSha() string {
 		return x.ExpectedHeadSha
 	}
 	return ""
+}
+
+func (x *ControlTaskRequest) GetPreserveCheckpoint() bool {
+	if x != nil {
+		return x.PreserveCheckpoint
+	}
+	return false
+}
+
+func (x *ControlTaskRequest) GetKeepWip() bool {
+	if x != nil {
+		return x.KeepWip
+	}
+	return false
 }
 
 type ControlTaskResponse struct {
@@ -4374,7 +4390,7 @@ const file_converge_v1_mission_proto_rawDesc = "" +
 	"mission_id\x18\x04 \x01(\tR\tmissionId\"k\n" +
 	"\x13PromoteCellResponse\x12\x18\n" +
 	"\aapplied\x18\x01 \x01(\bR\aapplied\x12:\n" +
-	"\bsnapshot\x18\x02 \x01(\v2\x1e.converge.v1.TaskStateSnapshotR\bsnapshot\"\xd4\x01\n" +
+	"\bsnapshot\x18\x02 \x01(\v2\x1e.converge.v1.TaskStateSnapshotR\bsnapshot\"\xa0\x02\n" +
 	"\x12ControlTaskRequest\x12\x1d\n" +
 	"\n" +
 	"mission_id\x18\x01 \x01(\tR\tmissionId\x12\x1f\n" +
@@ -4383,7 +4399,9 @@ const file_converge_v1_mission_proto_rawDesc = "" +
 	"\x06action\x18\x03 \x01(\tR\x06action\x12\x16\n" +
 	"\x06reason\x18\x04 \x01(\tR\x06reason\x12\"\n" +
 	"\finstructions\x18\x05 \x01(\tR\finstructions\x12*\n" +
-	"\x11expected_head_sha\x18\x06 \x01(\tR\x0fexpectedHeadSha\"k\n" +
+	"\x11expected_head_sha\x18\x06 \x01(\tR\x0fexpectedHeadSha\x12/\n" +
+	"\x13preserve_checkpoint\x18\a \x01(\bR\x12preserveCheckpoint\x12\x19\n" +
+	"\bkeep_wip\x18\b \x01(\bR\akeepWip\"k\n" +
 	"\x13ControlTaskResponse\x12\x18\n" +
 	"\aapplied\x18\x01 \x01(\bR\aapplied\x12:\n" +
 	"\bsnapshot\x18\x02 \x01(\v2\x1e.converge.v1.TaskStateSnapshotR\bsnapshot\"\x9b\x01\n" +

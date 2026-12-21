@@ -73,6 +73,8 @@ export interface RunWorkbenchProps {
     action: 'pause' | 'resume';
     reason: string;
     instructions?: string;
+    preserveCheckpoint?: boolean;
+    keepWip?: boolean;
   }) => Promise<void>;
   onSteerTask?: (input: {
     workflowId: string;
@@ -260,6 +262,8 @@ export function RunWorkbench({
   const [designIdInput, setDesignIdInput] = useState('');
   const [confirmKind, setConfirmKind] = useState<'abort' | 'redact' | 'merge' | 'pause' | 'resume' | null>(null);
   const [confirmReason, setConfirmReason] = useState('');
+  const [preserveCheckpoint, setPreserveCheckpoint] = useState(false);
+  const [keepWip, setKeepWip] = useState(true);
   const [ruleDlgOpen, setRuleDlgOpen] = useState(false);
   const [escalateDlgOpen, setEscalateDlgOpen] = useState(false);
   const [steerDlgOpen, setSteerDlgOpen] = useState(false);
@@ -278,6 +282,7 @@ export function RunWorkbench({
 
   const summary = detail?.summary;
   const wfId = summary?.workflowId ?? '';
+  const checkpoint = detail?.snapshot?.checkpoint;
 
   useEffect(() => {
     if (!wfId) {
@@ -465,6 +470,7 @@ export function RunWorkbench({
               aria-describedby={!canSteer && steerHint ? steerHintId : undefined}
               onClick={() => {
                 setConfirmReason('');
+                setKeepWip(Boolean(checkpoint));
                 setConfirmKind('resume');
               }}
             >
@@ -485,6 +491,7 @@ export function RunWorkbench({
               aria-describedby={!canPause && pauseHint ? pauseHintId : undefined}
               onClick={() => {
                 setConfirmReason('');
+                setPreserveCheckpoint(false);
                 setConfirmKind('pause');
               }}
             >
@@ -978,15 +985,26 @@ export function RunWorkbench({
             onCancel={() => setConfirmKind(null)}
             onConfirm={async () => {
               const reason = confirmReason.trim() || 'operator_pause';
+              const wantCheckpoint = preserveCheckpoint;
               setConfirmKind(null);
               await onControlTask({
                 workflowId: wfId,
                 missionId: summary.missionId || '',
                 action: 'pause',
                 reason,
+                ...(wantCheckpoint ? { preserveCheckpoint: true } : {}),
               });
             }}
-          />
+          >
+            <label className="checkbox-row" style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBlock: '0.5rem' }}>
+              <input
+                type="checkbox"
+                checked={preserveCheckpoint}
+                onChange={(e) => setPreserveCheckpoint(e.target.checked)}
+              />
+              Preserve WIP checkpoint (wip.patch)
+            </label>
+          </ConfirmDialog>
           <ConfirmDialog
             open={confirmKind === 'resume'}
             title={`Resume run ${wfId}?`}
@@ -1002,6 +1020,8 @@ export function RunWorkbench({
             onCancel={() => setConfirmKind(null)}
             onConfirm={async () => {
               const instructions = confirmReason.trim();
+              const hasCheckpoint = Boolean(checkpoint);
+              const shouldKeepWip = keepWip;
               setConfirmKind(null);
               await onControlTask({
                 workflowId: wfId,
@@ -1009,9 +1029,33 @@ export function RunWorkbench({
                 action: 'resume',
                 reason: 'operator_resume',
                 instructions: instructions || undefined,
+                ...(hasCheckpoint ? { keepWip: shouldKeepWip } : {}),
               });
             }}
-          />
+          >
+            {checkpoint ? (
+              <div className="card" style={{ marginBlock: '0.5rem', padding: '0.625rem' }}>
+                <p style={{ margin: '0 0 0.375rem 0', fontSize: '0.875rem' }}>
+                  <strong>Saved checkpoint:</strong> <code>{checkpoint.sha256.slice(0, 12)}</code> ·{' '}
+                  {checkpoint.diffBytes} bytes · {checkpoint.filesChanged.length} file(s)
+                </p>
+                {checkpoint.filesChanged.length > 0 ? (
+                  <p className="field-hint" style={{ margin: '0 0 0.375rem 0' }}>
+                    {checkpoint.filesChanged.slice(0, 5).join(', ')}
+                    {checkpoint.filesChanged.length > 5 ? ` (+${checkpoint.filesChanged.length - 5} more)` : ''}
+                  </p>
+                ) : null}
+                <label className="checkbox-row" style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                  <input
+                    type="checkbox"
+                    checked={keepWip}
+                    onChange={(e) => setKeepWip(e.target.checked)}
+                  />
+                  Keep WIP checkpoint on resume
+                </label>
+              </div>
+            ) : null}
+          </ConfirmDialog>
         </>
       ) : null}
 

@@ -239,8 +239,9 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			switch action {
 			case "pause":
 				updPauseCh.SendAsync(PauseSignal{
-					Reason: req.Reason,
-					Actor:  req.Actor,
+					Reason:             req.Reason,
+					Actor:              req.Actor,
+					PreserveCheckpoint: req.PreserveCheckpoint,
 				})
 			case "resume":
 				updResumeCh.SendAsync(ResumeSignal{
@@ -248,6 +249,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					Actor:           req.Actor,
 					Instructions:    req.Instructions,
 					ExpectedHeadSHA: req.ExpectedHeadSHA,
+					KeepWIP:         req.KeepWIP,
 				})
 			case "steer":
 				updSteerCh.SendAsync(TaskSteerSignal{
@@ -547,6 +549,12 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	abortCh := workflow.GetSignalChannel(ctx, SignalAbort)
 	liveControlVer := workflow.GetVersion(ctx, "repo-task-live-control-v1", workflow.DefaultVersion, 1)
 	liveControlEnabled := liveControlVer != workflow.DefaultVersion
+	useCheckpointInterrupt := liveControlEnabled &&
+		workflow.GetVersion(ctx, "repo-task-checkpoint-interrupt", workflow.DefaultVersion, 1) != workflow.DefaultVersion
+	var (
+		stashedCheckpoint     *CheckpointSummary
+		resumedFromCheckpoint bool
+	)
 	var (
 		pauseCh  workflow.ReceiveChannel
 		resumeCh workflow.ReceiveChannel
@@ -675,6 +683,10 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					if expected := strings.TrimSpace(sig.ExpectedHeadSHA); expected == "" || snap.HeadSHA == "" || expected == snap.HeadSHA {
 						pendingSteers = append(pendingSteers, instr)
 					}
+				}
+				if !sig.KeepWIP {
+					stashedCheckpoint = nil
+					snap.Checkpoint = nil
 				}
 				resumed = true
 			}
@@ -1307,10 +1319,18 @@ taskLoop:
 					DispatchSeq: dispatchSeq,
 					RepoPath:    in.RepoPath,
 				}
+				resumedFromCheckpoint = false
 				if archiveEnabled && activeParentCellID != repair.RootCellID && activeParentPatchURI != "" {
 					prepReq.BaseSHA = activeParentBaseSHA
 					prepReq.ParentPatchURI = activeParentPatchURI
 					prepReq.ParentPatchSHA256 = activeParentPatchSHA256
+				} else if useCheckpointInterrupt && stashedCheckpoint != nil {
+					prepReq.BaseSHA = stashedCheckpoint.BaseSHA
+					prepReq.ParentPatchURI = stashedCheckpoint.URI
+					prepReq.ParentPatchSHA256 = stashedCheckpoint.SHA256
+					resumedFromCheckpoint = true
+					stashedCheckpoint = nil
+					snap.Checkpoint = nil
 				} else if snap.ChangeID != "" && snap.HeadSHA != "" {
 					prepReq.BaseSHA = snap.HeadSHA
 				}
@@ -1559,21 +1579,26 @@ taskLoop:
 				}
 
 				sbCtx, cancelSB := workflow.WithCancel(sandboxCtx)
+				sbCmd := buildAttemptCommandWithArchive(in, lastDiagnostic, attempt, appliedSteers, activeParentCellID, activeStrategy, archiveEnabled)
+				if resumedFromCheckpoint && !in.CodemodOnly {
+					sbCmd = strings.TrimSpace(sbCmd) + "\n# Resumed from paused checkpoint:\nA validated wip.patch from your prior paused attempt is already applied in the working tree. Review git diff and continue from this state."
+				}
 				sbReq := converge.SandboxRequest{
-					RunID:          in.Order.RunID,
-					Attempt:        attempt,
-					DispatchSeq:    dispatchSeq,
-					RepoPath:       in.RepoPath,
-					BaseSHA:        ws.BaseSHA,
-					TarballURL:     ws.TarballURL,
-					UploadPatchURL: ws.UploadPatchURL,
-					UploadMetaURL:  ws.UploadMetaURL,
-					CodemodOnly:    in.CodemodOnly,
-					Driver:         activeDriver,
-					Model:          activeModel,
-					PoolRef:        in.SandboxPoolRef,
-					Priority:       in.Order.Priority,
-					Command:        buildAttemptCommandWithArchive(in, lastDiagnostic, attempt, appliedSteers, activeParentCellID, activeStrategy, archiveEnabled),
+					RunID:               in.Order.RunID,
+					Attempt:             attempt,
+					DispatchSeq:         dispatchSeq,
+					RepoPath:            in.RepoPath,
+					BaseSHA:             ws.BaseSHA,
+					TarballURL:          ws.TarballURL,
+					UploadPatchURL:      ws.UploadPatchURL,
+					UploadMetaURL:       ws.UploadMetaURL,
+					UploadCheckpointURL: ws.UploadCheckpointURL,
+					CodemodOnly:         in.CodemodOnly,
+					Driver:              activeDriver,
+					Model:               activeModel,
+					PoolRef:             in.SandboxPoolRef,
+					Priority:            in.Order.Priority,
+					Command:             sbCmd,
 				}
 				if !in.CodemodOnly && strings.TrimSpace(policy.SandboxPreverifyCmd) != "" {
 					sbReq.PreverifyCmd = strings.TrimSpace(policy.SandboxPreverifyCmd)
@@ -1589,17 +1614,31 @@ taskLoop:
 				sbAbortWhy = ""
 				sbPreempted = false
 				var (
-					sbSettled     bool
-					sbPaused      bool
-					sbPauseReason string
-					sbCanceled    bool
+					sbSettled                  bool
+					sbPaused                   bool
+					sbPauseReason              string
+					sbCanceled                 bool
+					pendingCheckpointInterrupt bool
+					graceTimerActive           bool
+					graceCtx                   workflow.Context
+					cancelGrace                workflow.CancelFunc
+					graceTimer                 workflow.Future
 				)
+				const checkpointGraceDuration = 45 * time.Second
 				for !sbSettled {
 					sel := workflow.NewSelector(ctx)
 					sel.AddFuture(sbFuture, func(f workflow.Future) {
 						sbErr = f.Get(ctx, &sbRes)
 						sbSettled = true
 					})
+					if graceTimerActive {
+						sel.AddFuture(graceTimer, func(f workflow.Future) {
+							if f.Get(ctx, nil) == nil && !sbSettled {
+								graceTimerActive = false
+								cancelSB()
+							}
+						})
+					}
 					if !sbCanceled {
 						handleAbort := func(c workflow.ReceiveChannel, _ bool) {
 							var sig AbortSignal
@@ -1618,7 +1657,11 @@ taskLoop:
 								sbPaused = true
 								sbCanceled = true
 								sbPauseReason = strings.TrimSpace(sig.Reason)
-								cancelSB()
+								if useCheckpointInterrupt && sig.PreserveCheckpoint && strings.TrimSpace(ws.UploadCheckpointURL) != "" {
+									pendingCheckpointInterrupt = true
+								} else {
+									cancelSB()
+								}
 							}
 							handleSteer := func(c workflow.ReceiveChannel, _ bool) {
 								var sig TaskSteerSignal
@@ -1626,7 +1669,11 @@ taskLoop:
 								if acceptSteer(sig) && sig.PreemptCurrent {
 									sbPreempted = true
 									sbCanceled = true
-									cancelSB()
+									if useCheckpointInterrupt && sig.PreserveCheckpoint && strings.TrimSpace(ws.UploadCheckpointURL) != "" {
+										pendingCheckpointInterrupt = true
+									} else {
+										cancelSB()
+									}
 								}
 							}
 							sel.AddReceive(pauseCh, handlePause)
@@ -1643,8 +1690,51 @@ taskLoop:
 						})
 					}
 					sel.Select(ctx)
+					if pendingCheckpointInterrupt && !sbSettled {
+						pendingCheckpointInterrupt = false
+						var supported bool
+						intErr := workflow.ExecuteActivity(shortCtx, actRef.InterruptSandbox, activities.InterruptSandboxRequest{
+							RunID:       in.Order.RunID,
+							Attempt:     attempt,
+							DispatchSeq: dispatchSeq,
+							Mode:        "checkpoint",
+						}).Get(ctx, &supported)
+						if intErr == nil && supported {
+							graceCtx, cancelGrace = workflow.WithCancel(ctx)
+							graceTimer = workflow.NewTimer(graceCtx, checkpointGraceDuration)
+							graceTimerActive = true
+						} else {
+							cancelSB()
+						}
+					}
+				}
+				if cancelGrace != nil {
+					cancelGrace()
 				}
 				cancelSB()
+
+				if useCheckpointInterrupt && (sbPaused || sbPreempted) && sbRes.Checkpointed &&
+					strings.TrimSpace(sbRes.CheckpointURI) != "" && strings.TrimSpace(sbRes.CheckpointSHA256) != "" {
+					var chkVal activities.ValidateCheckpointResult
+					valErr := workflow.ExecuteActivity(shortCtx, actRef.ValidateCheckpoint, activities.ValidateCheckpointRequest{
+						RepoPath:       in.RepoPath,
+						CheckpointURI:  sbRes.CheckpointURI,
+						ExpectedSHA256: sbRes.CheckpointSHA256,
+					}).Get(ctx, &chkVal)
+					if valErr == nil && chkVal.Valid {
+						stashedCheckpoint = &CheckpointSummary{
+							URI:          sbRes.CheckpointURI,
+							SHA256:       sbRes.CheckpointSHA256,
+							BaseSHA:      ws.BaseSHA,
+							DiffBytes:    chkVal.DiffBytes,
+							FilesChanged: chkVal.FilesChanged,
+						}
+						snap.Checkpoint = stashedCheckpoint
+					} else {
+						stashedCheckpoint = nil
+						snap.Checkpoint = nil
+					}
+				}
 
 				if sbAborted || (!sbPaused && !sbPreempted && temporal.IsCanceledError(sbErr)) {
 					break

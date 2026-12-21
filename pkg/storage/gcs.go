@@ -190,6 +190,15 @@ func (s *GCSStore) MintArtifactUploadURLs(ctx context.Context, runID string) (pa
 	return patchURL, metaURL, nil
 }
 
+// MintCheckpointUploadURL returns a V4 signed PUT URL for wip.patch checkpoint uploads.
+func (s *GCSStore) MintCheckpointUploadURL(ctx context.Context, runID string) (string, error) {
+	safeRun, err := safeSegment(runID)
+	if err != nil {
+		return "", err
+	}
+	return s.presignV4(ctx, http.MethodPut, s.objectKey("runs", safeRun, "wip.patch"))
+}
+
 // FetchPatch downloads the candidate patch bytes bounded to maxBytes.
 func (s *GCSStore) FetchPatch(ctx context.Context, uri string, maxBytes int64) ([]byte, error) {
 	trimmed := strings.TrimSpace(uri)

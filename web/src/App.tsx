@@ -424,6 +424,8 @@ export function App() {
       action: 'pause' | 'resume';
       reason: string;
       instructions?: string;
+      preserveCheckpoint?: boolean;
+      keepWip?: boolean;
     }) => {
       setLoading(true);
       setErrorBanner('');
@@ -434,6 +436,8 @@ export function App() {
           action: input.action,
           reason: input.reason,
           instructions: input.instructions ?? '',
+          preserveCheckpoint: Boolean(input.preserveCheckpoint),
+          keepWip: Boolean(input.keepWip),
         });
         setLiveStatus(`Signaled ${input.action} for ${input.workflowId}.`);
         await refreshRuns(filters);

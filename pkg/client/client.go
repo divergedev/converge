@@ -191,12 +191,18 @@ func (c *Client) AbortTask(ctx context.Context, workflowID, reason, actor string
 
 // PauseTask sends a lease-free pause signal to a running RepoTaskWorkflow.
 func (c *Client) PauseTask(ctx context.Context, workflowID, reason, actor string) error {
+	return c.PauseTaskWithCheckpoint(ctx, workflowID, reason, actor, false)
+}
+
+// PauseTaskWithCheckpoint sends a pause signal optionally requesting declarative wip.patch capture.
+func (c *Client) PauseTaskWithCheckpoint(ctx context.Context, workflowID, reason, actor string, preserveCheckpoint bool) error {
 	if strings.TrimSpace(workflowID) == "" {
 		return errors.New("workflowID is required")
 	}
 	return c.temporal.SignalWorkflow(ctx, workflowID, "", workflows.SignalTaskPause, workflows.PauseSignal{
-		Reason: reason,
-		Actor:  actor,
+		Reason:             reason,
+		Actor:              actor,
+		PreserveCheckpoint: preserveCheckpoint,
 	})
 }
 

@@ -156,6 +156,7 @@ type Activities struct {
 	Budget                   converge.BudgetManager
 	Control                  ControlFlagsProvider
 	Inspector                DiffInspector
+	CheckpointValidator      CheckpointValidator
 	Poller                   ChangeStatusPoller
 	CIRetrier                TransientCIRetrier
 	Rebaser                  converge.BranchRebaser
@@ -266,10 +267,11 @@ type PrepareWorkspaceRequest struct {
 type PrepareWorkspaceResult struct {
 	MainBaseSHA      string    `json:"mainBaseSha"`
 	BaseSHA          string    `json:"baseSha"`
-	TarballURL       string    `json:"tarballUrl"`
-	UploadPatchURL   string    `json:"uploadPatchUrl"`
-	UploadMetaURL    string    `json:"uploadMetaUrl"`
-	GraphSHA256      string    `json:"graphSha256,omitempty"`
+	TarballURL          string    `json:"tarballUrl"`
+	UploadPatchURL      string    `json:"uploadPatchUrl"`
+	UploadMetaURL       string    `json:"uploadMetaUrl"`
+	UploadCheckpointURL string    `json:"uploadCheckpointUrl,omitempty"`
+	GraphSHA256         string    `json:"graphSha256,omitempty"`
 	GraphGeneratedAt time.Time `json:"graphGeneratedAt,omitempty"`
 	GraphStale       bool      `json:"graphStale,omitempty"`
 }
@@ -317,6 +319,11 @@ func (a *Activities) PrepareWorkspace(ctx context.Context, req PrepareWorkspaceR
 		TarballURL:     tarballURL,
 		UploadPatchURL: patchURL,
 		UploadMetaURL:  metaURL,
+	}
+	if minter, ok := a.Store.(converge.CheckpointURLMinter); ok {
+		if chkURL, chkErr := minter.MintCheckpointUploadURL(ctx, artifactRunID); chkErr == nil {
+			res.UploadCheckpointURL = chkURL
+		}
 	}
 	if a.CodeGraph != nil {
 		if qRes, qErr := a.CodeGraph.Query(ctx, converge.GraphQuery{
@@ -428,6 +435,66 @@ func safeRecordHeartbeat(ctx context.Context, details ...interface{}) {
 		_ = recover()
 	}()
 	activity.RecordHeartbeat(ctx, details...)
+}
+
+// InterruptSandboxRequest asks an executor supporting SandboxInterrupter to interrupt an active dispatch.
+type InterruptSandboxRequest struct {
+	RunID       string `json:"runId"`
+	Attempt     int    `json:"attempt,omitempty"`
+	DispatchSeq int    `json:"dispatchSeq,omitempty"`
+	Mode        string `json:"mode"` // checkpoint | terminate
+}
+
+// InterruptSandbox sends a declarative interrupt to the active sandbox when supported.
+// Returns (false, nil) when the configured SandboxExecutor does not implement SandboxInterrupter.
+func (a *Activities) InterruptSandbox(ctx context.Context, req InterruptSandboxRequest) (bool, error) {
+	if a.Sandbox == nil {
+		return false, nil
+	}
+	interrupter, ok := a.Sandbox.(converge.SandboxInterrupter)
+	if !ok {
+		return false, nil
+	}
+	if err := interrupter.Interrupt(ctx, req.RunID, req.Attempt, req.DispatchSeq, req.Mode); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// ValidateCheckpointRequest asks the out-of-band validator to verify a captured wip.patch checkpoint
+// before staging it onto a resumed sandbox (never passing raw diff bytes through Temporal history).
+type ValidateCheckpointRequest struct {
+	RepoPath       string `json:"repoPath"`
+	CheckpointURI  string `json:"checkpointUri"`
+	ExpectedSHA256 string `json:"expectedSha256"`
+}
+
+// ValidateCheckpointResult reports out-of-band validation metadata for a wip.patch checkpoint.
+type ValidateCheckpointResult struct {
+	Valid        bool     `json:"valid"`
+	DiffBytes    int      `json:"diffBytes,omitempty"`
+	FilesChanged []string `json:"filesChanged,omitempty"`
+	RejectReason string   `json:"rejectReason,omitempty"`
+}
+
+// CheckpointValidator fetches and validates a wip.patch checkpoint out-of-band.
+type CheckpointValidator interface {
+	ValidateCheckpoint(ctx context.Context, req ValidateCheckpointRequest) (ValidateCheckpointResult, error)
+}
+
+// ValidateCheckpoint validates a wip.patch artifact out-of-band using CheckpointValidator
+// (or Inspector if it also implements CheckpointValidator). Fails closed when unconfigured.
+func (a *Activities) ValidateCheckpoint(ctx context.Context, req ValidateCheckpointRequest) (ValidateCheckpointResult, error) {
+	v := a.CheckpointValidator
+	if v == nil && a.Inspector != nil {
+		if iv, ok := a.Inspector.(CheckpointValidator); ok {
+			v = iv
+		}
+	}
+	if v == nil {
+		return ValidateCheckpointResult{Valid: false, RejectReason: "checkpoint validator not configured"}, nil
+	}
+	return v.ValidateCheckpoint(ctx, req)
 }
 
 // InspectDiffAndPush validates the uploaded patch out-of-band and pushes the verified branch.

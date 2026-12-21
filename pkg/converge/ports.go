@@ -25,6 +25,7 @@ type SandboxRequest struct {
 	TarballURL              string
 	UploadPatchURL          string
 	UploadMetaURL           string
+	UploadCheckpointURL     string `json:"uploadCheckpointUrl,omitempty"`
 	ProgressSinkURL         string `json:"progressSinkUrl,omitempty"`
 	CodemodOnly             bool
 	Driver                  string
@@ -72,12 +73,21 @@ type SandboxResult struct {
 	PreviewURL        string
 	PatchURI          string
 	MetaURI           string
+	Checkpointed      bool   `json:"checkpointed,omitempty"`
+	CheckpointURI     string `json:"checkpointUri,omitempty"`
+	CheckpointSHA256  string `json:"checkpointSha256,omitempty"`
 	DurationMS        int64
 }
 
 // SandboxExecutor launches isolated sandboxes (e.g. Diverge AgentTask or Kubernetes agent-sandbox).
 type SandboxExecutor interface {
 	Execute(ctx context.Context, req SandboxRequest) (SandboxResult, error)
+}
+
+// SandboxInterrupter is an optional extension to SandboxExecutor that declaratively
+// interrupts an active sandbox (e.g. "checkpoint" for graceful wip.patch capture or "terminate").
+type SandboxInterrupter interface {
+	Interrupt(ctx context.Context, runID string, attempt, dispatchSeq int, mode string) error
 }
 
 // BuilderDriver formats CLI invocations and parses structured turn/cache telemetry.
@@ -96,6 +106,12 @@ type PolicyLoader interface {
 type ObjectStore interface {
 	MintTarballDownloadURL(ctx context.Context, runID, repoPath, baseSHA string) (string, error)
 	MintArtifactUploadURLs(ctx context.Context, runID string) (patchURL, metaURL string, err error)
+}
+
+// CheckpointURLMinter is an optional extension to ObjectStore that mints a short-lived
+// signed PUT URL for graceful wip.patch checkpoint uploads on sandbox interruption.
+type CheckpointURLMinter interface {
+	MintCheckpointUploadURL(ctx context.Context, runID string) (checkpointURL string, err error)
 }
 
 // ParentPatchStager is an optional extension to ObjectStore that prepares a baseline

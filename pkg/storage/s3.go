@@ -294,6 +294,15 @@ func (s *S3Store) MintArtifactUploadURLs(_ context.Context, runID string) (patch
 	return patchURL, metaURL, nil
 }
 
+// MintCheckpointUploadURL returns a presigned PUT URL for wip.patch checkpoint uploads.
+func (s *S3Store) MintCheckpointUploadURL(_ context.Context, runID string) (string, error) {
+	safeRun, err := safeSegment(runID)
+	if err != nil {
+		return "", err
+	}
+	return s.PresignURL(http.MethodPut, s.objectKey("runs", safeRun, "wip.patch"))
+}
+
 // FetchPatch retrieves the patch referenced by an HTTP(S) URL or bucket-relative key,
 // bounding the response size to maxBytes.
 func (s *S3Store) FetchPatch(ctx context.Context, uri string, maxBytes int64) ([]byte, error) {

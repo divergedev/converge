@@ -137,6 +137,14 @@ message AttemptCellSummary {
   int32 infra_retry_count = 22;
 }
 
+message CheckpointSummary {
+  string uri = 1;
+  string sha256 = 2;
+  string base_sha = 3;
+  int32 diff_bytes = 4;
+  repeated string files_changed = 5;
+}
+
 message TaskStateSnapshot {
   string run_id = 1;
   string repo_path = 2;
@@ -154,6 +162,7 @@ message TaskStateSnapshot {
   string paused_from = 14;
   string pause_reason = 15;
   repeated AttemptCellSummary archive_cells = 16;
+  CheckpointSummary checkpoint = 17;
 }
 
 message RolloutStateSnapshot {

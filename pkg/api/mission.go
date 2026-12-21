@@ -1358,14 +1358,18 @@ func (s *Server) ControlTask(ctx context.Context, req *connect.Request[convergev
 			if runRec.MissionID != m.MissionID {
 				return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
 			}
-			if s.cfg.UseTemporalUpdates {
+	preserveCheckpoint := req.Msg.GetPreserveCheckpoint()
+	keepWIP := req.Msg.GetKeepWip()
+	if s.cfg.UseTemporalUpdates {
 				if tu, ok := s.cfg.Controller.(TaskUpdateController); ok && tu != nil {
 					if _, err := tu.UpdateTaskControl(ctx, wfID, workflows.TaskControlUpdateRequest{
-						Action:          act,
-						Reason:          reason,
-						Actor:           p.ID,
-						Instructions:    instr,
-						ExpectedHeadSHA: strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+						Action:             act,
+						Reason:             reason,
+						Actor:              p.ID,
+						Instructions:       instr,
+						ExpectedHeadSHA:    strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+						PreserveCheckpoint: preserveCheckpoint,
+						KeepWIP:            keepWIP,
 					}); err != nil {
 						return nil, mapUpdateError(err)
 					}
@@ -1380,13 +1384,20 @@ func (s *Server) ControlTask(ctx context.Context, req *connect.Request[convergev
 			}
 			if tc, ok := s.cfg.Controller.(TaskController); ok && tc != nil {
 				if act == "pause" {
-					err = tc.PauseTask(ctx, wfID, reason, p.ID)
+					if pwc, ok := s.cfg.Controller.(interface {
+						PauseTaskWithCheckpoint(ctx context.Context, workflowID, reason, actor string, preserveCheckpoint bool) error
+					}); ok && pwc != nil {
+						err = pwc.PauseTaskWithCheckpoint(ctx, wfID, reason, p.ID, preserveCheckpoint)
+					} else {
+						err = tc.PauseTask(ctx, wfID, reason, p.ID)
+					}
 				} else {
 					err = tc.ResumeTask(ctx, wfID, workflows.ResumeSignal{
 						Reason:          reason,
 						Actor:           p.ID,
 						Instructions:    instr,
 						ExpectedHeadSHA: strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+						KeepWIP:         keepWIP,
 					})
 				}
 				if err != nil {
@@ -1467,14 +1478,18 @@ func (s *Server) ControlTask(ctx context.Context, req *connect.Request[convergev
 		s.recordAuthzAudit(ctx, p, authAction, "run:"+wfID, fail)
 		return nil, connect.NewError(fail.connectCode, fail.err)
 	}
+	preserveCheckpoint := req.Msg.GetPreserveCheckpoint()
+	keepWIP := req.Msg.GetKeepWip()
 	if s.cfg.UseTemporalUpdates {
 		if tu, ok := s.cfg.Controller.(TaskUpdateController); ok && tu != nil {
 			if _, err := tu.UpdateTaskControl(ctx, wfID, workflows.TaskControlUpdateRequest{
-				Action:          act,
-				Reason:          reason,
-				Actor:           p.ID,
-				Instructions:    instr,
-				ExpectedHeadSHA: strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+				Action:             act,
+				Reason:             reason,
+				Actor:              p.ID,
+				Instructions:       instr,
+				ExpectedHeadSHA:    strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+				PreserveCheckpoint: preserveCheckpoint,
+				KeepWIP:            keepWIP,
 			}); err != nil {
 				return nil, mapUpdateError(err)
 			}
@@ -1492,13 +1507,20 @@ func (s *Server) ControlTask(ctx context.Context, req *connect.Request[convergev
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task controller does not support pause/resume"))
 	}
 	if act == "pause" {
-		err = tc.PauseTask(ctx, wfID, reason, p.ID)
+		if pwc, ok := s.cfg.Controller.(interface {
+			PauseTaskWithCheckpoint(ctx context.Context, workflowID, reason, actor string, preserveCheckpoint bool) error
+		}); ok && pwc != nil {
+			err = pwc.PauseTaskWithCheckpoint(ctx, wfID, reason, p.ID, preserveCheckpoint)
+		} else {
+			err = tc.PauseTask(ctx, wfID, reason, p.ID)
+		}
 	} else {
 		err = tc.ResumeTask(ctx, wfID, workflows.ResumeSignal{
 			Reason:          reason,
 			Actor:           p.ID,
 			Instructions:    instr,
 			ExpectedHeadSHA: strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+			KeepWIP:         keepWIP,
 		})
 	}
 	if err != nil {

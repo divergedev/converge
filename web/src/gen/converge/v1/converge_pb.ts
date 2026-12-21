@@ -916,6 +916,67 @@ export class AttemptCellSummary extends Message<AttemptCellSummary> {
 }
 
 /**
+ * @generated from message converge.v1.CheckpointSummary
+ */
+export class CheckpointSummary extends Message<CheckpointSummary> {
+  /**
+   * @generated from field: string uri = 1;
+   */
+  uri = "";
+
+  /**
+   * @generated from field: string sha256 = 2;
+   */
+  sha256 = "";
+
+  /**
+   * @generated from field: string base_sha = 3;
+   */
+  baseSha = "";
+
+  /**
+   * @generated from field: int32 diff_bytes = 4;
+   */
+  diffBytes = 0;
+
+  /**
+   * @generated from field: repeated string files_changed = 5;
+   */
+  filesChanged: string[] = [];
+
+  constructor(data?: PartialMessage<CheckpointSummary>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.CheckpointSummary";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "uri", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "sha256", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "base_sha", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 4, name: "diff_bytes", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
+    { no: 5, name: "files_changed", kind: "scalar", T: 9 /* ScalarType.STRING */, repeated: true },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): CheckpointSummary {
+    return new CheckpointSummary().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): CheckpointSummary {
+    return new CheckpointSummary().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): CheckpointSummary {
+    return new CheckpointSummary().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: CheckpointSummary | PlainMessage<CheckpointSummary> | undefined, b: CheckpointSummary | PlainMessage<CheckpointSummary> | undefined): boolean {
+    return proto3.util.equals(CheckpointSummary, a, b);
+  }
+}
+
+/**
  * @generated from message converge.v1.TaskStateSnapshot
  */
 export class TaskStateSnapshot extends Message<TaskStateSnapshot> {
@@ -999,6 +1060,11 @@ export class TaskStateSnapshot extends Message<TaskStateSnapshot> {
    */
   archiveCells: AttemptCellSummary[] = [];
 
+  /**
+   * @generated from field: converge.v1.CheckpointSummary checkpoint = 17;
+   */
+  checkpoint?: CheckpointSummary;
+
   constructor(data?: PartialMessage<TaskStateSnapshot>) {
     super();
     proto3.util.initPartial(data, this);
@@ -1023,6 +1089,7 @@ export class TaskStateSnapshot extends Message<TaskStateSnapshot> {
     { no: 14, name: "paused_from", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 15, name: "pause_reason", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 16, name: "archive_cells", kind: "message", T: AttemptCellSummary, repeated: true },
+    { no: 17, name: "checkpoint", kind: "message", T: CheckpointSummary },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): TaskStateSnapshot {

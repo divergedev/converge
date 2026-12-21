@@ -342,6 +342,8 @@ message ControlTaskRequest {
   string reason = 4;
   string instructions = 5;
   string expected_head_sha = 6;
+  bool preserve_checkpoint = 7;
+  bool keep_wip = 8;
 }
 
 message ControlTaskResponse {

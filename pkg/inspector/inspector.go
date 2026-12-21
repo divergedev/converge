@@ -219,6 +219,76 @@ func VerifyPatchSHA256(patch []byte, expectedHex string, required bool) error {
 	return nil
 }
 
+var _ activities.CheckpointValidator = (*PatchInspector)(nil)
+
+// ValidateCheckpoint downloads and verifies a wip.patch checkpoint out-of-band without
+// passing raw diff bytes through Temporal workflow history. Fails closed on missing fetcher,
+// size overflow, SHA-256 mismatch, protected path violations, or diff content policy hits.
+func (p *PatchInspector) ValidateCheckpoint(ctx context.Context, req activities.ValidateCheckpointRequest) (activities.ValidateCheckpointResult, error) {
+	if p.Fetcher == nil {
+		return activities.ValidateCheckpointResult{Valid: false, RejectReason: "patch fetcher not configured"}, nil
+	}
+	if strings.TrimSpace(req.CheckpointURI) == "" {
+		return activities.ValidateCheckpointResult{Valid: false, RejectReason: "missing checkpoint URI"}, nil
+	}
+	maxBytes := p.MaxPatchBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxPatchBytes
+	}
+	patch, err := p.Fetcher.FetchPatch(ctx, req.CheckpointURI, maxBytes)
+	if err != nil {
+		return activities.ValidateCheckpointResult{Valid: false, RejectReason: fmt.Sprintf("fetch checkpoint: %v", err)}, nil
+	}
+	if int64(len(patch)) > maxBytes {
+		return activities.ValidateCheckpointResult{Valid: false, RejectReason: fmt.Sprintf("%v: %d > %d", ErrPatchTooLarge, len(patch), maxBytes)}, nil
+	}
+	if err := VerifyPatchSHA256(patch, req.ExpectedSHA256, true); err != nil {
+		return activities.ValidateCheckpointResult{Valid: false, RejectReason: fmt.Sprintf("checkpoint integrity check failed: %v", err)}, nil
+	}
+	if len(bytes.TrimSpace(patch)) == 0 {
+		return activities.ValidateCheckpointResult{Valid: false, RejectReason: "checkpoint diff is empty"}, nil
+	}
+	files := ExtractChangedFiles(patch)
+	sort.Strings(files)
+
+	normImmutable := normalizeImmutablePrefixes(p.ImmutablePrefixes)
+	extraProtected := append([]string(nil), p.ExtraProtectedPaths...)
+	extraProtected = append(extraProtected, normImmutable...)
+	if protectedHits := converge.CheckProtectedPaths(files, extraProtected); len(protectedHits) > 0 {
+		return activities.ValidateCheckpointResult{
+			Valid:        false,
+			DiffBytes:    len(patch),
+			FilesChanged: files,
+			RejectReason: "checkpoint touches protected paths: " + strings.Join(protectedHits, ", "),
+		}, nil
+	}
+	if immutableHits := checkImmutablePrefixes(files, normImmutable); len(immutableHits) > 0 {
+		return activities.ValidateCheckpointResult{
+			Valid:        false,
+			DiffBytes:    len(patch),
+			FilesChanged: files,
+			RejectReason: "checkpoint touches immutable prefixes: " + strings.Join(immutableHits, ", "),
+		}, nil
+	}
+	if hits := converge.CheckDiffContent(patch, p.DiffRules); len(hits) > 0 {
+		names := make([]string, 0, len(hits))
+		for _, h := range hits {
+			names = append(names, h.Rule+":"+h.File)
+		}
+		return activities.ValidateCheckpointResult{
+			Valid:        false,
+			DiffBytes:    len(patch),
+			FilesChanged: files,
+			RejectReason: "checkpoint blocked by diff content policy rules: " + strings.Join(names, ", "),
+		}, nil
+	}
+	return activities.ValidateCheckpointResult{
+		Valid:        true,
+		DiffBytes:    len(patch),
+		FilesChanged: files,
+	}, nil
+}
+
 // InspectAndPush downloads, checks, applies, and pushes the sandbox's output patch.
 func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.DiffInspectAndPushRequest) (activities.DiffInspectAndPushResult, error) {
 	if p.Fetcher == nil || p.Pusher == nil {

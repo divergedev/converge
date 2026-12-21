@@ -140,6 +140,15 @@ func (s *SignedLocalStore) MintArtifactUploadURLs(ctx context.Context, runID str
 	return patchURL, metaURL, nil
 }
 
+// MintCheckpointUploadURL returns a short-lived signed PUT URL for wip.patch checkpoint uploads.
+func (s *SignedLocalStore) MintCheckpointUploadURL(_ context.Context, runID string) (string, error) {
+	rID, err := safeSegment(runID)
+	if err != nil {
+		return "", fmt.Errorf("invalid runID: %w", err)
+	}
+	return s.signURL(http.MethodPut, fmt.Sprintf("/artifacts/%s/wip.patch", rID))
+}
+
 // MintArtifactDownloadURL returns a short-lived signed GET URL for an uploaded artifact.
 func (s *SignedLocalStore) MintArtifactDownloadURL(runID, name string) (string, error) {
 	rID, err := safeSegment(runID)

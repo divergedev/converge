@@ -218,7 +218,7 @@ var ConvergeService_SteerTaskSchema = []byte("{\"type\":\"object\",\"properties\
 const ConvergeService_ControlTaskName = "ConvergeService_ControlTask"
 const ConvergeService_ControlTaskDescription = ""
 
-var ConvergeService_ControlTaskSchema = []byte("{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+var ConvergeService_ControlTaskSchema = []byte("{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"keepWip\":{\"type\":\"boolean\"},\"missionId\":{\"type\":\"string\"},\"preserveCheckpoint\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 const ConvergeService_ControlRolloutName = "ConvergeService_ControlRollout"
 const ConvergeService_ControlRolloutDescription = ""

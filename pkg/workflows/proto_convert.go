@@ -385,7 +385,7 @@ func AbortSignalFromProto(p *convergev1.AbortSignal) AbortSignal {
 
 // TaskStateSnapshotToProto converts a workflows.TaskStateSnapshot into its protobuf message.
 func TaskStateSnapshotToProto(s TaskStateSnapshot) *convergev1.TaskStateSnapshot {
-	return &convergev1.TaskStateSnapshot{
+	out := &convergev1.TaskStateSnapshot{
 		RunId:       s.RunID,
 		RepoPath:    s.RepoPath,
 		State:       s.State,
@@ -402,6 +402,16 @@ func TaskStateSnapshotToProto(s TaskStateSnapshot) *convergev1.TaskStateSnapshot
 		PausedFrom:  s.PausedFrom,
 		PauseReason: s.PauseReason,
 	}
+	if s.Checkpoint != nil {
+		out.Checkpoint = &convergev1.CheckpointSummary{
+			Uri:          s.Checkpoint.URI,
+			Sha256:       s.Checkpoint.SHA256,
+			BaseSha:      s.Checkpoint.BaseSHA,
+			DiffBytes:    int32(s.Checkpoint.DiffBytes),
+			FilesChanged: append([]string(nil), s.Checkpoint.FilesChanged...),
+		}
+	}
+	return out
 }
 
 // TaskStateSnapshotFromProto converts a *convergev1.TaskStateSnapshot into its domain struct.
@@ -409,7 +419,7 @@ func TaskStateSnapshotFromProto(p *convergev1.TaskStateSnapshot) TaskStateSnapsh
 	if p == nil {
 		return TaskStateSnapshot{}
 	}
-	return TaskStateSnapshot{
+	out := TaskStateSnapshot{
 		RunID:       p.GetRunId(),
 		RepoPath:    p.GetRepoPath(),
 		State:       p.GetState(),
@@ -426,6 +436,16 @@ func TaskStateSnapshotFromProto(p *convergev1.TaskStateSnapshot) TaskStateSnapsh
 		PausedFrom:  p.GetPausedFrom(),
 		PauseReason: p.GetPauseReason(),
 	}
+	if c := p.GetCheckpoint(); c != nil {
+		out.Checkpoint = &CheckpointSummary{
+			URI:          c.GetUri(),
+			SHA256:       c.GetSha256(),
+			BaseSHA:      c.GetBaseSha(),
+			DiffBytes:    int(c.GetDiffBytes()),
+			FilesChanged: append([]string(nil), c.GetFilesChanged()...),
+		}
+	}
+	return out
 }
 
 // RolloutStateSnapshotToProto converts a workflows.RolloutStateSnapshot into its protobuf message.

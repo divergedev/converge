@@ -115,8 +115,9 @@ type AbortSignal struct {
 
 // PauseSignal requests pausing a running task at a lease-free boundary.
 type PauseSignal struct {
-	Reason string `json:"reason,omitempty"`
-	Actor  string `json:"actor,omitempty"`
+	Reason             string `json:"reason,omitempty"`
+	Actor              string `json:"actor,omitempty"`
+	PreserveCheckpoint bool   `json:"preserveCheckpoint,omitempty"`
 }
 
 // ResumeSignal resumes a paused task, optionally queuing follow-up instructions.
@@ -125,6 +126,17 @@ type ResumeSignal struct {
 	Actor           string `json:"actor,omitempty"`
 	Instructions    string `json:"instructions,omitempty"`
 	ExpectedHeadSHA string `json:"expectedHeadSha,omitempty"`
+	KeepWIP         bool   `json:"keepWip,omitempty"`
+}
+
+// CheckpointSummary records out-of-band metadata for a validated paused wip.patch checkpoint
+// (never containing raw diff bytes).
+type CheckpointSummary struct {
+	URI          string   `json:"uri"`
+	SHA256       string   `json:"sha256"`
+	BaseSHA      string   `json:"baseSha"`
+	DiffBytes    int      `json:"diffBytes,omitempty"`
+	FilesChanged []string `json:"filesChanged,omitempty"`
 }
 
 // TaskSteerSignal delivers operator steering instructions to a running or paused task.
@@ -169,6 +181,7 @@ type TaskStateSnapshot struct {
 	PausedFrom   string               `json:"pausedFrom,omitempty"`
 	PauseReason  string               `json:"pauseReason,omitempty"`
 	ArchiveCells []repair.AttemptCell `json:"archiveCells,omitempty"`
+	Checkpoint   *CheckpointSummary   `json:"checkpoint,omitempty"`
 }
 
 // RolloutStateSnapshot tracks wave/level progress for FleetRolloutWorkflow and FactoryRunWorkflow.
@@ -193,6 +206,7 @@ type TaskControlUpdateRequest struct {
 	Instructions       string `json:"instructions,omitempty"`
 	PreemptCurrent     bool   `json:"preemptCurrent,omitempty"`
 	PreserveCheckpoint bool   `json:"preserveCheckpoint,omitempty"`
+	KeepWIP            bool   `json:"keepWip,omitempty"`
 	ExpectedHeadSHA    string `json:"expectedHeadSha,omitempty"`
 	ForkFromCell       string `json:"forkFromCell,omitempty"` // "" | "root" | <cellId>
 	CellID             string `json:"cellId,omitempty"`

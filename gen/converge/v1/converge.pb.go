@@ -1148,6 +1148,82 @@ func (x *AttemptCellSummary) GetInfraRetryCount() int32 {
 	return 0
 }
 
+type CheckpointSummary struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Uri           string                 `protobuf:"bytes,1,opt,name=uri,proto3" json:"uri,omitempty"`
+	Sha256        string                 `protobuf:"bytes,2,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	BaseSha       string                 `protobuf:"bytes,3,opt,name=base_sha,json=baseSha,proto3" json:"base_sha,omitempty"`
+	DiffBytes     int32                  `protobuf:"varint,4,opt,name=diff_bytes,json=diffBytes,proto3" json:"diff_bytes,omitempty"`
+	FilesChanged  []string               `protobuf:"bytes,5,rep,name=files_changed,json=filesChanged,proto3" json:"files_changed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CheckpointSummary) Reset() {
+	*x = CheckpointSummary{}
+	mi := &file_converge_v1_converge_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckpointSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckpointSummary) ProtoMessage() {}
+
+func (x *CheckpointSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_converge_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckpointSummary.ProtoReflect.Descriptor instead.
+func (*CheckpointSummary) Descriptor() ([]byte, []int) {
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *CheckpointSummary) GetUri() string {
+	if x != nil {
+		return x.Uri
+	}
+	return ""
+}
+
+func (x *CheckpointSummary) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+func (x *CheckpointSummary) GetBaseSha() string {
+	if x != nil {
+		return x.BaseSha
+	}
+	return ""
+}
+
+func (x *CheckpointSummary) GetDiffBytes() int32 {
+	if x != nil {
+		return x.DiffBytes
+	}
+	return 0
+}
+
+func (x *CheckpointSummary) GetFilesChanged() []string {
+	if x != nil {
+		return x.FilesChanged
+	}
+	return nil
+}
+
 type TaskStateSnapshot struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
@@ -1166,13 +1242,14 @@ type TaskStateSnapshot struct {
 	PausedFrom    string                 `protobuf:"bytes,14,opt,name=paused_from,json=pausedFrom,proto3" json:"paused_from,omitempty"`
 	PauseReason   string                 `protobuf:"bytes,15,opt,name=pause_reason,json=pauseReason,proto3" json:"pause_reason,omitempty"`
 	ArchiveCells  []*AttemptCellSummary  `protobuf:"bytes,16,rep,name=archive_cells,json=archiveCells,proto3" json:"archive_cells,omitempty"`
+	Checkpoint    *CheckpointSummary     `protobuf:"bytes,17,opt,name=checkpoint,proto3" json:"checkpoint,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TaskStateSnapshot) Reset() {
 	*x = TaskStateSnapshot{}
-	mi := &file_converge_v1_converge_proto_msgTypes[9]
+	mi := &file_converge_v1_converge_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1184,7 +1261,7 @@ func (x *TaskStateSnapshot) String() string {
 func (*TaskStateSnapshot) ProtoMessage() {}
 
 func (x *TaskStateSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[9]
+	mi := &file_converge_v1_converge_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1197,7 +1274,7 @@ func (x *TaskStateSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskStateSnapshot.ProtoReflect.Descriptor instead.
 func (*TaskStateSnapshot) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{9}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *TaskStateSnapshot) GetRunId() string {
@@ -1312,6 +1389,13 @@ func (x *TaskStateSnapshot) GetArchiveCells() []*AttemptCellSummary {
 	return nil
 }
 
+func (x *TaskStateSnapshot) GetCheckpoint() *CheckpointSummary {
+	if x != nil {
+		return x.Checkpoint
+	}
+	return nil
+}
+
 type RolloutStateSnapshot struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	RunId              string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
@@ -1330,7 +1414,7 @@ type RolloutStateSnapshot struct {
 
 func (x *RolloutStateSnapshot) Reset() {
 	*x = RolloutStateSnapshot{}
-	mi := &file_converge_v1_converge_proto_msgTypes[10]
+	mi := &file_converge_v1_converge_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1342,7 +1426,7 @@ func (x *RolloutStateSnapshot) String() string {
 func (*RolloutStateSnapshot) ProtoMessage() {}
 
 func (x *RolloutStateSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[10]
+	mi := &file_converge_v1_converge_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1355,7 +1439,7 @@ func (x *RolloutStateSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RolloutStateSnapshot.ProtoReflect.Descriptor instead.
 func (*RolloutStateSnapshot) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{10}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RolloutStateSnapshot) GetRunId() string {
@@ -1454,7 +1538,7 @@ type RepoTaskSpec struct {
 
 func (x *RepoTaskSpec) Reset() {
 	*x = RepoTaskSpec{}
-	mi := &file_converge_v1_converge_proto_msgTypes[11]
+	mi := &file_converge_v1_converge_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1466,7 +1550,7 @@ func (x *RepoTaskSpec) String() string {
 func (*RepoTaskSpec) ProtoMessage() {}
 
 func (x *RepoTaskSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[11]
+	mi := &file_converge_v1_converge_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1479,7 +1563,7 @@ func (x *RepoTaskSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RepoTaskSpec.ProtoReflect.Descriptor instead.
 func (*RepoTaskSpec) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{11}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *RepoTaskSpec) GetOrder() *WorkOrder {
@@ -1623,7 +1707,7 @@ type FleetRolloutSpec struct {
 
 func (x *FleetRolloutSpec) Reset() {
 	*x = FleetRolloutSpec{}
-	mi := &file_converge_v1_converge_proto_msgTypes[12]
+	mi := &file_converge_v1_converge_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1635,7 +1719,7 @@ func (x *FleetRolloutSpec) String() string {
 func (*FleetRolloutSpec) ProtoMessage() {}
 
 func (x *FleetRolloutSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[12]
+	mi := &file_converge_v1_converge_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1648,7 +1732,7 @@ func (x *FleetRolloutSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FleetRolloutSpec.ProtoReflect.Descriptor instead.
 func (*FleetRolloutSpec) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{12}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *FleetRolloutSpec) GetOrder() *WorkOrder {
@@ -1714,7 +1798,7 @@ type FactoryRunSpec struct {
 
 func (x *FactoryRunSpec) Reset() {
 	*x = FactoryRunSpec{}
-	mi := &file_converge_v1_converge_proto_msgTypes[13]
+	mi := &file_converge_v1_converge_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1726,7 +1810,7 @@ func (x *FactoryRunSpec) String() string {
 func (*FactoryRunSpec) ProtoMessage() {}
 
 func (x *FactoryRunSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[13]
+	mi := &file_converge_v1_converge_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1739,7 +1823,7 @@ func (x *FactoryRunSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FactoryRunSpec.ProtoReflect.Descriptor instead.
 func (*FactoryRunSpec) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{13}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *FactoryRunSpec) GetOrder() *WorkOrder {
@@ -1796,7 +1880,7 @@ type UsageSummary struct {
 
 func (x *UsageSummary) Reset() {
 	*x = UsageSummary{}
-	mi := &file_converge_v1_converge_proto_msgTypes[14]
+	mi := &file_converge_v1_converge_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1808,7 +1892,7 @@ func (x *UsageSummary) String() string {
 func (*UsageSummary) ProtoMessage() {}
 
 func (x *UsageSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[14]
+	mi := &file_converge_v1_converge_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1821,7 +1905,7 @@ func (x *UsageSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageSummary.ProtoReflect.Descriptor instead.
 func (*UsageSummary) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{14}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *UsageSummary) GetInputTokens() int64 {
@@ -1877,7 +1961,7 @@ type BuilderMeta struct {
 
 func (x *BuilderMeta) Reset() {
 	*x = BuilderMeta{}
-	mi := &file_converge_v1_converge_proto_msgTypes[15]
+	mi := &file_converge_v1_converge_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1889,7 +1973,7 @@ func (x *BuilderMeta) String() string {
 func (*BuilderMeta) ProtoMessage() {}
 
 func (x *BuilderMeta) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[15]
+	mi := &file_converge_v1_converge_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1902,7 +1986,7 @@ func (x *BuilderMeta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuilderMeta.ProtoReflect.Descriptor instead.
 func (*BuilderMeta) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{15}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *BuilderMeta) GetRunId() string {
@@ -2037,7 +2121,7 @@ type TerminationRecord struct {
 
 func (x *TerminationRecord) Reset() {
 	*x = TerminationRecord{}
-	mi := &file_converge_v1_converge_proto_msgTypes[16]
+	mi := &file_converge_v1_converge_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2049,7 +2133,7 @@ func (x *TerminationRecord) String() string {
 func (*TerminationRecord) ProtoMessage() {}
 
 func (x *TerminationRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[16]
+	mi := &file_converge_v1_converge_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2062,7 +2146,7 @@ func (x *TerminationRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminationRecord.ProtoReflect.Descriptor instead.
 func (*TerminationRecord) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{16}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *TerminationRecord) GetPatchSha256() string {
@@ -2122,7 +2206,7 @@ type AuditRecord struct {
 
 func (x *AuditRecord) Reset() {
 	*x = AuditRecord{}
-	mi := &file_converge_v1_converge_proto_msgTypes[17]
+	mi := &file_converge_v1_converge_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2134,7 +2218,7 @@ func (x *AuditRecord) String() string {
 func (*AuditRecord) ProtoMessage() {}
 
 func (x *AuditRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[17]
+	mi := &file_converge_v1_converge_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2147,7 +2231,7 @@ func (x *AuditRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditRecord.ProtoReflect.Descriptor instead.
 func (*AuditRecord) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{17}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *AuditRecord) GetOrder() *WorkOrder {
@@ -2265,7 +2349,7 @@ type RepoTaskResult struct {
 
 func (x *RepoTaskResult) Reset() {
 	*x = RepoTaskResult{}
-	mi := &file_converge_v1_converge_proto_msgTypes[18]
+	mi := &file_converge_v1_converge_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2277,7 +2361,7 @@ func (x *RepoTaskResult) String() string {
 func (*RepoTaskResult) ProtoMessage() {}
 
 func (x *RepoTaskResult) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[18]
+	mi := &file_converge_v1_converge_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2290,7 +2374,7 @@ func (x *RepoTaskResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RepoTaskResult.ProtoReflect.Descriptor instead.
 func (*RepoTaskResult) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{18}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *RepoTaskResult) GetRunId() string {
@@ -2372,7 +2456,7 @@ type AbortChangeSpec struct {
 
 func (x *AbortChangeSpec) Reset() {
 	*x = AbortChangeSpec{}
-	mi := &file_converge_v1_converge_proto_msgTypes[19]
+	mi := &file_converge_v1_converge_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2384,7 +2468,7 @@ func (x *AbortChangeSpec) String() string {
 func (*AbortChangeSpec) ProtoMessage() {}
 
 func (x *AbortChangeSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[19]
+	mi := &file_converge_v1_converge_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2397,7 +2481,7 @@ func (x *AbortChangeSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbortChangeSpec.ProtoReflect.Descriptor instead.
 func (*AbortChangeSpec) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{19}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *AbortChangeSpec) GetOrder() *WorkOrder {
@@ -2471,7 +2555,7 @@ type AbortChangeResult struct {
 
 func (x *AbortChangeResult) Reset() {
 	*x = AbortChangeResult{}
-	mi := &file_converge_v1_converge_proto_msgTypes[20]
+	mi := &file_converge_v1_converge_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2483,7 +2567,7 @@ func (x *AbortChangeResult) String() string {
 func (*AbortChangeResult) ProtoMessage() {}
 
 func (x *AbortChangeResult) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[20]
+	mi := &file_converge_v1_converge_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2496,7 +2580,7 @@ func (x *AbortChangeResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbortChangeResult.ProtoReflect.Descriptor instead.
 func (*AbortChangeResult) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{20}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *AbortChangeResult) GetRunId() string {
@@ -2559,7 +2643,7 @@ type LeaseAcquireSignal struct {
 
 func (x *LeaseAcquireSignal) Reset() {
 	*x = LeaseAcquireSignal{}
-	mi := &file_converge_v1_converge_proto_msgTypes[21]
+	mi := &file_converge_v1_converge_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2571,7 +2655,7 @@ func (x *LeaseAcquireSignal) String() string {
 func (*LeaseAcquireSignal) ProtoMessage() {}
 
 func (x *LeaseAcquireSignal) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[21]
+	mi := &file_converge_v1_converge_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2584,7 +2668,7 @@ func (x *LeaseAcquireSignal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaseAcquireSignal.ProtoReflect.Descriptor instead.
 func (*LeaseAcquireSignal) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{21}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *LeaseAcquireSignal) GetRequesterWorkflowId() string {
@@ -2618,7 +2702,7 @@ type LeaseReleaseSignal struct {
 
 func (x *LeaseReleaseSignal) Reset() {
 	*x = LeaseReleaseSignal{}
-	mi := &file_converge_v1_converge_proto_msgTypes[22]
+	mi := &file_converge_v1_converge_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2630,7 +2714,7 @@ func (x *LeaseReleaseSignal) String() string {
 func (*LeaseReleaseSignal) ProtoMessage() {}
 
 func (x *LeaseReleaseSignal) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[22]
+	mi := &file_converge_v1_converge_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2643,7 +2727,7 @@ func (x *LeaseReleaseSignal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaseReleaseSignal.ProtoReflect.Descriptor instead.
 func (*LeaseReleaseSignal) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{22}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *LeaseReleaseSignal) GetRequesterWorkflowId() string {
@@ -2671,7 +2755,7 @@ type LeaseGrant struct {
 
 func (x *LeaseGrant) Reset() {
 	*x = LeaseGrant{}
-	mi := &file_converge_v1_converge_proto_msgTypes[23]
+	mi := &file_converge_v1_converge_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2683,7 +2767,7 @@ func (x *LeaseGrant) String() string {
 func (*LeaseGrant) ProtoMessage() {}
 
 func (x *LeaseGrant) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[23]
+	mi := &file_converge_v1_converge_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2696,7 +2780,7 @@ func (x *LeaseGrant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaseGrant.ProtoReflect.Descriptor instead.
 func (*LeaseGrant) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{23}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *LeaseGrant) GetRepoPath() string {
@@ -2733,7 +2817,7 @@ type LeaseStateSnapshot struct {
 
 func (x *LeaseStateSnapshot) Reset() {
 	*x = LeaseStateSnapshot{}
-	mi := &file_converge_v1_converge_proto_msgTypes[24]
+	mi := &file_converge_v1_converge_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2745,7 +2829,7 @@ func (x *LeaseStateSnapshot) String() string {
 func (*LeaseStateSnapshot) ProtoMessage() {}
 
 func (x *LeaseStateSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[24]
+	mi := &file_converge_v1_converge_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2758,7 +2842,7 @@ func (x *LeaseStateSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaseStateSnapshot.ProtoReflect.Descriptor instead.
 func (*LeaseStateSnapshot) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{24}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *LeaseStateSnapshot) GetRepoPath() string {
@@ -2809,7 +2893,7 @@ type CIResultSignal struct {
 
 func (x *CIResultSignal) Reset() {
 	*x = CIResultSignal{}
-	mi := &file_converge_v1_converge_proto_msgTypes[25]
+	mi := &file_converge_v1_converge_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2821,7 +2905,7 @@ func (x *CIResultSignal) String() string {
 func (*CIResultSignal) ProtoMessage() {}
 
 func (x *CIResultSignal) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[25]
+	mi := &file_converge_v1_converge_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2834,7 +2918,7 @@ func (x *CIResultSignal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CIResultSignal.ProtoReflect.Descriptor instead.
 func (*CIResultSignal) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{25}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *CIResultSignal) GetHeadSha() string {
@@ -2881,7 +2965,7 @@ type ReviewVerdictSignal struct {
 
 func (x *ReviewVerdictSignal) Reset() {
 	*x = ReviewVerdictSignal{}
-	mi := &file_converge_v1_converge_proto_msgTypes[26]
+	mi := &file_converge_v1_converge_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2893,7 +2977,7 @@ func (x *ReviewVerdictSignal) String() string {
 func (*ReviewVerdictSignal) ProtoMessage() {}
 
 func (x *ReviewVerdictSignal) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[26]
+	mi := &file_converge_v1_converge_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2906,7 +2990,7 @@ func (x *ReviewVerdictSignal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReviewVerdictSignal.ProtoReflect.Descriptor instead.
 func (*ReviewVerdictSignal) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{26}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ReviewVerdictSignal) GetDecision() *ReviewDecision {
@@ -2926,7 +3010,7 @@ type AbortSignal struct {
 
 func (x *AbortSignal) Reset() {
 	*x = AbortSignal{}
-	mi := &file_converge_v1_converge_proto_msgTypes[27]
+	mi := &file_converge_v1_converge_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2938,7 +3022,7 @@ func (x *AbortSignal) String() string {
 func (*AbortSignal) ProtoMessage() {}
 
 func (x *AbortSignal) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[27]
+	mi := &file_converge_v1_converge_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2951,7 +3035,7 @@ func (x *AbortSignal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbortSignal.ProtoReflect.Descriptor instead.
 func (*AbortSignal) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{27}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *AbortSignal) GetReason() string {
@@ -2984,7 +3068,7 @@ type TraceEvent struct {
 
 func (x *TraceEvent) Reset() {
 	*x = TraceEvent{}
-	mi := &file_converge_v1_converge_proto_msgTypes[28]
+	mi := &file_converge_v1_converge_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2996,7 +3080,7 @@ func (x *TraceEvent) String() string {
 func (*TraceEvent) ProtoMessage() {}
 
 func (x *TraceEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[28]
+	mi := &file_converge_v1_converge_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3009,7 +3093,7 @@ func (x *TraceEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TraceEvent.ProtoReflect.Descriptor instead.
 func (*TraceEvent) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{28}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *TraceEvent) GetTimestamp() *timestamppb.Timestamp {
@@ -3081,7 +3165,7 @@ type AuditChainRecord struct {
 
 func (x *AuditChainRecord) Reset() {
 	*x = AuditChainRecord{}
-	mi := &file_converge_v1_converge_proto_msgTypes[29]
+	mi := &file_converge_v1_converge_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3093,7 +3177,7 @@ func (x *AuditChainRecord) String() string {
 func (*AuditChainRecord) ProtoMessage() {}
 
 func (x *AuditChainRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_converge_proto_msgTypes[29]
+	mi := &file_converge_v1_converge_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3106,7 +3190,7 @@ func (x *AuditChainRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditChainRecord.ProtoReflect.Descriptor instead.
 func (*AuditChainRecord) Descriptor() ([]byte, []int) {
-	return file_converge_v1_converge_proto_rawDescGZIP(), []int{29}
+	return file_converge_v1_converge_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *AuditChainRecord) GetIndex() uint64 {
@@ -3248,7 +3332,14 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\rCriteriaEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\r\n" +
-	"\v_holdout_ok\"\x9a\x04\n" +
+	"\v_holdout_ok\"\x9c\x01\n" +
+	"\x11CheckpointSummary\x12\x10\n" +
+	"\x03uri\x18\x01 \x01(\tR\x03uri\x12\x16\n" +
+	"\x06sha256\x18\x02 \x01(\tR\x06sha256\x12\x19\n" +
+	"\bbase_sha\x18\x03 \x01(\tR\abaseSha\x12\x1d\n" +
+	"\n" +
+	"diff_bytes\x18\x04 \x01(\x05R\tdiffBytes\x12#\n" +
+	"\rfiles_changed\x18\x05 \x03(\tR\ffilesChanged\"\xda\x04\n" +
 	"\x11TaskStateSnapshot\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1b\n" +
 	"\trepo_path\x18\x02 \x01(\tR\brepoPath\x12\x14\n" +
@@ -3273,7 +3364,10 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\vpaused_from\x18\x0e \x01(\tR\n" +
 	"pausedFrom\x12!\n" +
 	"\fpause_reason\x18\x0f \x01(\tR\vpauseReason\x12D\n" +
-	"\rarchive_cells\x18\x10 \x03(\v2\x1f.converge.v1.AttemptCellSummaryR\farchiveCells\"\xc7\x02\n" +
+	"\rarchive_cells\x18\x10 \x03(\v2\x1f.converge.v1.AttemptCellSummaryR\farchiveCells\x12>\n" +
+	"\n" +
+	"checkpoint\x18\x11 \x01(\v2\x1e.converge.v1.CheckpointSummaryR\n" +
+	"checkpoint\"\xc7\x02\n" +
 	"\x14RolloutStateSnapshot\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1f\n" +
 	"\vtotal_repos\x18\x02 \x01(\x05R\n" +
@@ -3494,7 +3588,7 @@ func file_converge_v1_converge_proto_rawDescGZIP() []byte {
 }
 
 var file_converge_v1_converge_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_converge_v1_converge_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
+var file_converge_v1_converge_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
 var file_converge_v1_converge_proto_goTypes = []any{
 	(WorkOrderKind)(0),            // 0: converge.v1.WorkOrderKind
 	(AutonomyTier)(0),             // 1: converge.v1.AutonomyTier
@@ -3509,31 +3603,32 @@ var file_converge_v1_converge_proto_goTypes = []any{
 	(*ReviewDecision)(nil),        // 10: converge.v1.ReviewDecision
 	(*ControlFlags)(nil),          // 11: converge.v1.ControlFlags
 	(*AttemptCellSummary)(nil),    // 12: converge.v1.AttemptCellSummary
-	(*TaskStateSnapshot)(nil),     // 13: converge.v1.TaskStateSnapshot
-	(*RolloutStateSnapshot)(nil),  // 14: converge.v1.RolloutStateSnapshot
-	(*RepoTaskSpec)(nil),          // 15: converge.v1.RepoTaskSpec
-	(*FleetRolloutSpec)(nil),      // 16: converge.v1.FleetRolloutSpec
-	(*FactoryRunSpec)(nil),        // 17: converge.v1.FactoryRunSpec
-	(*UsageSummary)(nil),          // 18: converge.v1.UsageSummary
-	(*BuilderMeta)(nil),           // 19: converge.v1.BuilderMeta
-	(*TerminationRecord)(nil),     // 20: converge.v1.TerminationRecord
-	(*AuditRecord)(nil),           // 21: converge.v1.AuditRecord
-	(*RepoTaskResult)(nil),        // 22: converge.v1.RepoTaskResult
-	(*AbortChangeSpec)(nil),       // 23: converge.v1.AbortChangeSpec
-	(*AbortChangeResult)(nil),     // 24: converge.v1.AbortChangeResult
-	(*LeaseAcquireSignal)(nil),    // 25: converge.v1.LeaseAcquireSignal
-	(*LeaseReleaseSignal)(nil),    // 26: converge.v1.LeaseReleaseSignal
-	(*LeaseGrant)(nil),            // 27: converge.v1.LeaseGrant
-	(*LeaseStateSnapshot)(nil),    // 28: converge.v1.LeaseStateSnapshot
-	(*CIResultSignal)(nil),        // 29: converge.v1.CIResultSignal
-	(*ReviewVerdictSignal)(nil),   // 30: converge.v1.ReviewVerdictSignal
-	(*AbortSignal)(nil),           // 31: converge.v1.AbortSignal
-	(*TraceEvent)(nil),            // 32: converge.v1.TraceEvent
-	(*AuditChainRecord)(nil),      // 33: converge.v1.AuditChainRecord
-	nil,                           // 34: converge.v1.AttemptCellSummary.CriteriaEntry
-	nil,                           // 35: converge.v1.TraceEvent.MetadataEntry
-	(*durationpb.Duration)(nil),   // 36: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 37: google.protobuf.Timestamp
+	(*CheckpointSummary)(nil),     // 13: converge.v1.CheckpointSummary
+	(*TaskStateSnapshot)(nil),     // 14: converge.v1.TaskStateSnapshot
+	(*RolloutStateSnapshot)(nil),  // 15: converge.v1.RolloutStateSnapshot
+	(*RepoTaskSpec)(nil),          // 16: converge.v1.RepoTaskSpec
+	(*FleetRolloutSpec)(nil),      // 17: converge.v1.FleetRolloutSpec
+	(*FactoryRunSpec)(nil),        // 18: converge.v1.FactoryRunSpec
+	(*UsageSummary)(nil),          // 19: converge.v1.UsageSummary
+	(*BuilderMeta)(nil),           // 20: converge.v1.BuilderMeta
+	(*TerminationRecord)(nil),     // 21: converge.v1.TerminationRecord
+	(*AuditRecord)(nil),           // 22: converge.v1.AuditRecord
+	(*RepoTaskResult)(nil),        // 23: converge.v1.RepoTaskResult
+	(*AbortChangeSpec)(nil),       // 24: converge.v1.AbortChangeSpec
+	(*AbortChangeResult)(nil),     // 25: converge.v1.AbortChangeResult
+	(*LeaseAcquireSignal)(nil),    // 26: converge.v1.LeaseAcquireSignal
+	(*LeaseReleaseSignal)(nil),    // 27: converge.v1.LeaseReleaseSignal
+	(*LeaseGrant)(nil),            // 28: converge.v1.LeaseGrant
+	(*LeaseStateSnapshot)(nil),    // 29: converge.v1.LeaseStateSnapshot
+	(*CIResultSignal)(nil),        // 30: converge.v1.CIResultSignal
+	(*ReviewVerdictSignal)(nil),   // 31: converge.v1.ReviewVerdictSignal
+	(*AbortSignal)(nil),           // 32: converge.v1.AbortSignal
+	(*TraceEvent)(nil),            // 33: converge.v1.TraceEvent
+	(*AuditChainRecord)(nil),      // 34: converge.v1.AuditChainRecord
+	nil,                           // 35: converge.v1.AttemptCellSummary.CriteriaEntry
+	nil,                           // 36: converge.v1.TraceEvent.MetadataEntry
+	(*durationpb.Duration)(nil),   // 37: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil), // 38: google.protobuf.Timestamp
 }
 var file_converge_v1_converge_proto_depIdxs = []int32{
 	0,  // 0: converge.v1.WorkOrder.kind:type_name -> converge.v1.WorkOrderKind
@@ -3544,34 +3639,35 @@ var file_converge_v1_converge_proto_depIdxs = []int32{
 	6,  // 5: converge.v1.ExecutionPlan.criteria:type_name -> converge.v1.AcceptanceCriterion
 	8,  // 6: converge.v1.ProofBundle.results:type_name -> converge.v1.CriterionProof
 	3,  // 7: converge.v1.ReviewDecision.verdict:type_name -> converge.v1.ReviewVerdict
-	34, // 8: converge.v1.AttemptCellSummary.criteria:type_name -> converge.v1.AttemptCellSummary.CriteriaEntry
+	35, // 8: converge.v1.AttemptCellSummary.criteria:type_name -> converge.v1.AttemptCellSummary.CriteriaEntry
 	12, // 9: converge.v1.TaskStateSnapshot.archive_cells:type_name -> converge.v1.AttemptCellSummary
-	4,  // 10: converge.v1.RepoTaskSpec.order:type_name -> converge.v1.WorkOrder
-	1,  // 11: converge.v1.RepoTaskSpec.effective_tier:type_name -> converge.v1.AutonomyTier
-	36, // 12: converge.v1.RepoTaskSpec.poll_interval:type_name -> google.protobuf.Duration
-	36, // 13: converge.v1.RepoTaskSpec.lease_wait_timeout:type_name -> google.protobuf.Duration
-	36, // 14: converge.v1.RepoTaskSpec.verify_timeout:type_name -> google.protobuf.Duration
-	4,  // 15: converge.v1.FleetRolloutSpec.order:type_name -> converge.v1.WorkOrder
-	4,  // 16: converge.v1.FactoryRunSpec.order:type_name -> converge.v1.WorkOrder
-	7,  // 17: converge.v1.FactoryRunSpec.plan:type_name -> converge.v1.ExecutionPlan
-	36, // 18: converge.v1.BuilderMeta.duration:type_name -> google.protobuf.Duration
-	18, // 19: converge.v1.BuilderMeta.usage:type_name -> converge.v1.UsageSummary
-	4,  // 20: converge.v1.AuditRecord.order:type_name -> converge.v1.WorkOrder
-	9,  // 21: converge.v1.AuditRecord.proof:type_name -> converge.v1.ProofBundle
-	37, // 22: converge.v1.AuditRecord.timestamp:type_name -> google.protobuf.Timestamp
-	9,  // 23: converge.v1.RepoTaskResult.proof_bundle:type_name -> converge.v1.ProofBundle
-	4,  // 24: converge.v1.AbortChangeSpec.order:type_name -> converge.v1.WorkOrder
-	36, // 25: converge.v1.AbortChangeSpec.lease_wait_timeout:type_name -> google.protobuf.Duration
-	2,  // 26: converge.v1.LeaseAcquireSignal.priority:type_name -> converge.v1.Priority
-	10, // 27: converge.v1.ReviewVerdictSignal.decision:type_name -> converge.v1.ReviewDecision
-	37, // 28: converge.v1.TraceEvent.timestamp:type_name -> google.protobuf.Timestamp
-	35, // 29: converge.v1.TraceEvent.metadata:type_name -> converge.v1.TraceEvent.MetadataEntry
-	21, // 30: converge.v1.AuditChainRecord.record:type_name -> converge.v1.AuditRecord
-	31, // [31:31] is the sub-list for method output_type
-	31, // [31:31] is the sub-list for method input_type
-	31, // [31:31] is the sub-list for extension type_name
-	31, // [31:31] is the sub-list for extension extendee
-	0,  // [0:31] is the sub-list for field type_name
+	13, // 10: converge.v1.TaskStateSnapshot.checkpoint:type_name -> converge.v1.CheckpointSummary
+	4,  // 11: converge.v1.RepoTaskSpec.order:type_name -> converge.v1.WorkOrder
+	1,  // 12: converge.v1.RepoTaskSpec.effective_tier:type_name -> converge.v1.AutonomyTier
+	37, // 13: converge.v1.RepoTaskSpec.poll_interval:type_name -> google.protobuf.Duration
+	37, // 14: converge.v1.RepoTaskSpec.lease_wait_timeout:type_name -> google.protobuf.Duration
+	37, // 15: converge.v1.RepoTaskSpec.verify_timeout:type_name -> google.protobuf.Duration
+	4,  // 16: converge.v1.FleetRolloutSpec.order:type_name -> converge.v1.WorkOrder
+	4,  // 17: converge.v1.FactoryRunSpec.order:type_name -> converge.v1.WorkOrder
+	7,  // 18: converge.v1.FactoryRunSpec.plan:type_name -> converge.v1.ExecutionPlan
+	37, // 19: converge.v1.BuilderMeta.duration:type_name -> google.protobuf.Duration
+	19, // 20: converge.v1.BuilderMeta.usage:type_name -> converge.v1.UsageSummary
+	4,  // 21: converge.v1.AuditRecord.order:type_name -> converge.v1.WorkOrder
+	9,  // 22: converge.v1.AuditRecord.proof:type_name -> converge.v1.ProofBundle
+	38, // 23: converge.v1.AuditRecord.timestamp:type_name -> google.protobuf.Timestamp
+	9,  // 24: converge.v1.RepoTaskResult.proof_bundle:type_name -> converge.v1.ProofBundle
+	4,  // 25: converge.v1.AbortChangeSpec.order:type_name -> converge.v1.WorkOrder
+	37, // 26: converge.v1.AbortChangeSpec.lease_wait_timeout:type_name -> google.protobuf.Duration
+	2,  // 27: converge.v1.LeaseAcquireSignal.priority:type_name -> converge.v1.Priority
+	10, // 28: converge.v1.ReviewVerdictSignal.decision:type_name -> converge.v1.ReviewDecision
+	38, // 29: converge.v1.TraceEvent.timestamp:type_name -> google.protobuf.Timestamp
+	36, // 30: converge.v1.TraceEvent.metadata:type_name -> converge.v1.TraceEvent.MetadataEntry
+	22, // 31: converge.v1.AuditChainRecord.record:type_name -> converge.v1.AuditRecord
+	32, // [32:32] is the sub-list for method output_type
+	32, // [32:32] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_converge_v1_converge_proto_init() }
@@ -3586,7 +3682,7 @@ func file_converge_v1_converge_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_converge_v1_converge_proto_rawDesc), len(file_converge_v1_converge_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   32,
+			NumMessages:   33,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

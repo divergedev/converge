@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type FormEvent } from 'react';
+import { useEffect, useId, useRef, type FormEvent, type ReactNode } from 'react';
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -12,6 +12,7 @@ export interface ConfirmDialogProps {
   reasonLabel?: string;
   reasonValue?: string;
   onReasonChange?: (value: string) => void;
+  children?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -28,6 +29,7 @@ export function ConfirmDialog({
   reasonLabel = 'Reason',
   reasonValue = '',
   onReasonChange,
+  children,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -95,6 +97,7 @@ export function ConfirmDialog({
             />
           </div>
         ) : null}
+        {children}
         <div className="dialog-actions">
           <button
             ref={cancelRef}

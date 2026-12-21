@@ -268,13 +268,15 @@ type agentTaskManifest struct {
 		Objective               string `json:"objective"`
 		OrchestrationMode       string `json:"orchestrationMode"`
 		MaxIterations           int32  `json:"maxIterations,omitempty"`
+		Interrupt               string `json:"interrupt,omitempty"`
 		TTLSecondsAfterFinished *int32 `json:"ttlSecondsAfterFinished,omitempty"`
 		Repository              struct {
-			PushMode       string `json:"pushMode"`
-			TarballURL     string `json:"tarballURL,omitempty"`
-			BaseSHA        string `json:"baseSHA,omitempty"`
-			UploadPatchURL string `json:"uploadPatchURL,omitempty"`
-			UploadMetaURL  string `json:"uploadMetaURL,omitempty"`
+			PushMode            string `json:"pushMode"`
+			TarballURL          string `json:"tarballURL,omitempty"`
+			BaseSHA             string `json:"baseSHA,omitempty"`
+			UploadPatchURL      string `json:"uploadPatchURL,omitempty"`
+			UploadMetaURL       string `json:"uploadMetaURL,omitempty"`
+			UploadCheckpointURL string `json:"uploadCheckpointURL,omitempty"`
 		} `json:"repository"`
 		Preview *previewSpecJSON `json:"preview,omitempty"`
 		Sandbox struct {
@@ -303,8 +305,9 @@ type agentTaskManifest struct {
 		PreviewEnvironmentName string `json:"previewEnvironmentName,omitempty"`
 		PreviewURL             string `json:"previewURL,omitempty"`
 		Artifacts              *struct {
-			PatchSHA256 string `json:"patchSha256,omitempty"`
-			MetaSHA256  string `json:"metaSha256,omitempty"`
+			PatchSHA256      string `json:"patchSha256,omitempty"`
+			MetaSHA256       string `json:"metaSha256,omitempty"`
+			CheckpointSHA256 string `json:"checkpointSha256,omitempty"`
 		} `json:"artifacts,omitempty"`
 	} `json:"status,omitempty"`
 }
@@ -318,6 +321,54 @@ var errWatchUnsupported = errors.New("kubernetes watch stream unsupported")
 type agentTaskWatchEvent struct {
 	Type   string            `json:"type"`
 	Object agentTaskManifest `json:"object"`
+}
+
+var _ converge.SandboxInterrupter = (*DivergeAgentTaskExecutor)(nil)
+
+// Interrupt patches spec.interrupt on an active AgentTask CR ("checkpoint" or "terminate")
+// using a merge-patch request so the sandbox can flush wip.patch without losing /dev/termination-log.
+func (e *DivergeAgentTaskExecutor) Interrupt(ctx context.Context, runID string, attempt, dispatchSeq int, mode string) error {
+	if strings.TrimSpace(runID) == "" {
+		return errors.New("interrupt requires RunID")
+	}
+	trimmedMode := strings.ToLower(strings.TrimSpace(mode))
+	if trimmedMode != "checkpoint" && trimmedMode != "terminate" {
+		return fmt.Errorf("unsupported interrupt mode %q (want checkpoint or terminate)", mode)
+	}
+	name := agentTaskNameForDispatch(runID, attempt, dispatchSeq)
+	payload := map[string]any{
+		"spec": map[string]any{
+			"interrupt": trimmedMode,
+		},
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, e.itemURL(name), strings.NewReader(string(raw)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/merge-patch+json")
+	req.Header.Set("Accept", "application/json")
+	if tok, err := e.authToken(); err != nil {
+		return err
+	} else if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("patch AgentTask %s interrupt=%s: %w", name, trimmedMode, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("patch AgentTask %s interrupt=%s HTTP %d: %s", name, trimmedMode, resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+	}
+	return nil
 }
 
 // Execute creates an isolated external AgentTask CR (pushMode: "none", ephemeralWorkspace: true),
@@ -479,11 +530,29 @@ func (e *DivergeAgentTaskExecutor) pollLoop(ctx context.Context, name string, re
 
 func (e *DivergeAgentTaskExecutor) evaluateTerminalState(name string, cur *agentTaskManifest, req converge.SandboxRequest, started time.Time) (converge.SandboxResult, bool, error) {
 	durationMS := e.now().Sub(started).Milliseconds()
-	var patchSHA string
+	var patchSHA, checkpointSHA string
 	if cur.Status.Artifacts != nil {
 		patchSHA = cur.Status.Artifacts.PatchSHA256
+		checkpointSHA = cur.Status.Artifacts.CheckpointSHA256
 	}
 	switch cur.Status.Phase {
+	case "Checkpointed":
+		exitCode := 143
+		if cur.Status.ExitCode != nil {
+			exitCode = int(*cur.Status.ExitCode)
+		}
+		return converge.SandboxResult{
+			ExitCode:          exitCode,
+			TerminationReason: cur.Status.TerminationReason,
+			Checkpointed:      true,
+			CheckpointURI:     relativeObjectKey(req.UploadCheckpointURL),
+			CheckpointSHA256:  checkpointSHA,
+			PatchSHA256:       patchSHA,
+			PreviewURL:        cur.Status.PreviewURL,
+			PatchURI:          relativeObjectKey(req.UploadPatchURL),
+			MetaURI:           relativeObjectKey(req.UploadMetaURL),
+			DurationMS:        durationMS,
+		}, true, nil
 	case "Completed":
 		exitCode := 0
 		if cur.Status.ExitCode != nil {
@@ -600,6 +669,7 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	cr.Spec.Repository.BaseSHA = req.BaseSHA
 	cr.Spec.Repository.UploadPatchURL = req.UploadPatchURL
 	cr.Spec.Repository.UploadMetaURL = req.UploadMetaURL
+	cr.Spec.Repository.UploadCheckpointURL = req.UploadCheckpointURL
 
 	poolRef := strings.TrimSpace(req.PoolRef)
 	if poolRef == "" {

@@ -2512,6 +2512,16 @@ export class ControlTaskRequest extends Message<ControlTaskRequest> {
    */
   expectedHeadSha = "";
 
+  /**
+   * @generated from field: bool preserve_checkpoint = 7;
+   */
+  preserveCheckpoint = false;
+
+  /**
+   * @generated from field: bool keep_wip = 8;
+   */
+  keepWip = false;
+
   constructor(data?: PartialMessage<ControlTaskRequest>) {
     super();
     proto3.util.initPartial(data, this);
@@ -2526,6 +2536,8 @@ export class ControlTaskRequest extends Message<ControlTaskRequest> {
     { no: 4, name: "reason", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 5, name: "instructions", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 6, name: "expected_head_sha", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 7, name: "preserve_checkpoint", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 8, name: "keep_wip", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): ControlTaskRequest {
