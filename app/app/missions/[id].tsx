@@ -92,7 +92,7 @@ export default function MissionWorkspaceScreen() {
 
   const { data: identity } = useCallerIdentity();
   const { data: detail, isLoading, refetch } = useMissionDetail(missionId);
-  const { liveMessages, liveSummary, connected } = useMissionStream(missionId);
+  const { liveMessages, liveSummary, connected, clearLiveSummary } = useMissionStream(missionId);
 
   const draft = useUIStore((s) => s.missionDrafts[missionId] ?? '');
   const setDraft = useUIStore((s) => s.setMissionDraft);
@@ -542,7 +542,10 @@ export default function MissionWorkspaceScreen() {
                 </Text>
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => void refetch()}
+                  onPress={async () => {
+                    await refetch();
+                    clearLiveSummary();
+                  }}
                   style={[styles.secondaryBtn, { borderColor: theme.warn, alignSelf: 'flex-start' }]}
                 >
                   <Text style={{ color: theme.warnText, fontWeight: '700', fontSize: 12 }}>Reload Spec</Text>

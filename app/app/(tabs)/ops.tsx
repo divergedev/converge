@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { openAuthUrl } from '@/src/utils/open-auth-url';
@@ -130,7 +130,10 @@ export default function OpsScreen() {
   const [woCodemodOnly, setWoCodemodOnly] = useState(false);
   const [woAutoMerge, setWoAutoMerge] = useState(false);
   const [lastWorkflowId, setLastWorkflowId] = useState('');
-  const [pendingRunId, setPendingRunId] = useState(() => generateWorkOrderRunId());
+  const workOrderAttemptRef = useRef<{ payloadKey: string; runId: string }>({
+    payloadKey: '',
+    runId: generateWorkOrderRunId(),
+  });
 
   const capabilities = identity?.capabilities;
   const canWriteFlags = Boolean(capabilities?.canWriteFlags);
@@ -515,8 +518,7 @@ export default function OpsScreen() {
           accessibilityRole="button"
           disabled={!canSubmit || !woRepo.trim() || !woTeam.trim() || !woIntent.trim() || submitWorkOrder.isPending}
           onPress={async () => {
-            const res = await submitWorkOrder.mutateAsync({
-              runId: pendingRunId,
+            const payload = {
               repoPath: woRepo.trim(),
               team: woTeam.trim(),
               tenantId: woTenant.trim(),
@@ -528,9 +530,22 @@ export default function OpsScreen() {
               command: woCommand.trim(),
               codemodOnly: woCodemodOnly,
               allowAutoMerge: woAutoMerge,
+            };
+            const payloadKey = JSON.stringify(payload);
+            if (
+              workOrderAttemptRef.current.payloadKey &&
+              workOrderAttemptRef.current.payloadKey !== payloadKey
+            ) {
+              workOrderAttemptRef.current = { payloadKey, runId: generateWorkOrderRunId() };
+            } else {
+              workOrderAttemptRef.current.payloadKey = payloadKey;
+            }
+            const res = await submitWorkOrder.mutateAsync({
+              runId: workOrderAttemptRef.current.runId,
+              ...payload,
             });
             setLastWorkflowId(res.workflowId);
-            setPendingRunId(generateWorkOrderRunId());
+            workOrderAttemptRef.current = { payloadKey: '', runId: generateWorkOrderRunId() };
           }}
           style={[
             styles.btn,

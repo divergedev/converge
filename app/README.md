@@ -1,0 +1,46 @@
+# Converge Universal App (iOS, Android & Embedded Web)
+
+Vendor-neutral Expo universal app for Converge Studio (`//go:embed` web at `/ui/`) and native mobile clients over OIDC PKCE + Universal Links.
+
+## Security Posture
+- **Zero OTA JS updates:** `expo-updates` / `eas update` are intentionally excluded; ship signed native binaries via `eas build --local` or self-hosted CI runners.
+- **Memory-only operational cache:** TanStack Query is strictly memory-only with no `AsyncStorage` persistence and zero browser storage (`localStorage`, `sessionStorage`, `IndexedDB`).
+- **Strict CSP & Trusted Types:** Web exports target Converge's `style-src 'self'`, `script-src 'self'`, `require-trusted-types-for 'script'` headers using pre-linked `public/rnw-empty.css` and `public/reset.css`.
+
+## Branding & Universal Link Configuration (`app.config.ts`)
+| Env Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `CONVERGE_APP_NAME` | `Converge` | Display name |
+| `CONVERGE_APP_SLUG` | `converge` | Expo slug |
+| `CONVERGE_APP_SCHEME` | `converge` | Custom URI scheme (dev fallback) |
+| `CONVERGE_IOS_BUNDLE_ID` | `io.divergedev.converge` | iOS bundle identifier |
+| `CONVERGE_ANDROID_PACKAGE` | `io.divergedev.converge` | Android application ID |
+| `CONVERGE_ASSOCIATED_DOMAIN` | *(unset)* | Host serving Universal Links / App Links |
+| `CONVERGE_ALLOW_LOCAL_DEV_AUTH` | *(unset)* | Set `1` for `__DEV__` local auth only |
+
+When `CONVERGE_ASSOCIATED_DOMAIN` is configured, host these static manifests over HTTPS (no redirects):
+- `/.well-known/apple-app-site-association` (covering `/auth/mobile/callback`, `/ui/inbox`, `/ui/missions/*`, `/ui/runs/*`, `/ui/ops`)
+- `/.well-known/assetlinks.json` (matching `CONVERGE_ANDROID_PACKAGE` and release signing SHA-256 fingerprint)
+
+## Local Build & Verification Commands
+From the repository root:
+```bash
+# Typecheck, unit tests, and property-based tests
+npm --prefix app run typecheck
+make app-test
+make app-test-properties
+
+# Rebuild embedded /ui/ bundle and run Chromium + WebKit E2E / Axe checks
+make app-embed-web
+make app-web-e2e
+
+# Native iOS prebuild & CocoaPods (use Ruby >= 2.7 on macOS to avoid system Ruby 2.6 warnings)
+CONVERGE_ASSOCIATED_DOMAIN=events.example.com \
+  CONVERGE_IOS_BUNDLE_ID=com.example.converge \
+  npx --prefix app expo prebuild --platform ios --clean --no-install
+cd app/ios && pod install
+
+# Local signed/internal binary build (no cloud OTA)
+npx eas-cli build --local --profile preview --platform ios
+npx eas-cli build --local --profile preview --platform android
+```

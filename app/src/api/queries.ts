@@ -975,6 +975,11 @@ export function useMissionStream(missionId: string, initialAfterSeq = 0n) {
     setEpoch((n) => n + 1);
   }, []);
 
+  const clearLiveSummary = useCallback(() => {
+    setLiveSummary(null);
+    setEpoch((n) => n + 1);
+  }, []);
+
   useEffect(() => {
     setLiveMessages([]);
     setLiveSummary(null);
@@ -1049,5 +1054,5 @@ export function useMissionStream(missionId: string, initialAfterSeq = 0n) {
     };
   }, [client, missionId, epoch]);
 
-  return { liveMessages, liveSummary, connected, reconnect };
+  return { liveMessages, liveSummary, connected, reconnect, clearLiveSummary };
 }
