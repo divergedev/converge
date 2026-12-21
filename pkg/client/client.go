@@ -216,6 +216,17 @@ func (c *Client) SteerTask(ctx context.Context, workflowID string, sig workflows
 	return c.temporal.SignalWorkflow(ctx, workflowID, "", workflows.SignalTaskSteer, sig)
 }
 
+// PromoteCell sends a cell promotion signal to a published RepoTaskWorkflow.
+func (c *Client) PromoteCell(ctx context.Context, workflowID string, sig workflows.PromoteCellSignal) error {
+	if strings.TrimSpace(workflowID) == "" {
+		return errors.New("workflowID is required")
+	}
+	if strings.TrimSpace(sig.CellID) == "" {
+		return errors.New("cellID is required")
+	}
+	return c.temporal.SignalWorkflow(ctx, workflowID, "", workflows.SignalTaskPromoteCell, sig)
+}
+
 // ControlRollout sends a pause, resume, or abort signal to a FleetRolloutWorkflow or FactoryRunWorkflow.
 func (c *Client) ControlRollout(ctx context.Context, workflowID, action string, sig workflows.RolloutControlSignal) error {
 	if strings.TrimSpace(workflowID) == "" {

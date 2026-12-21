@@ -48,6 +48,19 @@ type BranchRebaser interface {
 	TryCleanRebase(ctx context.Context, repoPath, branch, expectedHeadSHA, targetMainSHA string) (RebaseResult, error)
 }
 
+// BranchReplacer atomically replaces an existing bot-owned branch tip guarded by
+// expectedHeadSHA when promoting an alternate archived cell under the exclusive
+// "PUBLISHING" repo write lease. Implementations running in distroless containers
+// should use forge REST APIs (no git CLI required) and must fail closed if
+// liveHeadSHA != expectedHeadSHA or if human commits exist.
+type BranchReplacer interface {
+	ReplaceBranchWithLease(
+		ctx context.Context,
+		repoPath, branch, expectedHeadSHA, baseSHA string,
+		patchURI, patchSHA256 string,
+	) (newHeadSHA string, err error)
+}
+
 // SandboxResult captures the sandbox execution outcome prior to out-of-band diff inspection.
 type SandboxResult struct {
 	ExitCode          int

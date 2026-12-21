@@ -168,6 +168,9 @@ const (
 	// ConvergeServiceCommentOnChangeProcedure is the fully-qualified name of the ConvergeService's
 	// CommentOnChange RPC.
 	ConvergeServiceCommentOnChangeProcedure = "/converge.v1.ConvergeService/CommentOnChange"
+	// ConvergeServicePromoteCellProcedure is the fully-qualified name of the ConvergeService's
+	// PromoteCell RPC.
+	ConvergeServicePromoteCellProcedure = "/converge.v1.ConvergeService/PromoteCell"
 )
 
 // ConvergeServiceClient is a client for the converge.v1.ConvergeService service.
@@ -217,6 +220,7 @@ type ConvergeServiceClient interface {
 	StartOAuthConnect(context.Context, *connect.Request[v1.StartOAuthConnectRequest]) (*connect.Response[v1.StartOAuthConnectResponse], error)
 	RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error)
 	CommentOnChange(context.Context, *connect.Request[v1.CommentOnChangeRequest]) (*connect.Response[v1.CommentOnChangeResponse], error)
+	PromoteCell(context.Context, *connect.Request[v1.PromoteCellRequest]) (*connect.Response[v1.PromoteCellResponse], error)
 }
 
 // NewConvergeServiceClient constructs a client for the converge.v1.ConvergeService service. By
@@ -500,6 +504,12 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("CommentOnChange")),
 			connect.WithClientOptions(opts...),
 		),
+		promoteCell: connect.NewClient[v1.PromoteCellRequest, v1.PromoteCellResponse](
+			httpClient,
+			baseURL+ConvergeServicePromoteCellProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("PromoteCell")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -550,6 +560,7 @@ type convergeServiceClient struct {
 	startOAuthConnect    *connect.Client[v1.StartOAuthConnectRequest, v1.StartOAuthConnectResponse]
 	revokeConnectedOAuth *connect.Client[v1.RevokeConnectedOAuthRequest, v1.RevokeConnectedOAuthResponse]
 	commentOnChange      *connect.Client[v1.CommentOnChangeRequest, v1.CommentOnChangeResponse]
+	promoteCell          *connect.Client[v1.PromoteCellRequest, v1.PromoteCellResponse]
 }
 
 // SubmitWorkOrder calls converge.v1.ConvergeService.SubmitWorkOrder.
@@ -777,6 +788,11 @@ func (c *convergeServiceClient) CommentOnChange(ctx context.Context, req *connec
 	return c.commentOnChange.CallUnary(ctx, req)
 }
 
+// PromoteCell calls converge.v1.ConvergeService.PromoteCell.
+func (c *convergeServiceClient) PromoteCell(ctx context.Context, req *connect.Request[v1.PromoteCellRequest]) (*connect.Response[v1.PromoteCellResponse], error) {
+	return c.promoteCell.CallUnary(ctx, req)
+}
+
 // ConvergeServiceHandler is an implementation of the converge.v1.ConvergeService service.
 type ConvergeServiceHandler interface {
 	SubmitWorkOrder(context.Context, *connect.Request[v1.SubmitWorkOrderRequest]) (*connect.Response[v1.SubmitWorkOrderResponse], error)
@@ -824,6 +840,7 @@ type ConvergeServiceHandler interface {
 	StartOAuthConnect(context.Context, *connect.Request[v1.StartOAuthConnectRequest]) (*connect.Response[v1.StartOAuthConnectResponse], error)
 	RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error)
 	CommentOnChange(context.Context, *connect.Request[v1.CommentOnChangeRequest]) (*connect.Response[v1.CommentOnChangeResponse], error)
+	PromoteCell(context.Context, *connect.Request[v1.PromoteCellRequest]) (*connect.Response[v1.PromoteCellResponse], error)
 }
 
 // NewConvergeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1103,6 +1120,12 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("CommentOnChange")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServicePromoteCellHandler := connect.NewUnaryHandler(
+		ConvergeServicePromoteCellProcedure,
+		svc.PromoteCell,
+		connect.WithSchema(convergeServiceMethods.ByName("PromoteCell")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/converge.v1.ConvergeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConvergeServiceSubmitWorkOrderProcedure:
@@ -1195,6 +1218,8 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceRevokeConnectedOAuthHandler.ServeHTTP(w, r)
 		case ConvergeServiceCommentOnChangeProcedure:
 			convergeServiceCommentOnChangeHandler.ServeHTTP(w, r)
+		case ConvergeServicePromoteCellProcedure:
+			convergeServicePromoteCellHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1382,4 +1407,8 @@ func (UnimplementedConvergeServiceHandler) RevokeConnectedOAuth(context.Context,
 
 func (UnimplementedConvergeServiceHandler) CommentOnChange(context.Context, *connect.Request[v1.CommentOnChangeRequest]) (*connect.Response[v1.CommentOnChangeResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.CommentOnChange is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) PromoteCell(context.Context, *connect.Request[v1.PromoteCellRequest]) (*connect.Response[v1.PromoteCellResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.PromoteCell is not implemented"))
 }

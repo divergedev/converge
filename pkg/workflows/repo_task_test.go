@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1972,5 +1973,163 @@ func TestRepoTaskWorkflow_CleanRebaseInvalidatesArchiveCells(t *testing.T) {
 	}
 	if len(snap.ArchiveCells) == 0 || snap.ArchiveCells[0].Status != "STALE_BASE" {
 		t.Fatalf("expected base-1 archive cell marked STALE_BASE after clean rebase, got %+v", snap.ArchiveCells)
+	}
+}
+
+func TestRepoTaskWorkflow_ExploreThenRefineK2AndPromoteCell(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(RepoTaskWorkflow)
+	acts := &activities.Activities{}
+	env.RegisterActivity(acts)
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:       "team-a/payments-api",
+		AllowAutoMerge: true,
+		MinConfidence:  5,
+		ArchiveMode:    "explore_then_refine",
+	}, nil)
+	env.OnActivity(acts.CreateTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.RefreshTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.DeleteTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.RecordTraceEvent, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.UpsertRunSnapshot, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.AppendRunEvent, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.CollectCIProofs, mock.Anything, mock.Anything).Return([]converge.CriterionProof{}, nil).Maybe()
+	env.OnActivity(acts.UpdateChangeBody, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{}, nil).Maybe()
+
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+		MainBaseSHA:    "base-1",
+		BaseSHA:        "base-1",
+		TarballURL:     "https://storage.example/src.tar.gz",
+		UploadPatchURL: "https://storage.example/patch",
+		UploadMetaURL:  "https://storage.example/meta",
+	}, nil)
+
+	var (
+		sbMu    sync.Mutex
+		sbCalls int
+		gotSeqs []int
+	)
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(func(_ context.Context, req converge.SandboxRequest) (converge.SandboxResult, error) {
+		sbMu.Lock()
+		sbCalls++
+		n := sbCalls
+		gotSeqs = append(gotSeqs, req.DispatchSeq)
+		sbMu.Unlock()
+		patchByte := "a"
+		if n == 2 {
+			patchByte = "b"
+		}
+		return converge.SandboxResult{
+			ExitCode:    0,
+			PatchURI:    "https://storage.example/patch-" + patchByte,
+			PatchSHA256: strings.Repeat(patchByte, 64),
+			MetaURI:     "https://storage.example/meta",
+		}, nil
+	})
+	openCalls := 0
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(func(_ context.Context, _ activities.OpenDraftChangeRequest) (activities.OpenDraftChangeResult, error) {
+		openCalls++
+		return activities.OpenDraftChangeResult{ChangeID: "91"}, nil
+	})
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(activities.DiffInspectAndPushResult{
+		HeadSHA:           "head-win-1",
+		ChangedFilesCount: 1,
+	}, nil)
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(func(_ context.Context, _ activities.PollChangeStatusRequest) (converge.MergeState, error) {
+		return converge.MergeState{
+			ChangeHeadSHA:   "head-win-1",
+			CISourceSHA:     "head-win-1",
+			LiveMainHeadSHA: "base-1",
+		}, nil
+	}).Once()
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "head-replaced-2",
+		CISourceSHA:     "head-replaced-2",
+		LiveMainHeadSHA: "base-1",
+	}, nil).Maybe()
+	replaceCalls := 0
+	env.OnActivity(acts.ReplaceBranchWithLease, mock.Anything, mock.Anything).Return(func(_ context.Context, req activities.ReplaceBranchWithLeaseRequest) (string, error) {
+		replaceCalls++
+		return "head-replaced-2", nil
+	})
+	env.OnActivity(acts.AtomicMerge, mock.Anything, mock.Anything).Return(nil)
+	wireLeaseGrantCallbacks(env)
+
+	var (
+		altCellID  string
+		promoteErr error
+	)
+	env.RegisterDelayedCallback(func() {
+		qVal, err := env.QueryWorkflow(QueryTaskState)
+		if err == nil {
+			var snap TaskStateSnapshot
+			if qVal.Get(&snap) == nil && len(snap.ArchiveCells) == 2 {
+				for _, c := range snap.ArchiveCells {
+					if c.Status == "CANDIDATE" {
+						altCellID = c.CellID
+						break
+					}
+				}
+			}
+		}
+		if altCellID != "" {
+			env.UpdateWorkflow(UpdateTaskControl, "upd-promote", &testsuite.TestUpdateCallback{
+				OnAccept:   func() {},
+				OnReject:   func(err error) { promoteErr = err },
+				OnComplete: func(any, error) {},
+			}, TaskControlUpdateRequest{
+				Action:          "promote_cell",
+				CellID:          altCellID,
+				ExpectedHeadSHA: "head-win-1",
+				Actor:           "lead-1",
+			})
+		}
+	}, 1*time.Second)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{HeadSHA: "head-replaced-2", SourceSHA: "head-replaced-2", Passed: true})
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head-replaced-2",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "reviewer-bot",
+				MergeConfidence: 5,
+			},
+		})
+	}, 2*time.Second)
+
+	exploreOrder := baseTier0Order()
+	exploreOrder.CodemodOnly = false
+	env.ExecuteWorkflow(RepoTaskWorkflow, exploreOrder)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("workflow failed: %v", err)
+	}
+	if sbCalls != 2 || openCalls != 1 || replaceCalls != 1 || promoteErr != nil {
+		t.Fatalf("unexpected K=2 / PromoteCell counts: sbCalls=%d seqs=%v openCalls=%d replaceCalls=%d promoteErr=%v", sbCalls, gotSeqs, openCalls, replaceCalls, promoteErr)
+	}
+	qVal, err := env.QueryWorkflow(QueryTaskState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap TaskStateSnapshot
+	if err := qVal.Get(&snap); err != nil {
+		t.Fatal(err)
+	}
+	published := 0
+	for _, c := range snap.ArchiveCells {
+		if c.Status == "PUBLISHED" {
+			published++
+			if altCellID != "" && c.CellID != altCellID {
+				t.Fatalf("expected promoted cell %q to be PUBLISHED, got %+v", altCellID, snap.ArchiveCells)
+			}
+		}
+	}
+	if published != 1 {
+		t.Fatalf("expected exactly 1 PUBLISHED cell, got %d (%+v)", published, snap.ArchiveCells)
 	}
 }

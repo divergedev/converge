@@ -48,6 +48,7 @@ message Capabilities {
   bool can_propose_rule = 24;
   bool interactive_mobile_session = 25;
   bool can_pause_task = 26;
+  bool can_promote_cell = 27;
 }
 
 message StudioCellInfo {

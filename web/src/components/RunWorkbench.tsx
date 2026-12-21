@@ -26,6 +26,7 @@ import type {
   VerifyAuditChainResponse,
 } from '../gen/converge/v1/studio_pb.js';
 import { formatTimestamp, isSafeHttpUrl } from '../api/client.js';
+import { ArchiveMatrix } from './ArchiveMatrix.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
 import { DiffViewer, type CommentOnChangeInput } from './DiffViewer.js';
 import { EscalateRunDialog, type EscalateRunInput } from './EscalateRunDialog.js';
@@ -78,6 +79,13 @@ export interface RunWorkbenchProps {
     missionId: string;
     instructions: string;
     preemptCurrent: boolean;
+    forkFromCell?: string;
+  }) => Promise<void>;
+  onPromoteCell?: (input: {
+    workflowId: string;
+    missionId: string;
+    cellId: string;
+    expectedHeadSha: string;
   }) => Promise<void>;
 }
 
@@ -245,6 +253,7 @@ export function RunWorkbench({
   onApproveAndMerge,
   onControlTask,
   onSteerTask,
+  onPromoteCell,
 }: RunWorkbenchProps) {
   const [activeTab, setActiveTab] = useState<TabId>('diff');
   const [artifactIdInput, setArtifactIdInput] = useState('preview-shot');
@@ -254,6 +263,7 @@ export function RunWorkbench({
   const [ruleDlgOpen, setRuleDlgOpen] = useState(false);
   const [escalateDlgOpen, setEscalateDlgOpen] = useState(false);
   const [steerDlgOpen, setSteerDlgOpen] = useState(false);
+  const [forkFromCell, setForkFromCell] = useState('');
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const baseId = useId();
@@ -691,6 +701,33 @@ export function RunWorkbench({
             </tbody>
           </table>
         </div>
+        {(detail.snapshot?.archiveCells ?? []).length > 0 ? (
+          <ArchiveMatrix
+            cells={detail.snapshot?.archiveCells ?? []}
+            canPromote={Boolean(capabilities?.canPromoteCell)}
+            canSteer={Boolean(capabilities?.canSteerTask)}
+            loading={loading}
+            onPromoteCell={
+              onPromoteCell
+                ? (cellId) =>
+                    void onPromoteCell({
+                      workflowId: wfId,
+                      missionId: summary.missionId || '',
+                      cellId,
+                      expectedHeadSha: detail.snapshot?.headSha || summary.headSha || '',
+                    })
+                : undefined
+            }
+            onForkFromCell={
+              onSteerTask
+                ? (cellId) => {
+                    setForkFromCell(cellId);
+                    setSteerDlgOpen(true);
+                  }
+                : undefined
+            }
+          />
+        ) : null}
       </div>
 
       <div
@@ -907,15 +944,21 @@ export function RunWorkbench({
           workflowId={wfId}
           loading={loading}
           onSubmit={async (instructions, preemptCurrent) => {
+            const targetFork = forkFromCell;
+            setForkFromCell('');
             setSteerDlgOpen(false);
             await onSteerTask({
               workflowId: wfId,
               missionId: summary.missionId || '',
               instructions,
               preemptCurrent,
+              forkFromCell: targetFork || undefined,
             });
           }}
-          onCancel={() => setSteerDlgOpen(false)}
+          onCancel={() => {
+            setForkFromCell('');
+            setSteerDlgOpen(false);
+          }}
         />
       ) : null}
 

@@ -53,6 +53,8 @@ type RepoPolicy struct {
 	MinConfidence         int
 	SandboxPreverifyCmd   string
 	AutoEscalateOnStuck   bool
+	ArchiveMode           string // "" | "linear" | "explore_then_refine" | "criterion_repair"
+	MaxParallelBuilders   int
 }
 
 // ValidateSandboxPreverifyCmd enforces that an optional in-sandbox pre-verify command

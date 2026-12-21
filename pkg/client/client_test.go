@@ -232,6 +232,24 @@ func TestClient_WorkflowStartQueryAndAbort(t *testing.T) {
 	if len(ft.signals) != 1 || ft.signals[0].signalName != workflows.SignalAbort {
 		t.Fatalf("expected SignalAbort dispatched, got %+v", ft.signals)
 	}
+
+	// PromoteCell validation & dispatch
+	if err := c.PromoteCell(ctx, "", workflows.PromoteCellSignal{CellID: "c1"}); err == nil {
+		t.Fatal("expected error for empty workflowID")
+	}
+	if err := c.PromoteCell(ctx, "converge-task-r1", workflows.PromoteCellSignal{}); err == nil {
+		t.Fatal("expected error for empty cellID")
+	}
+	if err := c.PromoteCell(ctx, "converge-task-r1", workflows.PromoteCellSignal{
+		CellID:          "cell-2",
+		ExpectedHeadSHA: "sha-1",
+		Actor:           "lead-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(ft.signals) != 2 || ft.signals[1].signalName != workflows.SignalTaskPromoteCell {
+		t.Fatalf("expected SignalTaskPromoteCell dispatched, got %+v", ft.signals)
+	}
 }
 
 func TestClient_EnsureRepoLease(t *testing.T) {

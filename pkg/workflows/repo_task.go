@@ -187,6 +187,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		appliedSteers           []string
 		nextBuildIsPreempt      bool
 		archiveEnabled          bool
+		archiveV2Enabled        bool
 		archive                 = repair.NewAttemptArchive(repair.DefaultMaxArchiveCells, repair.DefaultMaxInfraRetries)
 		pendingForkFromCell            string
 		pendingForkExpectedPatchSHA256 string
@@ -219,6 +220,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	updResumeCh := workflow.NewBufferedChannel(ctx, 16)
 	updSteerCh := workflow.NewBufferedChannel(ctx, 16)
 	updAbortCh := workflow.NewBufferedChannel(ctx, 16)
+	updPromoteCh := workflow.NewBufferedChannel(ctx, 16)
 
 	isTaskTerminal := func(state string) bool {
 		switch state {
@@ -260,6 +262,12 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 				updAbortCh.SendAsync(AbortSignal{
 					Reason: req.Reason,
 					Actor:  req.Actor,
+				})
+			case "promote_cell":
+				updPromoteCh.SendAsync(PromoteCellSignal{
+					CellID:          req.CellID,
+					ExpectedHeadSHA: req.ExpectedHeadSHA,
+					Actor:           req.Actor,
 				})
 			}
 			return TaskControlUpdateResponse{
@@ -325,6 +333,43 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					}
 				case "abort":
 					// Allowed in any non-terminal state.
+				case "promote_cell":
+					if snap.State != "PUBLISHED" {
+						return temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("cannot promote cell in state %s", snap.State),
+							UpdateErrInvalidState,
+							nil,
+						)
+					}
+					if expected := strings.TrimSpace(req.ExpectedHeadSHA); expected != "" && snap.HeadSHA != "" && expected != snap.HeadSHA {
+						return temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("expected head SHA %s does not match current %s", expected, snap.HeadSHA),
+							UpdateErrHeadSHAStale,
+							nil,
+						)
+					}
+					cellID := strings.TrimSpace(req.CellID)
+					if cellID == "" {
+						return temporal.NewNonRetryableApplicationError("cell_id is required", UpdateErrInvalidState, nil)
+					}
+					if archiveEnabled {
+						target, ok := archive.ResolveCanonical(cellID)
+						if !ok {
+							return temporal.NewNonRetryableApplicationError(
+								fmt.Sprintf("cell %q not found in archive", cellID),
+								UpdateErrCellNotFound,
+								nil,
+							)
+						}
+						if target.Status == repair.CellStaleBase ||
+							(proof.BaseSHA != "" && strings.TrimSpace(target.Key.BaseSHA) != "" && strings.TrimSpace(target.Key.BaseSHA) != strings.TrimSpace(proof.BaseSHA)) {
+							return temporal.NewNonRetryableApplicationError(
+								fmt.Sprintf("cell %q is stale due to base SHA drift", cellID),
+								UpdateErrStaleBase,
+								nil,
+							)
+						}
+					}
 				default:
 					return temporal.NewNonRetryableApplicationError(
 						fmt.Sprintf("unsupported task control action %q", req.Action),
@@ -520,6 +565,12 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	hardMaxAttempts := maxAttempts + 2
 	outerLoopVer := workflow.GetVersion(ctx, "repo-task-outer-loop-v1", workflow.DefaultVersion, 1)
 	outerLoopEnabled := outerLoopVer != workflow.DefaultVersion
+	archiveV2Ver := workflow.GetVersion(ctx, "repo-task-attempt-archive-v2", workflow.DefaultVersion, 1)
+	archiveV2Enabled = archiveV2Ver != workflow.DefaultVersion
+	var promoteCh workflow.ReceiveChannel
+	if archiveV2Enabled {
+		promoteCh = workflow.GetSignalChannel(ctx, SignalTaskPromoteCell)
+	}
 
 	acceptSteer := func(sig TaskSteerSignal) bool {
 		instr := strings.TrimSpace(sig.Instructions)
@@ -945,11 +996,12 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			out.failDigest = ""
 			pausedInPublished := false
 			pubPauseReason := ""
+			var pendingPromote *PromoteCellSignal
 
 			verifyDeadlineCtx, cancelVerifyDeadline := workflow.WithCancel(ctx)
 			verifyDeadlineTimer := workflow.NewTimer(verifyDeadlineCtx, verifyTimeout)
 
-			for (!ciFinished || (ciPassed && !hasReview)) && !out.aborted && !pausedInPublished && !out.steeredInPublished {
+			for (!ciFinished || (ciPassed && !hasReview)) && !out.aborted && !pausedInPublished && !out.steeredInPublished && pendingPromote == nil {
 				pollCtx, cancelPoll := workflow.WithCancel(ctx)
 				pollTimer := workflow.NewTimer(pollCtx, pollInterval)
 
@@ -1012,6 +1064,23 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					sel.AddReceive(steerCh, handleSteer)
 					sel.AddReceive(updSteerCh, handleSteer)
 				}
+				if archiveV2Enabled {
+					handlePromote := func(c workflow.ReceiveChannel, _ bool) {
+						var sig PromoteCellSignal
+						c.Receive(ctx, &sig)
+						if strings.TrimSpace(sig.CellID) == "" {
+							return
+						}
+						if expected := strings.TrimSpace(sig.ExpectedHeadSHA); expected != "" && snap.HeadSHA != "" && expected != snap.HeadSHA {
+							return
+						}
+						cp := sig
+						pendingPromote = &cp
+						cancelPoll()
+					}
+					sel.AddReceive(promoteCh, handlePromote)
+					sel.AddReceive(updPromoteCh, handlePromote)
+				}
 				sel.AddFuture(pollTimer, func(f workflow.Future) {
 					if f.Get(ctx, nil) != nil {
 						return
@@ -1066,6 +1135,68 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					out.steeredInPublished = true
 					break
 				}
+				continue
+			}
+			if pendingPromote != nil {
+				target, ok := archive.ResolveCanonical(pendingPromote.CellID)
+				if !ok || target.Status == repair.CellStaleBase || strings.TrimSpace(target.PatchURI) == "" {
+					continue
+				}
+				var live converge.MergeState
+				if err := workflow.ExecuteActivity(vcsCtx, actRef.GetLiveMergeState, activities.PollChangeStatusRequest{
+					RepoPath: in.RepoPath,
+					ChangeID: snap.ChangeID,
+				}).Get(ctx, &live); err != nil {
+					continue
+				}
+				if (live.ChangeHeadSHA != "" && live.ChangeHeadSHA != snap.HeadSHA) ||
+					(live.LiveMainHeadSHA != "" && target.Key.BaseSHA != "" && live.LiveMainHeadSHA != target.Key.BaseSHA) {
+					continue
+				}
+				ep, _, leaseErr := acquireLease("PUBLISHING")
+				if leaseErr != nil {
+					continue
+				}
+				snap.State = "PUBLISHING"
+				emitTrace(shortCtx, "BeginPromoteCellReplace", "PUBLISHING", attempt, ep)
+				var newHeadSHA string
+				repErr := workflow.ExecuteActivity(vcsCtx, actRef.ReplaceBranchWithLease, activities.ReplaceBranchWithLeaseRequest{
+					RepoPath:        in.RepoPath,
+					Branch:          workingBranch,
+					ExpectedHeadSHA: snap.HeadSHA,
+					BaseSHA:         target.Key.BaseSHA,
+					PatchURI:        target.PatchURI,
+					PatchSHA256:     target.PatchSHA256,
+				}).Get(ctx, &newHeadSHA)
+				releaseLease(ctx)
+				snap.State = "PUBLISHED"
+				if repErr == nil && strings.TrimSpace(newHeadSHA) != "" {
+					snap.HeadSHA = strings.TrimSpace(newHeadSHA)
+					proof.HeadSHA = snap.HeadSHA
+					proof.CISourceSHA = ""
+					ciPassed = false
+					ciSourceSHA = ""
+					hasReview = false
+					reviewDecision = converge.ReviewDecision{}
+					lastFailureDigest = ""
+					for _, prev := range archive.OrderedCells() {
+						if prev.Status == repair.CellPublished && prev.CellID != target.CellID {
+							demoted := prev
+							demoted.Status = repair.CellCandidate
+							_, _ = archive.Upsert(demoted)
+						}
+					}
+					promoted := *target
+					promoted.Status = repair.CellPublished
+					promoted.PostCIStatus = "PENDING"
+					if _, upErr := archive.Upsert(promoted); upErr == nil {
+						if saved, found := archive.Get(promoted.CellID); found {
+							currentCell = saved
+						}
+					}
+					syncArchiveSnapshot()
+				}
+				emitTrace(shortCtx, "CommitPublishMR", "PUBLISHED", attempt, ep)
 				continue
 			}
 			if out.aborted || out.steeredInPublished || ciPassed || !useTransientCIRetry || ciRetriedThisAttempt {
@@ -1248,6 +1379,184 @@ taskLoop:
 					emitTrace(shortCtx, action, "BUILDING", attempt, 0)
 				}
 				resumedInBuild = false
+
+				useParallelExplore := archiveV2Enabled &&
+					strings.EqualFold(strings.TrimSpace(policy.ArchiveMode), "explore_then_refine") &&
+					!in.CodemodOnly &&
+					attempt == 1 &&
+					activeParentCellID == repair.RootCellID
+
+				if useParallelExplore {
+					seqA := dispatchSeq
+					seqB := dispatchSeq + 1
+					dispatchSeq = seqB
+					var wsB activities.PrepareWorkspaceResult
+					prepReqB := prepReq
+					prepReqB.DispatchSeq = seqB
+					prepReqB.BaseSHA = ws.BaseSHA
+					if err := workflow.ExecuteActivity(vcsCtx, actRef.PrepareWorkspace, prepReqB).Get(ctx, &wsB); err != nil {
+						return RepoTaskResult{}, err
+					}
+					stratA := repair.StrategyMinimalFix
+					stratB := repair.StrategyTestFirst
+					buildReq := func(seq int, w activities.PrepareWorkspaceResult, strat repair.StrategyKind) converge.SandboxRequest {
+						r := converge.SandboxRequest{
+							RunID:          in.Order.RunID,
+							Attempt:        attempt,
+							DispatchSeq:    seq,
+							RepoPath:       in.RepoPath,
+							BaseSHA:        w.BaseSHA,
+							TarballURL:     w.TarballURL,
+							UploadPatchURL: w.UploadPatchURL,
+							UploadMetaURL:  w.UploadMetaURL,
+							CodemodOnly:    false,
+							Driver:         activeDriver,
+							Model:          activeModel,
+							PoolRef:        in.SandboxPoolRef,
+							Priority:       in.Order.Priority,
+							Command:        buildAttemptCommandWithArchive(in, lastDiagnostic, attempt, appliedSteers, activeParentCellID, strat, true),
+						}
+						if strings.TrimSpace(policy.SandboxPreverifyCmd) != "" {
+							r.PreverifyCmd = strings.TrimSpace(policy.SandboxPreverifyCmd)
+							r.PreverifyMaxIterations = 2
+							r.PreverifyTimeoutSeconds = 180
+						}
+						return r
+					}
+					sbCtxA, cancelA := workflow.WithCancel(sandboxCtx)
+					sbCtxB, cancelB := workflow.WithCancel(sandboxCtx)
+					futA := workflow.ExecuteActivity(sbCtxA, actRef.ExecuteSandbox, buildReq(seqA, ws, stratA))
+					futB := workflow.ExecuteActivity(sbCtxB, actRef.ExecuteSandbox, buildReq(seqB, wsB, stratB))
+					emitTrace(shortCtx, "DispatchCandidateCell", "BUILDING", attempt, 0)
+
+					var (
+						resA, resB     converge.SandboxResult
+						errA, errB     error
+						doneA, doneB   bool
+						sbPaused       bool
+						sbPauseReason  string
+						sbCanceled     bool
+					)
+					sbAborted = false
+					sbAbortWhy = ""
+					sbPreempted = false
+					cancelBoth := func() {
+						sbCanceled = true
+						cancelA()
+						cancelB()
+					}
+					for !doneA || !doneB {
+						sel := workflow.NewSelector(ctx)
+						if !doneA {
+							sel.AddFuture(futA, func(f workflow.Future) {
+								errA = f.Get(ctx, &resA)
+								doneA = true
+							})
+						}
+						if !doneB {
+							sel.AddFuture(futB, func(f workflow.Future) {
+								errB = f.Get(ctx, &resB)
+								doneB = true
+							})
+						}
+						if !sbCanceled {
+							handleAbort := func(c workflow.ReceiveChannel, _ bool) {
+								var sig AbortSignal
+								c.Receive(ctx, &sig)
+								sbAborted = true
+								sbAbortWhy = strings.TrimSpace(sig.Reason)
+								cancelBoth()
+							}
+							sel.AddReceive(abortCh, handleAbort)
+							sel.AddReceive(updAbortCh, handleAbort)
+							if liveControlEnabled {
+								handlePause := func(c workflow.ReceiveChannel, _ bool) {
+									var sig PauseSignal
+									c.Receive(ctx, &sig)
+									sbPaused = true
+									sbPauseReason = strings.TrimSpace(sig.Reason)
+									cancelBoth()
+								}
+								sel.AddReceive(pauseCh, handlePause)
+								sel.AddReceive(updPauseCh, handlePause)
+							}
+							sel.AddReceive(ctx.Done(), func(c workflow.ReceiveChannel, _ bool) {
+								c.Receive(ctx, nil)
+								sbAborted = true
+								sbAbortWhy = "workflow_cancelled"
+								cancelBoth()
+							})
+						}
+						sel.Select(ctx)
+					}
+					cancelA()
+					cancelB()
+
+					if sbAborted || (!sbPaused && temporal.IsCanceledError(errA) && temporal.IsCanceledError(errB)) {
+						sbErr = errA
+						break
+					}
+					if sbPaused {
+						if termRes, err := waitWhilePaused("BUILDING", attempt, sbPauseReason); err != nil {
+							return RepoTaskResult{}, err
+						} else if termRes != nil {
+							return *termRes, nil
+						}
+						resumedInBuild = true
+						continue
+					}
+
+					rung := strings.TrimSpace(activeRungID)
+					if rung == "" {
+						rung = strings.TrimSpace(activeModel)
+					}
+					resByCell := make(map[string]converge.SandboxResult, 2)
+					recordParallel := func(seq int, strat repair.StrategyKind, r converge.SandboxResult, e error) {
+						k := repair.CellKey{
+							BaseSHA:      ws.BaseSHA,
+							ParentCellID: activeParentCellID,
+							Strategy:     strat,
+							ModelRung:    rung,
+							FailureFP:    cellKey.FailureFP,
+							SteerSHA256:  activeSteerSHA256,
+						}
+						c := repair.AttemptCell{
+							Key:         k,
+							DispatchSeq: seq,
+							Status:      repair.CellCandidate,
+						}
+						if e != nil {
+							c.Status = repair.CellInfraFailed
+						} else {
+							c.PatchURI = r.PatchURI
+							c.PatchSHA256 = r.PatchSHA256
+							c.InspectorOK = true
+							resByCell[k.CanonicalID()] = r
+						}
+						_, _ = archive.Upsert(c)
+					}
+					recordParallel(seqA, stratA, resA, errA)
+					recordParallel(seqB, stratB, resB, errB)
+					syncArchiveSnapshot()
+
+					ranked := archive.RankCandidates()
+					if len(ranked) > 0 {
+						winner := ranked[0]
+						activeStrategy = winner.Key.Strategy
+						dispatchCellKey = winner.Key
+						currentCell = winner
+						sbRes = resByCell[winner.CellID]
+						sbErr = nil
+					} else {
+						dispatchCellKey = cellKey
+						if errA != nil {
+							sbErr = errA
+						} else {
+							sbErr = errB
+						}
+					}
+					break
+				}
 
 				sbCtx, cancelSB := workflow.WithCancel(sandboxCtx)
 				sbReq := converge.SandboxRequest{
@@ -1720,6 +2029,13 @@ taskLoop:
 				cp.PostCIStatus = "FAILED"
 				cp.OutFailureFP = outFailureFP
 				_, _ = archive.Upsert(cp)
+				if archiveV2Enabled && strings.EqualFold(strings.TrimSpace(policy.ArchiveMode), "criterion_repair") && cp.PatchURI != "" {
+					activeParentCellID = cp.CellID
+					activeParentBaseSHA = cp.Key.BaseSHA
+					activeParentPatchURI = cp.PatchURI
+					activeParentPatchSHA256 = cp.PatchSHA256
+					activeStrategy = repair.StrategyMinimalFix
+				}
 				syncArchiveSnapshot()
 			}
 			if stuck || (failDigest != "" && failDigest == lastFailureDigest) {

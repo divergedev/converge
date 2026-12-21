@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/workflows"
 	sdkclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 )
 
 type stubLiveTaskCtrl struct {
@@ -253,5 +255,125 @@ func TestLiveControl_StandaloneAndAGENTOBOGuardrails(t *testing.T) {
 	h.ServeHTTP(rr, httpReq)
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), convergev1.ConvergeService_ControlTaskName) {
 		t.Fatalf("expected %s registered on /mcp, code=%d body=%s", convergev1.ConvergeService_ControlTaskName, rr.Code, rr.Body.String())
+	}
+}
+
+type stubPromoteCtrl struct {
+	stubLiveTaskCtrl
+	gotPromotes []workflows.PromoteCellSignal
+	gotUpdates  []workflows.TaskControlUpdateRequest
+}
+
+func (s *stubPromoteCtrl) PromoteCell(_ context.Context, _ string, sig workflows.PromoteCellSignal) error {
+	s.gotPromotes = append(s.gotPromotes, sig)
+	return nil
+}
+
+func (s *stubPromoteCtrl) UpdateTaskControl(_ context.Context, _ string, req workflows.TaskControlUpdateRequest) (workflows.TaskControlUpdateResponse, error) {
+	s.gotUpdates = append(s.gotUpdates, req)
+	return workflows.TaskControlUpdateResponse{Accepted: true, State: "PUBLISHED", HeadSHA: "head-1"}, nil
+}
+
+func TestPromoteCell_AuthzAndGetRunDetailArchiveCells(t *testing.T) {
+	now := time.Now().UTC()
+	mem := index.NewMemoryStore()
+	t.Cleanup(func() { _ = mem.Close() })
+	snapJSON, _ := json.Marshal(map[string]any{
+		"state": "PUBLISHED",
+		"archiveCells": []map[string]any{
+			{
+				"cellId":   "cell111111111111",
+				"status":   "CANDIDATE",
+				"key":      map[string]any{"baseSha": "base-1", "strategy": "test_first", "modelRung": "flash"},
+				"diffLines": 12,
+			},
+		},
+	})
+	_ = mem.UpsertRun(t.Context(), index.RunRecord{
+		WorkflowID:   "wf-arch-1",
+		RunID:        "arch-1",
+		Team:         "platform",
+		DataRegion:   "us",
+		Visibility:   auth.VisibilityTeamScoped,
+		Tier:         "tier_3_high_assurance",
+		State:        "PUBLISHED",
+		HeadSHA:      "head-1",
+		SnapshotJSON: snapJSON,
+		UpdatedAt:    now,
+	})
+	pol, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := &stubPromoteCtrl{}
+	webSrv := NewServer(Config{
+		Authenticator: staticPrincipalAuth{p: auth.Principal{
+			ID:          "lead@example.com",
+			Kind:        auth.PrincipalHuman,
+			Channel:     auth.ChannelWebInteractive,
+			AuthTime:    now,
+			ScopedRoles: map[string]string{"team:platform": "lead"},
+		}},
+		Authorizer:         pol,
+		Controller:         ctrl,
+		RunIndex:           mem,
+		UseTemporalUpdates: true,
+		AllowedOrigins:     []string{"https://studio.example.com"},
+	})
+
+	// GetRunDetail returns archive_cells decoded from SnapshotJSON.
+	dReq := connect.NewRequest(&convergev1.GetRunDetailRequest{WorkflowId: "wf-arch-1"})
+	dReq.Header().Set("Origin", "https://studio.example.com")
+	dResp, err := webSrv.GetRunDetail(t.Context(), dReq)
+	if err != nil {
+		t.Fatalf("GetRunDetail failed: %v", err)
+	}
+	if len(dResp.Msg.GetDetail().GetSnapshot().GetArchiveCells()) != 1 ||
+		dResp.Msg.GetDetail().GetSnapshot().GetArchiveCells()[0].GetCellId() != "cell111111111111" {
+		t.Fatalf("expected archive_cells in GetRunDetail, got %+v", dResp.Msg.GetDetail().GetSnapshot())
+	}
+
+	// AGENT_OBO via MCP bridge is denied PromoteCell and cell-fork SteerTask.
+	bridge := webSrv.MCPHandler("")
+	oboCtx := auth.WithPrincipal(t.Context(), auth.Principal{
+		ID:          "lead@example.com",
+		Kind:        auth.PrincipalHuman,
+		Channel:     auth.ChannelAgentOBO,
+		GlobalRoles: []string{"platform-admin"},
+	})
+	if _, err := bridge.PromoteCell(oboCtx, &convergev1.PromoteCellRequest{
+		WorkflowId: "wf-arch-1",
+		CellId:     "cell111111111111",
+	}); err == nil || connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected AGENT_OBO PromoteCell denied, got %v", err)
+	}
+	if _, err := bridge.SteerTask(oboCtx, &convergev1.SteerTaskRequest{
+		WorkflowId:   "wf-arch-1",
+		Instructions: "fork",
+		ForkFromCell: "cell111111111111",
+	}); err == nil || connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected AGENT_OBO cell-fork SteerTask denied, got %v", err)
+	}
+
+	// WEB_INTERACTIVE Tier 3 PromoteCell dispatches UpdateTaskControl(action="promote_cell").
+	pReq := connect.NewRequest(&convergev1.PromoteCellRequest{
+		WorkflowId:      "wf-arch-1",
+		CellId:          "cell111111111111",
+		ExpectedHeadSha: "head-1",
+	})
+	pReq.Header().Set("Origin", "https://studio.example.com")
+	if _, err := webSrv.PromoteCell(t.Context(), pReq); err != nil {
+		t.Fatalf("expected WEB_INTERACTIVE PromoteCell allowed, got %v", err)
+	}
+	if len(ctrl.gotUpdates) != 1 || ctrl.gotUpdates[0].Action != "promote_cell" || ctrl.gotUpdates[0].CellID != "cell111111111111" {
+		t.Fatalf("unexpected UpdateTaskControl calls: %+v", ctrl.gotUpdates)
+	}
+
+	// mapUpdateError maps UpdateErrCellNotFound -> CodeNotFound and UpdateErrStaleBase -> CodeFailedPrecondition.
+	if got := connect.CodeOf(mapUpdateError(temporal.NewNonRetryableApplicationError("missing", workflows.UpdateErrCellNotFound, nil))); got != connect.CodeNotFound {
+		t.Fatalf("UpdateErrCellNotFound code = %v, want NotFound", got)
+	}
+	if got := connect.CodeOf(mapUpdateError(temporal.NewNonRetryableApplicationError("stale", workflows.UpdateErrStaleBase, nil))); got != connect.CodeFailedPrecondition {
+		t.Fatalf("UpdateErrStaleBase code = %v, want FailedPrecondition", got)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/divergedev/converge/pkg/auth"
 	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/index"
+	"github.com/divergedev/converge/pkg/repair"
 	"github.com/divergedev/converge/pkg/residency"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -452,11 +453,12 @@ func (s *Server) GetRunDetail(ctx context.Context, req *connect.Request[converge
 	}
 	if len(rec.SnapshotJSON) > 0 && !rec.ContentRedacted {
 		var parsed struct {
-			State       string `json:"state"`
-			ChangeURL   string `json:"changeUrl"`
-			PreviewURL  string `json:"previewUrl"`
-			PausedFrom  string `json:"pausedFrom"`
-			PauseReason string `json:"pauseReason"`
+			State        string               `json:"state"`
+			ChangeURL    string               `json:"changeUrl"`
+			PreviewURL   string               `json:"previewUrl"`
+			PausedFrom   string               `json:"pausedFrom"`
+			PauseReason  string               `json:"pauseReason"`
+			ArchiveCells []repair.AttemptCell `json:"archiveCells"`
 		}
 		if json.Unmarshal(rec.SnapshotJSON, &parsed) == nil {
 			if parsed.ChangeURL != "" {
@@ -470,6 +472,9 @@ func (s *Server) GetRunDetail(ctx context.Context, req *connect.Request[converge
 			}
 			if parsed.PauseReason != "" {
 				snap.PauseReason = parsed.PauseReason
+			}
+			if len(parsed.ArchiveCells) > 0 {
+				snap.ArchiveCells = AttemptCellsToProto(parsed.ArchiveCells)
 			}
 		}
 	}

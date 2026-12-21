@@ -2296,6 +2296,11 @@ export class SteerTaskRequest extends Message<SteerTaskRequest> {
    */
   preserveCheckpoint = false;
 
+  /**
+   * @generated from field: string fork_from_cell = 7;
+   */
+  forkFromCell = "";
+
   constructor(data?: PartialMessage<SteerTaskRequest>) {
     super();
     proto3.util.initPartial(data, this);
@@ -2310,6 +2315,7 @@ export class SteerTaskRequest extends Message<SteerTaskRequest> {
     { no: 4, name: "instructions", kind: "scalar", T: 9 /* ScalarType.STRING */ },
     { no: 5, name: "preempt_current", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
     { no: 6, name: "preserve_checkpoint", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 7, name: "fork_from_cell", kind: "scalar", T: 9 /* ScalarType.STRING */ },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): SteerTaskRequest {
@@ -2369,6 +2375,104 @@ export class SteerTaskResponse extends Message<SteerTaskResponse> {
 
   static equals(a: SteerTaskResponse | PlainMessage<SteerTaskResponse> | undefined, b: SteerTaskResponse | PlainMessage<SteerTaskResponse> | undefined): boolean {
     return proto3.util.equals(SteerTaskResponse, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.PromoteCellRequest
+ */
+export class PromoteCellRequest extends Message<PromoteCellRequest> {
+  /**
+   * @generated from field: string workflow_id = 1;
+   */
+  workflowId = "";
+
+  /**
+   * @generated from field: string cell_id = 2;
+   */
+  cellId = "";
+
+  /**
+   * @generated from field: string expected_head_sha = 3;
+   */
+  expectedHeadSha = "";
+
+  /**
+   * @generated from field: string mission_id = 4;
+   */
+  missionId = "";
+
+  constructor(data?: PartialMessage<PromoteCellRequest>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.PromoteCellRequest";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "workflow_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "cell_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "expected_head_sha", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 4, name: "mission_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): PromoteCellRequest {
+    return new PromoteCellRequest().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): PromoteCellRequest {
+    return new PromoteCellRequest().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): PromoteCellRequest {
+    return new PromoteCellRequest().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: PromoteCellRequest | PlainMessage<PromoteCellRequest> | undefined, b: PromoteCellRequest | PlainMessage<PromoteCellRequest> | undefined): boolean {
+    return proto3.util.equals(PromoteCellRequest, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.PromoteCellResponse
+ */
+export class PromoteCellResponse extends Message<PromoteCellResponse> {
+  /**
+   * @generated from field: bool applied = 1;
+   */
+  applied = false;
+
+  /**
+   * @generated from field: converge.v1.TaskStateSnapshot snapshot = 2;
+   */
+  snapshot?: TaskStateSnapshot;
+
+  constructor(data?: PartialMessage<PromoteCellResponse>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.PromoteCellResponse";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "applied", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 2, name: "snapshot", kind: "message", T: TaskStateSnapshot },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): PromoteCellResponse {
+    return new PromoteCellResponse().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): PromoteCellResponse {
+    return new PromoteCellResponse().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): PromoteCellResponse {
+    return new PromoteCellResponse().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: PromoteCellResponse | PlainMessage<PromoteCellResponse> | undefined, b: PromoteCellResponse | PlainMessage<PromoteCellResponse> | undefined): boolean {
+    return proto3.util.equals(PromoteCellResponse, a, b);
   }
 }
 

@@ -52,6 +52,7 @@ type ConvergeServiceMCPHandler interface {
 	StartOAuthConnect(ctx context.Context, req *StartOAuthConnectRequest) (*StartOAuthConnectResponse, error)
 	RevokeConnectedOAuth(ctx context.Context, req *RevokeConnectedOAuthRequest) (*RevokeConnectedOAuthResponse, error)
 	CommentOnChange(ctx context.Context, req *CommentOnChangeRequest) (*CommentOnChangeResponse, error)
+	PromoteCell(ctx context.Context, req *PromoteCellRequest) (*PromoteCellResponse, error)
 }
 
 const ConvergeService_SubmitWorkOrderName = "ConvergeService_SubmitWorkOrder"
@@ -212,7 +213,7 @@ var ConvergeService_CreateReviewThreadSchema = []byte("{\"type\":\"object\",\"pr
 const ConvergeService_SteerTaskName = "ConvergeService_SteerTask"
 const ConvergeService_SteerTaskDescription = ""
 
-var ConvergeService_SteerTaskSchema = []byte("{\"type\":\"object\",\"properties\":{\"expectedHeadSha\":{\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"preemptCurrent\":{\"type\":\"boolean\"},\"preserveCheckpoint\":{\"type\":\"boolean\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+var ConvergeService_SteerTaskSchema = []byte("{\"type\":\"object\",\"properties\":{\"expectedHeadSha\":{\"type\":\"string\"},\"forkFromCell\":{\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"preemptCurrent\":{\"type\":\"boolean\"},\"preserveCheckpoint\":{\"type\":\"boolean\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 const ConvergeService_ControlTaskName = "ConvergeService_ControlTask"
 const ConvergeService_ControlTaskDescription = ""
@@ -268,6 +269,11 @@ const ConvergeService_CommentOnChangeName = "ConvergeService_CommentOnChange"
 const ConvergeService_CommentOnChangeDescription = ""
 
 var ConvergeService_CommentOnChangeSchema = []byte("{\"type\":\"object\",\"properties\":{\"body\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"filePath\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\"},\"requestChanges\":{\"type\":\"boolean\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_PromoteCellName = "ConvergeService_PromoteCell"
+const ConvergeService_PromoteCellDescription = ""
+
+var ConvergeService_PromoteCellSchema = []byte("{\"type\":\"object\",\"properties\":{\"cellId\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeServiceMCPHandler, opts ...mcpruntime.Option) {
 	if tr, ok := registry.(*mcpruntime.ToolRegistry); ok {
@@ -915,6 +921,21 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.CommentOnChange(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_PromoteCellDescription,
+		InputSchema: json.RawMessage(ConvergeService_PromoteCellSchema),
+		Name:        ConvergeService_PromoteCellName,
+	}, cfg.WrapHandler(ConvergeService_PromoteCellName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input PromoteCellRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.PromoteCell(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}
