@@ -1025,3 +1025,82 @@ func TestDivergeAgentTaskExecutor_PreverifyAndPriorityClass(t *testing.T) {
 		}
 	}
 }
+
+func TestDivergeAgentTaskExecutor_DispatchNonceLookup(t *testing.T) {
+	var (
+		gotRunID      string
+		gotSeq        int
+		dispatchCalls int
+		fallbackCalls int
+	)
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL:  "https://k8s.example.invalid",
+		EgressBaseURL: "https://egress.example.invalid",
+		NonceLookup: func(runID string) (string, bool) {
+			fallbackCalls++
+			return "cvg1-fallback-" + runID, true
+		},
+		DispatchNonceLookup: func(runID string, dispatchSeq int) (string, bool) {
+			dispatchCalls++
+			gotRunID = runID
+			gotSeq = dispatchSeq
+			return fmt.Sprintf("cvg2.%s.%d.9999999999.sig", runID, dispatchSeq), true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	envOf := func(cr agentTaskManifest) map[string]string {
+		m := make(map[string]string, len(cr.Spec.Sandbox.Env))
+		for _, ev := range cr.Spec.Sandbox.Env {
+			m[ev.Name] = ev.Value
+		}
+		return m
+	}
+
+	// DispatchSeq > 0 prefers DispatchNonceLookup.
+	crV2 := exec.buildManifest("converge-cell-2", converge.SandboxRequest{
+		RunID:       "run-42",
+		DispatchSeq: 3,
+		Command:     "go test ./...",
+	})
+	envsV2 := envOf(crV2)
+	wantV2 := "cvg2.run-42.3.9999999999.sig"
+	if envsV2["CONVERGE_EGRESS_TOKEN"] != wantV2 || envsV2["DIVERGE_EGRESS_TOKEN"] != wantV2 {
+		t.Fatalf("expected cvg2 token %q, got %+v", wantV2, envsV2)
+	}
+	if dispatchCalls != 1 || gotRunID != "run-42" || gotSeq != 3 || fallbackCalls != 0 {
+		t.Fatalf("unexpected lookup calls: dispatch=%d (%s,%d) fallback=%d", dispatchCalls, gotRunID, gotSeq, fallbackCalls)
+	}
+
+	// DispatchSeq == 0 falls back to legacy NonceLookup.
+	crV1 := exec.buildManifest("converge-cell-1", converge.SandboxRequest{
+		RunID:       "run-42",
+		DispatchSeq: 0,
+		Command:     "go test ./...",
+	})
+	if envOf(crV1)["CONVERGE_EGRESS_TOKEN"] != "cvg1-fallback-run-42" || fallbackCalls != 1 {
+		t.Fatalf("expected fallback to NonceLookup on DispatchSeq=0, got %+v fallbackCalls=%d", envOf(crV1), fallbackCalls)
+	}
+
+	// Nil DispatchNonceLookup falls back to legacy NonceLookup even when DispatchSeq > 0.
+	execLegacy, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL:  "https://k8s.example.invalid",
+		EgressBaseURL: "https://egress.example.invalid",
+		NonceLookup: func(runID string) (string, bool) {
+			return "cvg1-only-" + runID, true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crLegacy := execLegacy.buildManifest("converge-legacy", converge.SandboxRequest{
+		RunID:       "run-99",
+		DispatchSeq: 4,
+		Command:     "go test ./...",
+	})
+	if envOf(crLegacy)["CONVERGE_EGRESS_TOKEN"] != "cvg1-only-run-99" {
+		t.Fatalf("expected fallback when DispatchNonceLookup is nil, got %+v", envOf(crLegacy))
+	}
+}

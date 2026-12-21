@@ -47,6 +47,7 @@ type DivergeAgentTaskConfig struct {
 	EgressBaseURL           string
 	ProgressSinkBaseURL     string
 	NonceLookup             func(runID string) (string, bool)
+	DispatchNonceLookup     func(runID string, dispatchSeq int) (string, bool)
 	UseSecretEnv            bool
 	EnableNetworkProfile    bool
 	RequirePatchSHA256      bool
@@ -98,6 +99,7 @@ type DivergeAgentTaskExecutor struct {
 	egressBase             string
 	progressSinkBase       string
 	nonceLookup            func(runID string) (string, bool)
+	dispatchNonceLookup    func(runID string, dispatchSeq int) (string, bool)
 	useSecretEnv           bool
 	enableNetworkProfile   bool
 	egressProxyNamespace   string
@@ -215,6 +217,7 @@ func NewDivergeAgentTaskExecutor(cfg DivergeAgentTaskConfig) (*DivergeAgentTaskE
 		egressBase:             strings.TrimRight(strings.TrimSpace(cfg.EgressBaseURL), "/"),
 		progressSinkBase:       strings.TrimRight(strings.TrimSpace(cfg.ProgressSinkBaseURL), "/"),
 		nonceLookup:            cfg.NonceLookup,
+		dispatchNonceLookup:    cfg.DispatchNonceLookup,
 		useSecretEnv:           cfg.UseSecretEnv,
 		enableNetworkProfile:   cfg.EnableNetworkProfile,
 		egressProxyNamespace:   strings.TrimSpace(cfg.EgressProxyNamespace),
@@ -689,8 +692,17 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 			envVarJSON{Name: "DIVERGE_VERIFY_TIMEOUT_SECONDS", Value: fmt.Sprintf("%d", preverifyTimeout)},
 		)
 	}
-	if !req.CodemodOnly && e.egressBase != "" && e.nonceLookup != nil {
-		if nonce, ok := e.nonceLookup(req.RunID); ok && nonce != "" {
+	if !req.CodemodOnly && e.egressBase != "" && (e.dispatchNonceLookup != nil || e.nonceLookup != nil) {
+		var (
+			nonce string
+			ok    bool
+		)
+		if e.dispatchNonceLookup != nil && req.DispatchSeq > 0 {
+			nonce, ok = e.dispatchNonceLookup(req.RunID, req.DispatchSeq)
+		} else if e.nonceLookup != nil {
+			nonce, ok = e.nonceLookup(req.RunID)
+		}
+		if ok && nonce != "" {
 			envs = append(envs,
 				envVarJSON{Name: "CONVERGE_EGRESS_URL", Value: e.egressBase},
 				envVarJSON{Name: "DIVERGE_EGRESS_URL", Value: e.egressBase},
