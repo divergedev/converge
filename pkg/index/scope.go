@@ -41,6 +41,17 @@ func normalizeRunRecord(rec RunRecord, now time.Time) RunRecord {
 	if strings.TrimSpace(rec.Kind) == "" {
 		rec.Kind = "repo_task"
 	}
+	rec.Origin = strings.TrimSpace(rec.Origin)
+	if rec.Origin == "" {
+		rec.Origin = "factory"
+	}
+	rec.LastEvaluatedHeadSHA = strings.TrimSpace(rec.LastEvaluatedHeadSHA)
+	if rec.ReevaluateAfter != nil && !rec.ReevaluateAfter.IsZero() {
+		t := rec.ReevaluateAfter.UTC()
+		rec.ReevaluateAfter = &t
+	} else {
+		rec.ReevaluateAfter = nil
+	}
 	if len(rec.SnapshotJSON) == 0 {
 		rec.SnapshotJSON = []byte("{}")
 	}
@@ -236,6 +247,8 @@ func BuildListRunsWhere(dialect SQLDialect, scope auth.ReadScope, filter ListRun
 	addEq("environment", filter.Environment)
 	addLowerEq("data_region", filter.DataRegion)
 	addEq("mission_id", filter.MissionID)
+	addEq("origin", filter.Origin)
+	addEq("change_id", filter.ChangeID)
 	return strings.Join(clauses, " AND "), args, argIdx
 }
 
@@ -341,6 +354,9 @@ func effectivePageSize(n int) int {
 }
 
 func isActionInboxState(rec RunRecord) bool {
+	if strings.EqualFold(strings.TrimSpace(rec.State), "SHADOW_EVALUATED") {
+		return false
+	}
 	if strings.TrimSpace(rec.WaitingOn) != "" {
 		return true
 	}

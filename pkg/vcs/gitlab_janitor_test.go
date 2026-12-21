@@ -197,3 +197,85 @@ func TestGitLabJanitor_AuditHealth_SkipsForbiddenHooksAndFailsOnUnauthorized(t *
 		}
 	}
 }
+
+func TestGitLabJanitor_SkipsExternalManagedMRs(t *testing.T) {
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	var closedMRs []string
+	var postedNotes []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/groups/platform/merge_requests":
+			label := r.URL.Query().Get("labels")
+			switch label {
+			case "factory-verifying":
+				_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+					{
+						"iid":           301,
+						"source_branch": "deps/bump-foo",
+						"created_at":    now.Add(-48 * time.Hour).Format(time.RFC3339),
+						"author":        map[string]string{"username": "dep-bot"},
+						"references":    map[string]string{"full": "platform/svc-a!301"},
+					},
+					{
+						"iid":           302,
+						"source_branch": "deps/bump-bar",
+						"created_at":    now.Add(-48 * time.Hour).Format(time.RFC3339),
+						"author":        map[string]string{"username": "someone"},
+						"labels":        []string{"converge-dep-managed"},
+						"references":    map[string]string{"full": "platform/svc-b!302"},
+					},
+				})
+			case "converge-review":
+				_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+					{
+						"iid":           401,
+						"source_branch": "deps/stale-foo",
+						"updated_at":    now.Add(-30 * 24 * time.Hour).Format(time.RFC3339),
+						"author":        map[string]string{"username": "dep-bot"},
+						"references":    map[string]string{"full": "platform/svc-c!401"},
+					},
+					{
+						"iid":           402,
+						"source_branch": "deps/stale-bar",
+						"updated_at":    now.Add(-30 * 24 * time.Hour).Format(time.RFC3339),
+						"author":        map[string]string{"username": "someone"},
+						"labels":        []string{"converge-dep-managed"},
+						"references":    map[string]string{"full": "platform/svc-d!402"},
+					},
+				})
+			}
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/merge_requests/"):
+			closedMRs = append(closedMRs, r.URL.Path)
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/notes"):
+			postedNotes = append(postedNotes, r.URL.Path)
+			w.WriteHeader(http.StatusCreated)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	gl, err := NewGitLabProvider(GitLabConfig{
+		BaseURL:     srv.URL,
+		Token:       "gl-tok",
+		Groups:      []string{"platform"},
+		SkipAuthors: []string{"dep-bot"},
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drafts, err := gl.SweepOrphanDrafts(t.Context(), activities.JanitorSweepRequest{MaxAge: 24 * time.Hour})
+	if err != nil || drafts.Scanned != 2 || drafts.Skipped != 2 || drafts.Cleaned != 0 {
+		t.Fatalf("expected all external drafts skipped, got %+v err=%v", drafts, err)
+	}
+	abandoned, err := gl.SweepAbandonedChanges(t.Context(), activities.JanitorSweepRequest{})
+	if err != nil || abandoned.Scanned != 2 || abandoned.Skipped != 2 || abandoned.Cleaned != 0 {
+		t.Fatalf("expected all external abandoned MRs skipped, got %+v err=%v", abandoned, err)
+	}
+	if len(closedMRs) != 0 || len(postedNotes) != 0 {
+		t.Fatalf("external MRs must never be touched: closed=%v notes=%v", closedMRs, postedNotes)
+	}
+}

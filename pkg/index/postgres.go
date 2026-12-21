@@ -26,6 +26,7 @@ const postgresMigrationsAdvisoryLockID int64 = 0x434f4e5645524745
 var postgresMigrationFiles = []string{
 	"migrations/0001_init_postgres.sql",
 	"migrations/0002_mission_templates_postgres.sql",
+	"migrations/0003_external_adoption_postgres.sql",
 }
 
 // NewPostgresStore connects a pgxpool.Pool to dsn and applies the embedded Postgres schema migrations
@@ -121,6 +122,10 @@ func (s *PostgresStore) Close() error {
 // UpsertRun inserts or monotonically updates a workflow projection in Postgres.
 func (s *PostgresStore) UpsertRun(ctx context.Context, rec RunRecord) error {
 	rec = normalizeRunRecord(rec, s.now())
+	var reeval sql.NullTime
+	if rec.ReevaluateAfter != nil && !rec.ReevaluateAfter.IsZero() {
+		reeval = sql.NullTime{Time: rec.ReevaluateAfter.UTC(), Valid: true}
+	}
 	var expires sql.NullTime
 	if rec.ContentExpiresAt != nil && !rec.ContentExpiresAt.IsZero() {
 		expires = sql.NullTime{Time: rec.ContentExpiresAt.UTC(), Valid: true}
@@ -132,6 +137,7 @@ INSERT INTO runs (
   attempts, max_attempts, change_id, change_url, preview_url, head_sha, ci_source_sha,
   codemod_only, touched_protected_paths, merge_confidence, spend_cents_usd, budget_limit_cents_usd,
   waiting_on, actor, intent_summary_sha256, snapshot_json, content_redacted, state_version,
+  origin, last_evaluated_head_sha, reevaluate_after,
   content_expires_at, created_at, updated_at
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7, $8,
@@ -139,7 +145,8 @@ INSERT INTO runs (
   $17, $18, $19, $20, $21, $22, $23,
   $24, $25, $26, $27, $28,
   $29, $30, $31, $32::jsonb, $33, $34,
-  $35, $36, $37
+  $35, $36, $37,
+  $38, $39, $40
 )
 ON CONFLICT (workflow_id) DO UPDATE SET
   mission_id = EXCLUDED.mission_id,
@@ -174,6 +181,9 @@ ON CONFLICT (workflow_id) DO UPDATE SET
   intent_summary_sha256 = CASE WHEN EXCLUDED.intent_summary_sha256 <> '' THEN EXCLUDED.intent_summary_sha256 ELSE runs.intent_summary_sha256 END,
   snapshot_json = CASE WHEN runs.content_redacted THEN '{}'::jsonb ELSE EXCLUDED.snapshot_json END,
   state_version = EXCLUDED.state_version,
+  origin = EXCLUDED.origin,
+  last_evaluated_head_sha = EXCLUDED.last_evaluated_head_sha,
+  reevaluate_after = EXCLUDED.reevaluate_after,
   content_expires_at = COALESCE(EXCLUDED.content_expires_at, runs.content_expires_at),
   updated_at = EXCLUDED.updated_at
 WHERE (EXCLUDED.state_version > 0 AND runs.state_version > 0 AND EXCLUDED.state_version >= runs.state_version)
@@ -184,6 +194,7 @@ WHERE (EXCLUDED.state_version > 0 AND runs.state_version > 0 AND EXCLUDED.state_
 		rec.Attempts, rec.MaxAttempts, rec.ChangeID, rec.ChangeURL, rec.PreviewURL, rec.HeadSHA, rec.CISourceSHA,
 		rec.CodemodOnly, rec.TouchedProtectedPaths, rec.MergeConfidence, rec.SpendCentsUSD, rec.BudgetLimitCentsUSD,
 		rec.WaitingOn, rec.Actor, rec.IntentSummarySHA256, string(rec.SnapshotJSON), rec.ContentRedacted, rec.StateVersion,
+		rec.Origin, rec.LastEvaluatedHeadSHA, reeval,
 		expires, rec.CreatedAt, rec.UpdatedAt,
 	)
 	if err != nil {
@@ -195,6 +206,7 @@ WHERE (EXCLUDED.state_version > 0 AND runs.state_version > 0 AND EXCLUDED.state_
 func scanPostgresRun(s rowScanner) (RunRecord, error) {
 	var rec RunRecord
 	var snapBytes []byte
+	var reeval sql.NullTime
 	var expires sql.NullTime
 	err := s.Scan(
 		&rec.WorkflowID, &rec.MissionID, &rec.RunID, &rec.Kind, &rec.DataRegion, &rec.Team, &rec.Environment, &rec.TenantID,
@@ -202,12 +214,17 @@ func scanPostgresRun(s rowScanner) (RunRecord, error) {
 		&rec.Attempts, &rec.MaxAttempts, &rec.ChangeID, &rec.ChangeURL, &rec.PreviewURL, &rec.HeadSHA, &rec.CISourceSHA,
 		&rec.CodemodOnly, &rec.TouchedProtectedPaths, &rec.MergeConfidence, &rec.SpendCentsUSD, &rec.BudgetLimitCentsUSD,
 		&rec.WaitingOn, &rec.Actor, &rec.IntentSummarySHA256, &snapBytes, &rec.ContentRedacted, &rec.StateVersion,
+		&rec.Origin, &rec.LastEvaluatedHeadSHA, &reeval,
 		&expires, &rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if err != nil {
 		return RunRecord{}, err
 	}
 	rec.SnapshotJSON = slices.Clone(snapBytes)
+	if reeval.Valid {
+		t := reeval.Time.UTC()
+		rec.ReevaluateAfter = &t
+	}
 	if expires.Valid {
 		t := expires.Time.UTC()
 		rec.ContentExpiresAt = &t
@@ -292,7 +309,7 @@ func (s *PostgresStore) ListActionInbox(ctx context.Context, scope auth.ReadScop
 	scopeWhere, args, next := BuildRunScopeWhere(DialectPostgres, scope, 1)
 	args = append(args, limit)
 	query := "SELECT " + runSelectColumns + " FROM runs WHERE " + scopeWhere +
-		" AND (waiting_on <> '' OR UPPER(state) IN ('ESCALATED','WAITING_APPROVAL','PAUSED')) ORDER BY updated_at DESC LIMIT " +
+		" AND UPPER(state) <> 'SHADOW_EVALUATED' AND (waiting_on <> '' OR UPPER(state) IN ('ESCALATED','WAITING_APPROVAL','PAUSED')) ORDER BY updated_at DESC LIMIT " +
 		DialectPostgres.placeholder(next)
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {

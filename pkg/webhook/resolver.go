@@ -2,10 +2,12 @@ package webhook
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	sdkclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
@@ -14,6 +16,29 @@ import (
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/workflows"
 )
+
+var activeWorkflowStates = []string{
+	"QUEUED",
+	"PENDING",
+	"PLANNING",
+	"RUNNING",
+	"BUILDING",
+	"VERIFYING",
+	"REVIEWING",
+	"WAITING_APPROVAL",
+	"PAUSED",
+	"ESCALATED",
+	"DEFERRED",
+}
+
+func isTerminalWorkflowState(state string) bool {
+	switch strings.ToUpper(strings.TrimSpace(state)) {
+	case "MERGED", "COMPLETED", "DONE", "FAILED", "ABORTED", "CANCELLED", "CANCELED", "SHADOW_EVALUATED":
+		return true
+	default:
+		return false
+	}
+}
 
 // MemoryWorkflowResolver maintains a thread-safe in-memory index mapping
 // (repoPath, changeID) pairs to active Temporal workflow IDs.
@@ -129,8 +154,24 @@ func (r *TemporalWorkflowResolver) Unbind(repoPath, changeID string) {
 	r.cache.Unbind(repoPath, changeID)
 }
 
-// ResolveWorkflowID checks the local cache first and falls back to listing & querying running
-// RepoTaskWorkflow executions in Temporal on cache miss.
+// Evict removes a stale cached (repoPath, changeID) binding.
+func (r *TemporalWorkflowResolver) Evict(repoPath, changeID string) {
+	r.Unbind(repoPath, changeID)
+}
+
+// EvictIfNotFound removes a cached binding when err indicates the Temporal workflow execution is gone.
+func (r *TemporalWorkflowResolver) EvictIfNotFound(repoPath, changeID string, err error) {
+	if r == nil || err == nil {
+		return
+	}
+	var notFound *serviceerror.NotFound
+	if errors.As(err, &notFound) {
+		r.cache.Unbind(repoPath, changeID)
+	}
+}
+
+// ResolveWorkflowID checks the local cache first and falls back to RunIndex and then
+// listing & querying running workflows in Temporal on cache miss.
 func (r *TemporalWorkflowResolver) ResolveWorkflowID(ctx context.Context, repoPath, changeID string) (string, error) {
 	if r == nil {
 		return "", fmt.Errorf("workflow binding not found for %q #%q", repoPath, changeID)
@@ -143,10 +184,15 @@ func (r *TemporalWorkflowResolver) ResolveWorkflowID(ctx context.Context, repoPa
 	if r.runIndex != nil && wantRepo != "" && wantChange != "" {
 		page, err := r.runIndex.ListRuns(ctx, auth.ReadScope{GlobalRead: true}, index.ListRunsFilter{
 			RepoPath: wantRepo,
-			PageSize: 200,
+			ChangeID: wantChange,
+			States:   activeWorkflowStates,
+			PageSize: 20,
 		})
 		if err == nil {
 			for _, rec := range page.Runs {
+				if isTerminalWorkflowState(rec.State) {
+					continue
+				}
 				if strings.TrimSpace(rec.ChangeID) == wantChange && strings.TrimSpace(rec.WorkflowID) != "" {
 					wfID := strings.TrimSpace(rec.WorkflowID)
 					r.cache.Bind(wantRepo, wantChange, wfID)
@@ -162,7 +208,7 @@ func (r *TemporalWorkflowResolver) ResolveWorkflowID(ctx context.Context, repoPa
 	resp, err := r.lister.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{
 		Namespace: r.namespace,
 		PageSize:  100,
-		Query:     "WorkflowType = 'RepoTaskWorkflow' AND ExecutionStatus = 'Running'",
+		Query:     "WorkflowType IN ('RepoTaskWorkflow', 'AdoptChangeWorkflow') AND ExecutionStatus = 'Running'",
 	})
 	if err != nil {
 		return "", fmt.Errorf("list running workflows: %w", err)

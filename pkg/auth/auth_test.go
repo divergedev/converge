@@ -1026,15 +1026,17 @@ func TestPolicyEngine_LiveControlPauseAndTier3SteerGuardrails(t *testing.T) {
 		t.Fatalf("expected SRE task:steer denied, got %+v err=%v", d, err)
 	}
 
-	// AGENT_OBO is denied task:pause.
+	// AGENT_OBO is denied task:pause, change:adopt, and external:triage.
 	oboEng := Principal{
 		ID:          "eng@example.com",
 		Kind:        PrincipalHuman,
 		Channel:     ChannelAgentOBO,
 		GlobalRoles: []string{"platform-admin"},
 	}
-	if d, err := eng.Authorize(ctx, AuthzRequest{Principal: oboEng, Action: ActionTaskPause}); err != nil || d.Allowed || d.Code != "AGENT_OBO_DENIED" {
-		t.Fatalf("expected AGENT_OBO task:pause denied, got %+v err=%v", d, err)
+	for _, action := range []Action{ActionTaskPause, ActionChangeAdopt, ActionExternalTriage} {
+		if d, err := eng.Authorize(ctx, AuthzRequest{Principal: oboEng, Action: action}); err != nil || d.Allowed || d.Code != "AGENT_OBO_DENIED" {
+			t.Fatalf("expected AGENT_OBO %s denied, got %+v err=%v", action, d, err)
+		}
 	}
 
 	// Tier 3 task:steer requires interactive session.

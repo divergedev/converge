@@ -295,10 +295,16 @@ func (r *Router) handleGitLab(w http.ResponseWriter, req *http.Request) {
 			User struct {
 				Username string `json:"username"`
 			} `json:"user"`
+			Author struct {
+				Username string `json:"username"`
+			} `json:"author"`
 			ObjectAttributes struct {
-				IID        int64  `json:"iid"`
-				Action     string `json:"action"`
-				AuthorID   int64  `json:"author_id"`
+				IID      int64  `json:"iid"`
+				Action   string `json:"action"`
+				AuthorID int64  `json:"author_id"`
+				Author   struct {
+					Username string `json:"username"`
+				} `json:"author"`
 				LastCommit struct {
 					ID string `json:"id"`
 				} `json:"last_commit"`
@@ -313,24 +319,33 @@ func (r *Router) handleGitLab(w http.ResponseWriter, req *http.Request) {
 			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 			return
 		}
+		authorActor := strings.TrimSpace(p.ObjectAttributes.Author.Username)
+		if authorActor == "" {
+			authorActor = strings.TrimSpace(p.Author.Username)
+		}
+		if authorActor == "" && p.ObjectAttributes.AuthorID > 0 {
+			authorActor = fmt.Sprintf("user:%d", p.ObjectAttributes.AuthorID)
+		}
 		switch p.ObjectAttributes.Action {
 		case "approved":
 			sig := workflows.ReviewVerdictSignal{
 				Decision: converge.ReviewDecision{
-					Verdict:       converge.VerdictApproved,
-					ApprovedSHA:   p.ObjectAttributes.LastCommit.ID,
-					AuthorActor:   fmt.Sprintf("user:%d", p.ObjectAttributes.AuthorID),
-					ApproverActor: p.User.Username,
+					Verdict:         converge.VerdictApproved,
+					ApprovedSHA:     p.ObjectAttributes.LastCommit.ID,
+					AuthorActor:     authorActor,
+					ApproverActor:   p.User.Username,
+					MergeConfidence: 0,
 				},
 			}
 			r.dispatchSignal(w, req, wfID, workflows.SignalReviewVerdict, sig)
 		case "unapproved":
 			sig := workflows.ReviewVerdictSignal{
 				Decision: converge.ReviewDecision{
-					Verdict:       converge.VerdictChangesRequested,
-					ApprovedSHA:   p.ObjectAttributes.LastCommit.ID,
-					AuthorActor:   fmt.Sprintf("user:%d", p.ObjectAttributes.AuthorID),
-					ApproverActor: p.User.Username,
+					Verdict:         converge.VerdictChangesRequested,
+					ApprovedSHA:     p.ObjectAttributes.LastCommit.ID,
+					AuthorActor:     authorActor,
+					ApproverActor:   p.User.Username,
+					MergeConfidence: 0,
 				},
 			}
 			r.dispatchSignal(w, req, wfID, workflows.SignalReviewVerdict, sig)

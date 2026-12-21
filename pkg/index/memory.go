@@ -140,6 +140,12 @@ func matchesFilter(rec RunRecord, f ListRunsFilter) bool {
 	if f.MissionID != "" && rec.MissionID != f.MissionID {
 		return false
 	}
+	if f.Origin != "" && rec.Origin != strings.TrimSpace(f.Origin) {
+		return false
+	}
+	if f.ChangeID != "" && rec.ChangeID != strings.TrimSpace(f.ChangeID) {
+		return false
+	}
 	return true
 }
 

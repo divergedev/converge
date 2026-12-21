@@ -262,7 +262,14 @@ func NormalizeAutoMergeDenialReason(reason string) (string, bool) {
 		"self_approval_forbidden",
 		"review_diff_truncated",
 		"sha_mismatch_across_change_ci_or_review",
-		"main_branch_drifted":
+		"main_branch_drifted",
+		"external_auto_merge_disabled",
+		"shadow_mode",
+		"missing_commit_authors",
+		"disallowed_external_author",
+		"missing_required_criterion",
+		"prerequisite_mr_pending",
+		"version_downgrade_detected":
 		return r, true
 	}
 	switch {

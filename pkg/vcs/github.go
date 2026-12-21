@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/divergedev/converge/pkg/activities"
@@ -22,6 +23,7 @@ type GitHubConfig struct {
 	MergeMethod   string
 	BotLabel      string
 	DigestRepo    string
+	SelfUsername  string
 	IsRunActive   func(ctx context.Context, runID string) (bool, error)
 	HTTPClient    *http.Client
 }
@@ -35,6 +37,8 @@ type GitHubProvider struct {
 	mergeMethod   string
 	botLabel      string
 	digestRepo    string
+	selfUserMu    sync.Mutex
+	selfUsername  string
 	isRunActive   func(ctx context.Context, runID string) (bool, error)
 	client        *http.Client
 }
@@ -43,6 +47,15 @@ var (
 	_ converge.VCSProvider          = (*GitHubProvider)(nil)
 	_ activities.ChangeStatusPoller = (*GitHubProvider)(nil)
 	_ activities.DigestReporter     = (*GitHubProvider)(nil)
+	_ ChangeCommenter               = (*GitHubProvider)(nil)
+	_ StickyCommenter               = (*GitHubProvider)(nil)
+	_ LabelAdder                    = (*GitHubProvider)(nil)
+	_ ChangeApprover                = (*GitHubProvider)(nil)
+	_ MergeReadinessPoller          = (*GitHubProvider)(nil)
+	_ CASRebaser                    = (*GitHubProvider)(nil)
+	_ BlobReader                    = (*GitHubProvider)(nil)
+	_ RevertCreator                 = (*GitHubProvider)(nil)
+	_ ExternalChangeLister          = (*GitHubProvider)(nil)
 )
 
 // NewGitHubProvider constructs a validated GitHubProvider.
@@ -77,9 +90,33 @@ func NewGitHubProvider(cfg GitHubConfig) (*GitHubProvider, error) {
 		mergeMethod:   method,
 		botLabel:      botLabel,
 		digestRepo:    strings.Trim(strings.TrimSpace(cfg.DigestRepo), "/"),
+		selfUsername:  strings.TrimSpace(cfg.SelfUsername),
 		isRunActive:   cfg.IsRunActive,
 		client:        hc,
 	}, nil
+}
+
+func (g *GitHubProvider) resolveSelfUsername(ctx context.Context) (string, error) {
+	g.selfUserMu.Lock()
+	cached := g.selfUsername
+	g.selfUserMu.Unlock()
+	if cached != "" {
+		return cached, nil
+	}
+	var user struct {
+		Login string `json:"login"`
+	}
+	endpoint := g.baseURL + "/user"
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, endpoint, g.headers(), nil, &user); err != nil {
+		return "", err
+	}
+	login := strings.TrimSpace(user.Login)
+	if login != "" {
+		g.selfUserMu.Lock()
+		g.selfUsername = login
+		g.selfUserMu.Unlock()
+	}
+	return login, nil
 }
 
 func (g *GitHubProvider) headers() map[string]string {

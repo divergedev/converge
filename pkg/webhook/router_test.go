@@ -158,6 +158,33 @@ func TestRouter_GitLabAndConvergeAndMaxBody(t *testing.T) {
 	}
 }
 
+func TestRouter_GitLabApprovedParsesAuthorUsernameAndZeroConfidence(t *testing.T) {
+	sig := &stubSignaler{}
+	r := NewRouter(RouterConfig{
+		GitLabSecret: "gl-token",
+		Signaler:     sig,
+		Resolver:     stubResolver{wfID: "wf-gl-9"},
+	})
+	payload := []byte(`{"object_kind":"merge_request","project":{"path_with_namespace":"org/svc"},"user":{"username":"reviewer"},"object_attributes":{"iid":9,"action":"approved","author_id":42,"author":{"username":"dep-bot"},"last_commit":{"id":"head-9"}}}`)
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/gitlab", bytes.NewReader(payload))
+	req.Header.Set("X-Gitlab-Token", "gl-token")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if len(sig.signals) != 1 {
+		t.Fatalf("expected 1 signal, got %d", len(sig.signals))
+	}
+	rv, ok := sig.signals[0].arg.(workflows.ReviewVerdictSignal)
+	if !ok {
+		t.Fatalf("expected ReviewVerdictSignal, got %T", sig.signals[0].arg)
+	}
+	if rv.Decision.AuthorActor != "dep-bot" || rv.Decision.ApproverActor != "reviewer" || rv.Decision.MergeConfidence != 0 {
+		t.Fatalf("unexpected ReviewDecision: %+v", rv.Decision)
+	}
+}
+
 func TestMemoryWorkflowResolver_BindResolveUnbindAndRace(t *testing.T) {
 	res := NewMemoryWorkflowResolver()
 	ctx := t.Context()

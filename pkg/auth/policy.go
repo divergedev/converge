@@ -180,7 +180,7 @@ func DefaultPolicy() *AuthzPolicy {
 		Guardrails: GuardrailsPolicy{
 			RequireHumanPrincipal:        []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact"},
 			RequireInteractiveWebSession: []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact", "task:steer:AUTONOMY_TIER_3_HIGH_ASSURANCE", "task:promote_cell:AUTONOMY_TIER_3_HIGH_ASSURANCE"},
-			DenyAgentOBO:                 []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact", "workspace:handoff", "task:pause", "task:promote_cell"},
+			DenyAgentOBO:                 []string{"plan:approve", "change:merge", "change:adopt", "external:triage", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact", "workspace:handoff", "task:pause", "task:promote_cell"},
 			RequireFreshAuthMinutes: map[string]int{
 				"flags:write":                               15,
 				"canary:reset":                              15,

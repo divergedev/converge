@@ -51,6 +51,8 @@ const (
 	ActionTaskAbort                  Action = "task:abort"
 	ActionChangeAbort                Action = "change:abort"
 	ActionChangeMerge                Action = "change:merge"
+	ActionChangeAdopt                Action = "change:adopt"
+	ActionExternalTriage             Action = "external:triage"
 	ActionPlanApprove                Action = "plan:approve"
 	ActionFleetRollout               Action = "fleet:rollout"
 	ActionFleetControlWave           Action = "fleet:control_wave"

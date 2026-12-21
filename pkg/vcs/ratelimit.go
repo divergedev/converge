@@ -112,6 +112,19 @@ type RateLimitedVCSProvider struct {
 	cfg    RateLimitConfig
 }
 
+var (
+	_ converge.VCSProvider = (*RateLimitedVCSProvider)(nil)
+	_ ChangeCommenter      = (*RateLimitedVCSProvider)(nil)
+	_ StickyCommenter      = (*RateLimitedVCSProvider)(nil)
+	_ LabelAdder           = (*RateLimitedVCSProvider)(nil)
+	_ ChangeApprover       = (*RateLimitedVCSProvider)(nil)
+	_ MergeReadinessPoller = (*RateLimitedVCSProvider)(nil)
+	_ CASRebaser           = (*RateLimitedVCSProvider)(nil)
+	_ BlobReader           = (*RateLimitedVCSProvider)(nil)
+	_ RevertCreator        = (*RateLimitedVCSProvider)(nil)
+	_ ExternalChangeLister = (*RateLimitedVCSProvider)(nil)
+)
+
 // NewRateLimitedVCSProvider wraps next with a shared TokenBucket and retry configuration.
 func NewRateLimitedVCSProvider(next converge.VCSProvider, cfg RateLimitConfig) *RateLimitedVCSProvider {
 	if cfg.RequestsPerSecond <= 0 {
@@ -224,4 +237,126 @@ func (p *RateLimitedVCSProvider) AtomicMerge(ctx context.Context, repoPath strin
 	return p.do(ctx, func() error {
 		return p.next.AtomicMerge(ctx, repoPath, changeID, expectedHeadSHA)
 	})
+}
+
+// PostChangeComment posts a comment on a pull/merge request with pacing and retries.
+func (p *RateLimitedVCSProvider) PostChangeComment(ctx context.Context, repoPath, changeID, body string) error {
+	c, ok := p.next.(ChangeCommenter)
+	if !ok {
+		return errors.New("vcs/ratelimit: underlying provider does not implement ChangeCommenter")
+	}
+	return p.do(ctx, func() error {
+		return c.PostChangeComment(ctx, repoPath, changeID, body)
+	})
+}
+
+// UpsertStickyComment updates or creates a bot-authored sticky comment with pacing and retries.
+func (p *RateLimitedVCSProvider) UpsertStickyComment(ctx context.Context, repoPath, changeID, marker, body string) error {
+	c, ok := p.next.(StickyCommenter)
+	if !ok {
+		return errors.New("vcs/ratelimit: underlying provider does not implement StickyCommenter")
+	}
+	return p.do(ctx, func() error {
+		return c.UpsertStickyComment(ctx, repoPath, changeID, marker, body)
+	})
+}
+
+// AddLabels appends labels to a pull/merge request with pacing and retries.
+func (p *RateLimitedVCSProvider) AddLabels(ctx context.Context, repoPath, changeID string, labels []string) error {
+	l, ok := p.next.(LabelAdder)
+	if !ok {
+		return errors.New("vcs/ratelimit: underlying provider does not implement LabelAdder")
+	}
+	return p.do(ctx, func() error {
+		return l.AddLabels(ctx, repoPath, changeID, labels)
+	})
+}
+
+// ApproveChange approves a pull/merge request pinned to headSHA with pacing and retries.
+func (p *RateLimitedVCSProvider) ApproveChange(ctx context.Context, repoPath, changeID, headSHA string) error {
+	a, ok := p.next.(ChangeApprover)
+	if !ok {
+		return errors.New("vcs/ratelimit: underlying provider does not implement ChangeApprover")
+	}
+	return p.do(ctx, func() error {
+		return a.ApproveChange(ctx, repoPath, changeID, headSHA)
+	})
+}
+
+// WaitMergeable polls merge readiness with pacing and retries.
+func (p *RateLimitedVCSProvider) WaitMergeable(ctx context.Context, repoPath, changeID, expectedHeadSHA string, timeout time.Duration) (bool, string, error) {
+	w, ok := p.next.(MergeReadinessPoller)
+	if !ok {
+		return false, "", errors.New("vcs/ratelimit: underlying provider does not implement MergeReadinessPoller")
+	}
+	var (
+		ready  bool
+		status string
+	)
+	err := p.do(ctx, func() error {
+		var callErr error
+		ready, status, callErr = w.WaitMergeable(ctx, repoPath, changeID, expectedHeadSHA, timeout)
+		return callErr
+	})
+	return ready, status, err
+}
+
+// RebaseChangeWithCAS executes a CAS server-side rebase with pacing and retries.
+func (p *RateLimitedVCSProvider) RebaseChangeWithCAS(ctx context.Context, repoPath, changeID, expectedHeadSHA string) (converge.RebaseResult, error) {
+	r, ok := p.next.(CASRebaser)
+	if !ok {
+		return converge.RebaseResult{}, errors.New("vcs/ratelimit: underlying provider does not implement CASRebaser")
+	}
+	var res converge.RebaseResult
+	err := p.do(ctx, func() error {
+		var callErr error
+		res, callErr = r.RebaseChangeWithCAS(ctx, repoPath, changeID, expectedHeadSHA)
+		return callErr
+	})
+	return res, err
+}
+
+// GetFileAtRef retrieves raw file contents at ref with pacing and retries.
+func (p *RateLimitedVCSProvider) GetFileAtRef(ctx context.Context, repoPath, ref, filePath string) ([]byte, error) {
+	b, ok := p.next.(BlobReader)
+	if !ok {
+		return nil, errors.New("vcs/ratelimit: underlying provider does not implement BlobReader")
+	}
+	var data []byte
+	err := p.do(ctx, func() error {
+		var callErr error
+		data, callErr = b.GetFileAtRef(ctx, repoPath, ref, filePath)
+		return callErr
+	})
+	return data, err
+}
+
+// CreateRevertChange creates a revert PR/MR with pacing and retries.
+func (p *RateLimitedVCSProvider) CreateRevertChange(ctx context.Context, repoPath, commitSHA, targetBranch, reason string) (string, error) {
+	r, ok := p.next.(RevertCreator)
+	if !ok {
+		return "", errors.New("vcs/ratelimit: underlying provider does not implement RevertCreator")
+	}
+	var id string
+	err := p.do(ctx, func() error {
+		var callErr error
+		id, callErr = r.CreateRevertChange(ctx, repoPath, commitSHA, targetBranch, reason)
+		return callErr
+	})
+	return id, err
+}
+
+// ListOpenExternalChanges lists open external PRs/MRs with pacing and retries.
+func (p *RateLimitedVCSProvider) ListOpenExternalChanges(ctx context.Context, groups []string, authors []string) ([]ExternalChange, error) {
+	l, ok := p.next.(ExternalChangeLister)
+	if !ok {
+		return nil, errors.New("vcs/ratelimit: underlying provider does not implement ExternalChangeLister")
+	}
+	var out []ExternalChange
+	err := p.do(ctx, func() error {
+		var callErr error
+		out, callErr = l.ListOpenExternalChanges(ctx, groups, authors)
+		return callErr
+	})
+	return out, err
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -11,14 +12,79 @@ import (
 	"time"
 
 	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/converge"
 )
 
 // DefaultReceiptMarker embeds a stable HTML comment key for sticky MR/PR receipt upserts.
 const DefaultReceiptMarker = "<!-- converge-receipt -->"
 
+const (
+	defaultMaxBlobReadBytes    int64 = 4 << 20
+	defaultWaitMergeableWindow       = 60 * time.Second
+	defaultWaitMergeablePoll         = 2 * time.Second
+)
+
 // ChangeCommenter posts a review comment onto a pull/merge request on a VCS forge.
 type ChangeCommenter interface {
 	PostChangeComment(ctx context.Context, repoPath, changeID, body string) error
+}
+
+// StickyCommenter updates an existing bot-authored comment containing marker or creates a new one.
+type StickyCommenter interface {
+	UpsertStickyComment(ctx context.Context, repoPath, changeID, marker, body string) error
+}
+
+// LabelAdder appends labels onto an existing pull/merge request without removing existing labels.
+type LabelAdder interface {
+	AddLabels(ctx context.Context, repoPath, changeID string, labels []string) error
+}
+
+// ChangeApprover submits an approval bound to headSHA on a pull/merge request.
+type ChangeApprover interface {
+	ApproveChange(ctx context.Context, repoPath, changeID, headSHA string) error
+}
+
+// MergeReadinessPoller waits until a change request reports mergeable state or timeout elapses.
+type MergeReadinessPoller interface {
+	WaitMergeable(ctx context.Context, repoPath, changeID, expectedHeadSHA string, timeout time.Duration) (bool, string, error)
+}
+
+// CASRebaser triggers a server-side rebase guarded by expectedHeadSHA.
+type CASRebaser interface {
+	RebaseChangeWithCAS(ctx context.Context, repoPath, changeID, expectedHeadSHA string) (converge.RebaseResult, error)
+}
+
+// BlobReader reads raw file contents at a specific Git ref from the VCS forge.
+type BlobReader interface {
+	GetFileAtRef(ctx context.Context, repoPath, ref, filePath string) ([]byte, error)
+}
+
+// RevertCreator opens a revert merge/pull request targeting targetBranch.
+type RevertCreator interface {
+	CreateRevertChange(ctx context.Context, repoPath, commitSHA, targetBranch, reason string) (string, error)
+}
+
+// ExternalChange describes an open external pull/merge request discovered via forge polling.
+type ExternalChange struct {
+	RepoPath      string   `json:"repoPath"`
+	ChangeID      string   `json:"changeId"`
+	Title         string   `json:"title"`
+	Description   string   `json:"description,omitempty"`
+	SourceBranch  string   `json:"sourceBranch"`
+	TargetBranch  string   `json:"targetBranch"`
+	HeadSHA       string   `json:"headSha"`
+	BaseSHA       string   `json:"baseSha,omitempty"`
+	Author        string   `json:"author"`
+	CommitAuthors []string `json:"commitAuthors,omitempty"`
+	Labels        []string `json:"labels,omitempty"`
+	WebURL        string   `json:"webUrl,omitempty"`
+	Draft         bool     `json:"draft,omitempty"`
+	UpdatedAt     string   `json:"updatedAt,omitempty"`
+}
+
+// ExternalChangeLister discovers open external pull/merge requests authored by allowed accounts.
+type ExternalChangeLister interface {
+	ListOpenExternalChanges(ctx context.Context, groups []string, authors []string) ([]ExternalChange, error)
 }
 
 // PostChangeComment posts a review note on a GitLab merge request.
@@ -129,7 +195,7 @@ func sanitizeInline(raw string) string {
 	return s
 }
 
-// RebaseChange triggers a server-side rebase of the MR onto its target branch and detects conflicts.
+// RebaseChange triggers a server-side rebase of the MR onto its target branch and polls to completion.
 func (g *GitLabProvider) RebaseChange(ctx context.Context, repoPath, changeID string) (RebaseResult, error) {
 	if err := validateVCSRepoPath(repoPath); err != nil {
 		return RebaseResult{}, err
@@ -137,27 +203,40 @@ func (g *GitLabProvider) RebaseChange(ctx context.Context, repoPath, changeID st
 	if err := validateVCSChangeID(changeID); err != nil {
 		return RebaseResult{}, err
 	}
-	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/rebase")
-	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, endpoint, g.headers(), nil, nil); err != nil {
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusConflict || apiErr.StatusCode == http.StatusUnprocessableEntity) {
-			return RebaseResult{Conflict: true}, nil
+	res, err := g.rebaseMRByIID(ctx, repoPath, changeID, false)
+	if err != nil {
+		return RebaseResult{}, err
+	}
+	return RebaseResult{
+		Rebased:    res.Rebased,
+		Conflict:   res.HasConflict,
+		NewHeadSHA: res.NewHeadSHA,
+	}, nil
+}
+
+// RebaseChangeWithCAS verifies the MR head matches expectedHeadSHA (when non-empty), triggers a
+// server-side rebase, polls until completion, and returns the unified converge.RebaseResult.
+func (g *GitLabProvider) RebaseChangeWithCAS(ctx context.Context, repoPath, changeID, expectedHeadSHA string) (converge.RebaseResult, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return converge.RebaseResult{}, err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return converge.RebaseResult{}, err
+	}
+	if expHead := strings.TrimSpace(expectedHeadSHA); expHead != "" {
+		mrURL := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
+		var mr gitlabMRResp
+		if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, mrURL, g.headers(), nil, &mr); err != nil {
+			return converge.RebaseResult{}, err
 		}
-		return RebaseResult{}, err
+		if !strings.EqualFold(strings.TrimSpace(mr.SHA), expHead) {
+			return converge.RebaseResult{
+				Rebased: false,
+				Reason:  "head_sha_mismatch",
+			}, nil
+		}
 	}
-	var mr struct {
-		SHA          string `json:"sha"`
-		HasConflicts bool   `json:"has_conflicts"`
-		MergeError   string `json:"merge_error"`
-	}
-	mrURL := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
-	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, mrURL, g.headers(), nil, &mr); err != nil {
-		return RebaseResult{}, err
-	}
-	if mr.HasConflicts || strings.TrimSpace(mr.MergeError) != "" {
-		return RebaseResult{Conflict: true, NewHeadSHA: mr.SHA}, nil
-	}
-	return RebaseResult{Rebased: true, NewHeadSHA: mr.SHA}, nil
+	return g.rebaseMRByIID(ctx, repoPath, changeID, true)
 }
 
 // CreateRevertChange creates a revert branch off targetBranch, reverts commitSHA on it,
@@ -172,6 +251,11 @@ func (g *GitLabProvider) CreateRevertChange(ctx context.Context, repoPath, commi
 		shortSHA = shortSHA[:10]
 	}
 	revertBranch := fmt.Sprintf("converge/revert-%s", shortSHA)
+	if g.branchNormalizer != nil {
+		if normalized := strings.TrimSpace(g.branchNormalizer(revertBranch)); normalized != "" {
+			revertBranch = normalized
+		}
+	}
 
 	branchEndpoint := g.projectAPI(repoPath, fmt.Sprintf("/repository/branches?branch=%s&ref=%s",
 		url.QueryEscape(revertBranch),
@@ -202,7 +286,7 @@ func (g *GitLabProvider) CreateRevertChange(ctx context.Context, repoPath, commi
 	return strconv.FormatInt(mrResp.IID, 10), nil
 }
 
-// UpsertStickyComment updates an existing MR note containing marker or creates a new note.
+// UpsertStickyComment updates an existing bot-authored MR note containing marker or creates a new note.
 func (g *GitLabProvider) UpsertStickyComment(ctx context.Context, repoPath, changeID, marker, body string) error {
 	if err := validateVCSRepoPath(repoPath); err != nil {
 		return err
@@ -214,26 +298,270 @@ func (g *GitLabProvider) UpsertStickyComment(ctx context.Context, repoPath, chan
 	if cleanMarker == "" {
 		cleanMarker = DefaultReceiptMarker
 	}
-	notesEndpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/notes?per_page=100")
+	selfUser, _ := g.resolveSelfUsername(ctx)
+	notesEndpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/notes?per_page=100&sort=desc")
 	var notes []struct {
-		ID   int64  `json:"id"`
-		Body string `json:"body"`
+		ID     int64  `json:"id"`
+		Body   string `json:"body"`
+		Author struct {
+			Username string `json:"username"`
+		} `json:"author"`
 	}
 	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, notesEndpoint, g.headers(), nil, &notes); err != nil {
 		return err
 	}
 	for _, n := range notes {
-		if strings.Contains(n.Body, cleanMarker) {
-			updateURL := g.projectAPI(repoPath, fmt.Sprintf("/merge_requests/%s/notes/%d", url.PathEscape(changeID), n.ID))
-			return doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, updateURL, g.headers(), map[string]string{
-				"body": body,
-			}, nil)
+		if !strings.Contains(n.Body, cleanMarker) {
+			continue
 		}
+		noteAuthor := strings.TrimSpace(n.Author.Username)
+		if selfUser != "" {
+			if !strings.EqualFold(noteAuthor, selfUser) {
+				continue
+			}
+		} else if noteAuthor != "" {
+			continue
+		}
+		updateURL := g.projectAPI(repoPath, fmt.Sprintf("/merge_requests/%s/notes/%d", url.PathEscape(changeID), n.ID))
+		return doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, updateURL, g.headers(), map[string]string{
+			"body": body,
+		}, nil)
 	}
 	createURL := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/notes")
 	return doJSONRequest(ctx, g.client, "gitlab", http.MethodPost, createURL, g.headers(), map[string]string{
 		"body": body,
 	}, nil)
+}
+
+// GetFileAtRef retrieves raw file contents from a GitLab repository at ref.
+func (g *GitLabProvider) GetFileAtRef(ctx context.Context, repoPath, ref, filePath string) ([]byte, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return nil, err
+	}
+	cleanRef := strings.TrimSpace(ref)
+	if cleanRef == "" {
+		return nil, errors.New("vcs: ref is required")
+	}
+	cleanPath, err := validateVCSFilePath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := g.projectAPI(repoPath, "/repository/files/"+url.PathEscape(cleanPath)+"/raw?ref="+url.QueryEscape(cleanRef))
+	return doRawRequest(ctx, g.client, "gitlab", endpoint, g.headers(), defaultMaxBlobReadBytes)
+}
+
+// ApproveChange approves a GitLab merge request pinned to headSHA when provided.
+func (g *GitLabProvider) ApproveChange(ctx context.Context, repoPath, changeID, headSHA string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/approve")
+	var payload map[string]string
+	if sha := strings.TrimSpace(headSHA); sha != "" {
+		payload = map[string]string{"sha": sha}
+	}
+	return doJSONRequest(ctx, g.client, "gitlab", http.MethodPost, endpoint, g.headers(), payload, nil)
+}
+
+// WaitMergeable polls a GitLab merge request until detailed_merge_status == "mergeable",
+// head SHA advances, conflict is detected, or timeout elapses.
+func (g *GitLabProvider) WaitMergeable(ctx context.Context, repoPath, changeID, expectedHeadSHA string, timeout time.Duration) (bool, string, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return false, "", err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return false, "", err
+	}
+	if timeout <= 0 {
+		timeout = defaultWaitMergeableWindow
+	}
+	pollInterval := g.rebasePollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultWaitMergeablePoll
+	}
+	deadline := time.Now().Add(timeout)
+	wantHead := strings.TrimSpace(expectedHeadSHA)
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
+	lastStatus := ""
+
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				if lastStatus == "" {
+					lastStatus = "timeout"
+				}
+				return false, lastStatus, nil
+			}
+			sleepFor := pollInterval
+			if sleepFor > remaining {
+				sleepFor = remaining
+			}
+			timer := time.NewTimer(sleepFor)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return false, lastStatus, ctx.Err()
+			case <-timer.C:
+			}
+		}
+
+		var mr gitlabMRResp
+		if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &mr); err != nil {
+			return false, lastStatus, err
+		}
+		if wantHead != "" && strings.TrimSpace(mr.SHA) != "" && !strings.EqualFold(strings.TrimSpace(mr.SHA), wantHead) {
+			return false, "head_advanced", nil
+		}
+		lastStatus = strings.ToLower(strings.TrimSpace(mr.DetailedStatus))
+		if lastStatus == "mergeable" {
+			return true, "mergeable", nil
+		}
+		if mr.HasConflicts || lastStatus == "conflict" {
+			return false, "conflict", nil
+		}
+		if !time.Now().Before(deadline) {
+			if lastStatus == "" {
+				lastStatus = "timeout"
+			}
+			return false, lastStatus, nil
+		}
+	}
+}
+
+// AddLabels appends labels to a GitLab merge request without overwriting existing labels.
+func (g *GitLabProvider) AddLabels(ctx context.Context, repoPath, changeID string, labels []string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
+	clean := cleanLabels(labels)
+	if len(clean) == 0 {
+		return nil
+	}
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
+	return doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, endpoint, g.headers(), map[string]string{
+		"add_labels": strings.Join(clean, ","),
+	}, nil)
+}
+
+// GetChangeCommits returns deduplicated canonical commit author identifiers for a GitLab MR.
+func (g *GitLabProvider) GetChangeCommits(ctx context.Context, repoPath, changeID string) ([]string, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return nil, err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return nil, err
+	}
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/commits?per_page=100")
+	var commits []struct {
+		AuthorEmail string `json:"author_email"`
+		AuthorName  string `json:"author_name"`
+	}
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &commits); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(commits))
+	var out []string
+	for _, c := range commits {
+		author := strings.TrimSpace(c.AuthorEmail)
+		if author == "" {
+			author = strings.TrimSpace(c.AuthorName)
+		}
+		if author == "" {
+			continue
+		}
+		key := strings.ToLower(author)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, author)
+	}
+	return out, nil
+}
+
+// ListOpenExternalChanges lists open GitLab merge requests authored by authors across groups,
+// enriching each change with canonical CommitAuthors and DiffRefs.BaseSHA.
+func (g *GitLabProvider) ListOpenExternalChanges(ctx context.Context, groups []string, authors []string) ([]ExternalChange, error) {
+	cleanAuthors := cleanLabels(authors)
+	if len(cleanAuthors) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{})
+	var out []ExternalChange
+
+	for _, grp := range g.effectiveGroups(groups) {
+		for _, author := range cleanAuthors {
+			endpoint := fmt.Sprintf(
+				"%s/api/v4/groups/%s/merge_requests?state=opened&author_username=%s&per_page=100",
+				g.baseURL,
+				url.PathEscape(grp),
+				url.QueryEscape(author),
+			)
+			var mrs []gitlabMRResp
+			if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &mrs); err != nil {
+				return out, err
+			}
+			for _, mr := range mrs {
+				repoPath := mrRepoPath(mr)
+				if repoPath == "" {
+					continue
+				}
+				changeID := strconv.FormatInt(mr.IID, 10)
+				key := repoPath + "!" + changeID
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+
+				baseSHA := ""
+				if mr.DiffRefs != nil {
+					baseSHA = strings.TrimSpace(mr.DiffRefs.BaseSHA)
+				}
+				headSHA := strings.TrimSpace(mr.SHA)
+				if baseSHA == "" || headSHA == "" {
+					detailURL := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
+					var detail gitlabMRResp
+					if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, detailURL, g.headers(), nil, &detail); err == nil {
+						if headSHA == "" {
+							headSHA = strings.TrimSpace(detail.SHA)
+						}
+						if baseSHA == "" && detail.DiffRefs != nil {
+							baseSHA = strings.TrimSpace(detail.DiffRefs.BaseSHA)
+						}
+					}
+				}
+				commitAuthors, err := g.GetChangeCommits(ctx, repoPath, changeID)
+				if err != nil {
+					return out, err
+				}
+				isDraft := mr.Draft || strings.HasPrefix(strings.TrimSpace(mr.Title), "Draft:") || strings.HasPrefix(strings.TrimSpace(mr.Title), "WIP:")
+				out = append(out, ExternalChange{
+					RepoPath:      repoPath,
+					ChangeID:      changeID,
+					Title:         mr.Title,
+					Description:   mr.Description,
+					SourceBranch:  mr.SourceBranch,
+					TargetBranch:  mr.TargetBranch,
+					HeadSHA:       headSHA,
+					BaseSHA:       baseSHA,
+					Author:        mr.Author.Username,
+					CommitAuthors: commitAuthors,
+					Labels:        mr.Labels,
+					WebURL:        mr.WebURL,
+					Draft:         isDraft,
+					UpdatedAt:     mr.UpdatedAt,
+				})
+			}
+		}
+	}
+	return out, nil
 }
 
 // SweepStaleChanges finds open MRs authored by botAuthor across repos whose updated_at
@@ -378,7 +706,60 @@ func (g *GitHubProvider) CreateRevertChange(ctx context.Context, repoPath, commi
 	return strconv.FormatInt(prResp.Number, 10), nil
 }
 
-// UpsertStickyComment updates an existing PR issue comment containing marker or creates one.
+// RebaseChangeWithCAS verifies the PR head matches expectedHeadSHA (when non-empty), calls
+// GitHub's update-branch API, and returns the unified converge.RebaseResult.
+func (g *GitHubProvider) RebaseChangeWithCAS(ctx context.Context, repoPath, changeID, expectedHeadSHA string) (converge.RebaseResult, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return converge.RebaseResult{}, err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return converge.RebaseResult{}, err
+	}
+	expHead := strings.TrimSpace(expectedHeadSHA)
+	if expHead != "" {
+		var cur githubPRResp
+		if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)), g.headers(), nil, &cur); err != nil {
+			return converge.RebaseResult{}, err
+		}
+		if !strings.EqualFold(strings.TrimSpace(cur.Head.SHA), expHead) {
+			return converge.RebaseResult{
+				Rebased: false,
+				Reason:  "head_sha_mismatch",
+			}, nil
+		}
+	}
+	payload := map[string]interface{}{}
+	if expHead != "" {
+		payload["expected_head_sha"] = expHead
+	}
+	endpoint := g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)+"/update-branch")
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodPut, endpoint, g.headers(), payload, nil); err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusConflict || apiErr.StatusCode == http.StatusUnprocessableEntity) {
+			return converge.RebaseResult{
+				HasConflict: true,
+				Reason:      "rebase_conflict",
+			}, nil
+		}
+		return converge.RebaseResult{}, err
+	}
+	var pr githubPRResp
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)), g.headers(), nil, &pr); err != nil {
+		return converge.RebaseResult{}, err
+	}
+	mainSHA, err := g.GetMainHeadSHA(ctx, repoPath)
+	if err != nil {
+		return converge.RebaseResult{}, err
+	}
+	return converge.RebaseResult{
+		Rebased:    true,
+		NewHeadSHA: strings.TrimSpace(pr.Head.SHA),
+		NewMainSHA: mainSHA,
+		Reason:     "clean_rebase",
+	}, nil
+}
+
+// UpsertStickyComment updates an existing bot-authored PR issue comment containing marker or creates one.
 func (g *GitHubProvider) UpsertStickyComment(ctx context.Context, repoPath, changeID, marker, body string) error {
 	if err := validateVCSRepoPath(repoPath); err != nil {
 		return err
@@ -390,26 +771,377 @@ func (g *GitHubProvider) UpsertStickyComment(ctx context.Context, repoPath, chan
 	if cleanMarker == "" {
 		cleanMarker = DefaultReceiptMarker
 	}
+	selfUser, _ := g.resolveSelfUsername(ctx)
 	commentsURL := g.repoAPI(repoPath, "/issues/"+url.PathEscape(changeID)+"/comments?per_page=100")
 	var comments []struct {
 		ID   int64  `json:"id"`
 		Body string `json:"body"`
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
 	}
 	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, commentsURL, g.headers(), nil, &comments); err != nil {
 		return err
 	}
 	for _, c := range comments {
-		if strings.Contains(c.Body, cleanMarker) {
-			patchURL := g.repoAPI(repoPath, fmt.Sprintf("/issues/comments/%d", c.ID))
-			return doJSONRequest(ctx, g.client, "github", http.MethodPatch, patchURL, g.headers(), map[string]string{
-				"body": body,
-			}, nil)
+		if !strings.Contains(c.Body, cleanMarker) {
+			continue
 		}
+		commentAuthor := strings.TrimSpace(c.User.Login)
+		if selfUser != "" {
+			if !strings.EqualFold(commentAuthor, selfUser) {
+				continue
+			}
+		} else if commentAuthor != "" {
+			continue
+		}
+		patchURL := g.repoAPI(repoPath, fmt.Sprintf("/issues/comments/%d", c.ID))
+		return doJSONRequest(ctx, g.client, "github", http.MethodPatch, patchURL, g.headers(), map[string]string{
+			"body": body,
+		}, nil)
 	}
 	createURL := g.repoAPI(repoPath, "/issues/"+url.PathEscape(changeID)+"/comments")
 	return doJSONRequest(ctx, g.client, "github", http.MethodPost, createURL, g.headers(), map[string]string{
 		"body": body,
 	}, nil)
+}
+
+// GetFileAtRef retrieves raw file contents from a GitHub repository at ref.
+func (g *GitHubProvider) GetFileAtRef(ctx context.Context, repoPath, ref, filePath string) ([]byte, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return nil, err
+	}
+	cleanRef := strings.TrimSpace(ref)
+	if cleanRef == "" {
+		return nil, errors.New("vcs: ref is required")
+	}
+	cleanPath, err := validateVCSFilePath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Split(cleanPath, "/")
+	for i := range parts {
+		parts[i] = url.PathEscape(parts[i])
+	}
+	endpoint := g.repoAPI(repoPath, "/contents/"+strings.Join(parts, "/")+"?ref="+url.QueryEscape(cleanRef))
+	hdrs := g.headers()
+	hdrs["Accept"] = "application/vnd.github.raw+json"
+	return doRawRequest(ctx, g.client, "github", endpoint, hdrs, defaultMaxBlobReadBytes)
+}
+
+// ApproveChange submits an APPROVE review on a GitHub pull request pinned to headSHA when provided.
+func (g *GitHubProvider) ApproveChange(ctx context.Context, repoPath, changeID, headSHA string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
+	payload := map[string]string{"event": "APPROVE"}
+	if sha := strings.TrimSpace(headSHA); sha != "" {
+		payload["commit_id"] = sha
+	}
+	endpoint := g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)+"/reviews")
+	return doJSONRequest(ctx, g.client, "github", http.MethodPost, endpoint, g.headers(), payload, nil)
+}
+
+// WaitMergeable polls a GitHub pull request until mergeable is computed as true,
+// head SHA advances, conflict is reported, or timeout elapses.
+func (g *GitHubProvider) WaitMergeable(ctx context.Context, repoPath, changeID, expectedHeadSHA string, timeout time.Duration) (bool, string, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return false, "", err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return false, "", err
+	}
+	if timeout <= 0 {
+		timeout = defaultWaitMergeableWindow
+	}
+	deadline := time.Now().Add(timeout)
+	wantHead := strings.TrimSpace(expectedHeadSHA)
+	endpoint := g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID))
+	lastStatus := ""
+
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				if lastStatus == "" {
+					lastStatus = "timeout"
+				}
+				return false, lastStatus, nil
+			}
+			sleepFor := defaultWaitMergeablePoll
+			if sleepFor > remaining {
+				sleepFor = remaining
+			}
+			timer := time.NewTimer(sleepFor)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return false, lastStatus, ctx.Err()
+			case <-timer.C:
+			}
+		}
+
+		var pr struct {
+			Head struct {
+				SHA string `json:"sha"`
+			} `json:"head"`
+			Mergeable      *bool  `json:"mergeable"`
+			MergeableState string `json:"mergeable_state"`
+		}
+		if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, endpoint, g.headers(), nil, &pr); err != nil {
+			return false, lastStatus, err
+		}
+		if wantHead != "" && strings.TrimSpace(pr.Head.SHA) != "" && !strings.EqualFold(strings.TrimSpace(pr.Head.SHA), wantHead) {
+			return false, "head_advanced", nil
+		}
+		lastStatus = strings.ToLower(strings.TrimSpace(pr.MergeableState))
+		if pr.Mergeable != nil {
+			if *pr.Mergeable {
+				if lastStatus == "" {
+					lastStatus = "mergeable"
+				}
+				return true, lastStatus, nil
+			}
+			if lastStatus == "" {
+				lastStatus = "conflict"
+			}
+			return false, lastStatus, nil
+		}
+		if !time.Now().Before(deadline) {
+			if lastStatus == "" {
+				lastStatus = "timeout"
+			}
+			return false, lastStatus, nil
+		}
+	}
+}
+
+// AddLabels appends labels to a GitHub pull request.
+func (g *GitHubProvider) AddLabels(ctx context.Context, repoPath, changeID string, labels []string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
+	clean := cleanLabels(labels)
+	if len(clean) == 0 {
+		return nil
+	}
+	endpoint := g.repoAPI(repoPath, "/issues/"+url.PathEscape(changeID)+"/labels")
+	return doJSONRequest(ctx, g.client, "github", http.MethodPost, endpoint, g.headers(), map[string][]string{
+		"labels": clean,
+	}, nil)
+}
+
+// GetChangeCommits returns deduplicated canonical commit author identifiers for a GitHub PR.
+func (g *GitHubProvider) GetChangeCommits(ctx context.Context, repoPath, changeID string) ([]string, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return nil, err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return nil, err
+	}
+	endpoint := g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)+"/commits?per_page=100")
+	var commits []struct {
+		Author *struct {
+			Login string `json:"login"`
+		} `json:"author"`
+		Commit struct {
+			Author struct {
+				Email string `json:"email"`
+				Name  string `json:"name"`
+			} `json:"author"`
+		} `json:"commit"`
+	}
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, endpoint, g.headers(), nil, &commits); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(commits))
+	var out []string
+	for _, c := range commits {
+		author := ""
+		if c.Author != nil {
+			author = strings.TrimSpace(c.Author.Login)
+		}
+		if author == "" {
+			author = strings.TrimSpace(c.Commit.Author.Email)
+		}
+		if author == "" {
+			author = strings.TrimSpace(c.Commit.Author.Name)
+		}
+		if author == "" {
+			continue
+		}
+		key := strings.ToLower(author)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, author)
+	}
+	return out, nil
+}
+
+// ListOpenExternalChanges lists open GitHub pull requests authored by authors across orgs/groups.
+func (g *GitHubProvider) ListOpenExternalChanges(ctx context.Context, groups []string, authors []string) ([]ExternalChange, error) {
+	cleanAuthors := cleanLabels(authors)
+	if len(cleanAuthors) == 0 {
+		return nil, nil
+	}
+	cleanGroups := cleanLabels(groups)
+	if len(cleanGroups) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{})
+	var out []ExternalChange
+
+	for _, org := range cleanGroups {
+		for _, author := range cleanAuthors {
+			q := fmt.Sprintf("is:pr is:open org:%s author:%s", org, author)
+			endpoint := fmt.Sprintf("%s/search/issues?q=%s&per_page=100", g.baseURL, url.QueryEscape(q))
+			var resp struct {
+				Items []struct {
+					Number        int64  `json:"number"`
+					Title         string `json:"title"`
+					Body          string `json:"body"`
+					HTMLURL       string `json:"html_url"`
+					RepositoryURL string `json:"repository_url"`
+					UpdatedAt     string `json:"updated_at"`
+					User          struct {
+						Login string `json:"login"`
+					} `json:"user"`
+					Labels []struct {
+						Name string `json:"name"`
+					} `json:"labels"`
+				} `json:"items"`
+			}
+			if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, endpoint, g.headers(), nil, &resp); err != nil {
+				return out, err
+			}
+			for _, item := range resp.Items {
+				repoPath := repoPathFromGitHubRepositoryURL(item.RepositoryURL)
+				if repoPath == "" {
+					continue
+				}
+				changeID := strconv.FormatInt(item.Number, 10)
+				key := repoPath + "#" + changeID
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+
+				var detail struct {
+					Draft bool `json:"draft"`
+					Head  struct {
+						Ref string `json:"ref"`
+						SHA string `json:"sha"`
+					} `json:"head"`
+					Base struct {
+						Ref string `json:"ref"`
+						SHA string `json:"sha"`
+					} `json:"base"`
+				}
+				if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)), g.headers(), nil, &detail); err != nil {
+					return out, err
+				}
+				commitAuthors, err := g.GetChangeCommits(ctx, repoPath, changeID)
+				if err != nil {
+					return out, err
+				}
+				var labels []string
+				for _, l := range item.Labels {
+					if name := strings.TrimSpace(l.Name); name != "" {
+						labels = append(labels, name)
+					}
+				}
+				out = append(out, ExternalChange{
+					RepoPath:      repoPath,
+					ChangeID:      changeID,
+					Title:         item.Title,
+					Description:   item.Body,
+					SourceBranch:  detail.Head.Ref,
+					TargetBranch:  detail.Base.Ref,
+					HeadSHA:       detail.Head.SHA,
+					BaseSHA:       detail.Base.SHA,
+					Author:        item.User.Login,
+					CommitAuthors: commitAuthors,
+					Labels:        labels,
+					WebURL:        item.HTMLURL,
+					Draft:         detail.Draft,
+					UpdatedAt:     item.UpdatedAt,
+				})
+			}
+		}
+	}
+	return out, nil
+}
+
+func cleanLabels(items []string) []string {
+	var out []string
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func validateVCSFilePath(filePath string) (string, error) {
+	clean := strings.TrimSpace(filePath)
+	if clean == "" {
+		return "", errors.New("vcs: filePath is required")
+	}
+	if strings.HasPrefix(clean, "/") || strings.ContainsAny(clean, "?#\\") || hasControlOrDel(clean) {
+		return "", errors.New("vcs: filePath contains forbidden characters")
+	}
+	if strings.Contains(strings.ToLower(clean), "%2e") {
+		return "", errors.New("vcs: filePath contains encoded traversal sequence")
+	}
+	for _, seg := range strings.Split(clean, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", errors.New("vcs: filePath contains invalid path segment")
+		}
+	}
+	return clean, nil
+}
+
+func doRawRequest(ctx context.Context, client *http.Client, provider, endpoint string, headers map[string]string, maxBytes int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build %s request: %w", provider, err)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s request failed: %w", provider, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read %s response: %w", provider, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &APIError{
+			Provider:   provider,
+			StatusCode: resp.StatusCode,
+			Message:    strings.TrimSpace(string(raw)),
+		}
+	}
+	return raw, nil
 }
 
 // SweepStaleChanges closes open PRs authored by botAuthor older than now - req.MaxAge.

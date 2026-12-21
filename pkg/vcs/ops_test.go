@@ -222,3 +222,213 @@ func TestPostChangeComment_GitLabAndGitHub(t *testing.T) {
 		t.Fatal("expected empty body rejected on GitHub")
 	}
 }
+
+func TestUpsertStickyComment_PreventsThirdPartyHijack(t *testing.T) {
+	t.Run("gitlab skips attacker note and posts new note", func(t *testing.T) {
+		var putCalled, postCalled bool
+		var gotQuery string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/user":
+				_ = json.NewEncoder(w).Encode(map[string]string{"username": "converge-bot"})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/org/svc/merge_requests/10/notes":
+				gotQuery = r.URL.RawQuery
+				_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+					{"id": 501, "body": "quoting " + DefaultReceiptMarker, "author": map[string]string{"username": "attacker"}},
+				})
+			case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/notes/"):
+				putCalled = true
+				w.WriteHeader(http.StatusForbidden)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/org/svc/merge_requests/10/notes":
+				postCalled = true
+				w.WriteHeader(http.StatusCreated)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		gl, err := NewGitLabProvider(GitLabConfig{BaseURL: srv.URL, Token: "tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := gl.UpsertStickyComment(t.Context(), "org/svc", "10", DefaultReceiptMarker, "fresh receipt"); err != nil {
+			t.Fatalf("UpsertStickyComment failed: %v", err)
+		}
+		if !strings.Contains(gotQuery, "sort=desc") {
+			t.Fatalf("expected sort=desc in notes query, got %q", gotQuery)
+		}
+		if putCalled || !postCalled {
+			t.Fatalf("expected attacker note skipped (put=%v post=%v)", putCalled, postCalled)
+		}
+	})
+
+	t.Run("github skips attacker comment and posts new comment", func(t *testing.T) {
+		var patchCalled, postCalled bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/user":
+				_ = json.NewEncoder(w).Encode(map[string]string{"login": "converge-bot"})
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/issues/10/comments":
+				_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+					{"id": 601, "body": "quoting " + DefaultReceiptMarker, "user": map[string]string{"login": "attacker"}},
+				})
+			case r.Method == http.MethodPatch && strings.Contains(r.URL.Path, "/issues/comments/"):
+				patchCalled = true
+				w.WriteHeader(http.StatusForbidden)
+			case r.Method == http.MethodPost && r.URL.Path == "/repos/org/svc/issues/10/comments":
+				postCalled = true
+				w.WriteHeader(http.StatusCreated)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		gh, err := NewGitHubProvider(GitHubConfig{BaseURL: srv.URL, Token: "tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := gh.UpsertStickyComment(t.Context(), "org/svc", "10", DefaultReceiptMarker, "fresh receipt"); err != nil {
+			t.Fatalf("UpsertStickyComment failed: %v", err)
+		}
+		if patchCalled || !postCalled {
+			t.Fatalf("expected attacker comment skipped (patch=%v post=%v)", patchCalled, postCalled)
+		}
+	})
+}
+
+func TestGitLabOps_AsyncRebaseRevertNormalizerAndExtensions(t *testing.T) {
+	var (
+		polls        int
+		revertBranch string
+		approvedSHA  string
+		addedLabels  string
+		waitPolls    int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/org/svc/merge_requests/12":
+			if r.URL.Query().Get("include_rebase_in_progress") == "true" {
+				polls++
+				if polls == 1 {
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{
+						"iid":                12,
+						"sha":                "head-old",
+						"rebase_in_progress": true,
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"iid":                12,
+					"sha":                "head-new",
+					"rebase_in_progress": false,
+					"diff_refs":          map[string]string{"base_sha": "main-new"},
+				})
+				return
+			}
+			waitPolls++
+			status := "checking"
+			if waitPolls >= 2 {
+				status = "mergeable"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"iid":                   12,
+				"sha":                   "head-old",
+				"detailed_merge_status": status,
+				"diff_refs":             map[string]string{"base_sha": "base-1"},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/org/svc/merge_requests/12/rebase":
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/org/svc/repository/branches":
+			revertBranch = r.URL.Query().Get("branch")
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/org/svc/repository/commits/badsha1234/revert":
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "rev-1"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/org/svc/merge_requests":
+			_ = json.NewEncoder(w).Encode(map[string]int64{"iid": 99})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/org/svc/repository/files/go.mod/raw":
+			_, _ = w.Write([]byte("module example.com/svc\n"))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/org/svc/merge_requests/12/approve":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			approvedSHA = body["sha"]
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/org/svc/merge_requests/12":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			addedLabels = body["add_labels"]
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/groups/org/merge_requests":
+			_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+				{
+					"iid":           12,
+					"title":         "chore(deps): bump foo",
+					"source_branch": "deps/foo",
+					"target_branch": "main",
+					"sha":           "head-old",
+					"author":        map[string]string{"username": "dep-bot"},
+					"references":    map[string]string{"full": "org/svc!12"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/org/svc/merge_requests/12/commits":
+			_ = json.NewEncoder(w).Encode([]map[string]string{
+				{"author_email": "dep-bot@example.com", "author_name": "Dep Bot"},
+				{"author_email": "dep-bot@example.com", "author_name": "Dep Bot"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	gl, err := NewGitLabProvider(GitLabConfig{
+		BaseURL:            srv.URL,
+		Token:              "gl-tok",
+		RebasePollInterval: time.Millisecond,
+		RebaseMaxPolls:     5,
+		BranchNormalizer: func(b string) string {
+			return "factory/" + strings.TrimPrefix(b, "converge/")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reb, err := gl.RebaseChangeWithCAS(t.Context(), "org/svc", "12", "head-old")
+	if err != nil || !reb.Rebased || reb.NewHeadSHA != "head-new" || reb.NewMainSHA != "main-new" || polls != 2 {
+		t.Fatalf("unexpected RebaseChangeWithCAS: %+v polls=%d err=%v", reb, polls, err)
+	}
+
+	if _, err := gl.CreateRevertChange(t.Context(), "org/svc", "badsha1234", "main", "canary"); err != nil {
+		t.Fatal(err)
+	}
+	if revertBranch != "factory/revert-badsha1234" {
+		t.Fatalf("expected normalized revert branch, got %q", revertBranch)
+	}
+
+	data, err := gl.GetFileAtRef(t.Context(), "org/svc", "head-old", "go.mod")
+	if err != nil || string(data) != "module example.com/svc\n" {
+		t.Fatalf("unexpected GetFileAtRef: %q err=%v", string(data), err)
+	}
+	if _, err := gl.GetFileAtRef(t.Context(), "org/svc", "head-old", "../secret"); err == nil {
+		t.Fatal("expected traversal filePath rejected")
+	}
+
+	if err := gl.ApproveChange(t.Context(), "org/svc", "12", "head-old"); err != nil || approvedSHA != "head-old" {
+		t.Fatalf("unexpected ApproveChange: sha=%q err=%v", approvedSHA, err)
+	}
+	if err := gl.AddLabels(t.Context(), "org/svc", "12", []string{"converge-dep-managed", "auto"}); err != nil || addedLabels != "converge-dep-managed,auto" {
+		t.Fatalf("unexpected AddLabels: %q err=%v", addedLabels, err)
+	}
+	waitPolls = 0
+	ready, status, err := gl.WaitMergeable(t.Context(), "org/svc", "12", "head-old", 500*time.Millisecond)
+	if err != nil || !ready || status != "mergeable" {
+		t.Fatalf("unexpected WaitMergeable: ready=%v status=%q err=%v", ready, status, err)
+	}
+
+	ext, err := gl.ListOpenExternalChanges(t.Context(), []string{"org"}, []string{"dep-bot"})
+	if err != nil || len(ext) != 1 || ext[0].BaseSHA != "base-1" || len(ext[0].CommitAuthors) != 1 || ext[0].CommitAuthors[0] != "dep-bot@example.com" {
+		t.Fatalf("unexpected ListOpenExternalChanges: %+v err=%v", ext, err)
+	}
+}

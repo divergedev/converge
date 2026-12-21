@@ -73,6 +73,10 @@ func NormalizeAuditReason(reason string) string {
 		"region_denied",
 		"review_changes_requested",
 		"human_approved",
+		"shadow_evaluated",
+		"deferred",
+		"head_advanced",
+		"approval_mergeable_timeout",
 		"redacted",
 		"unspecified",
 		"other":

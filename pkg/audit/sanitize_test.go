@@ -206,9 +206,33 @@ func TestNormalizeAuditReason_LiveControlCodes(t *testing.T) {
 		"stale_upstream",
 		"clean_rebase",
 		"auto_escalate_stuck",
+		"external_auto_merge_disabled",
+		"shadow_mode",
+		"missing_commit_authors",
+		"disallowed_external_author",
+		"missing_required_criterion",
+		"prerequisite_mr_pending",
+		"shadow_evaluated",
+		"deferred",
+		"head_advanced",
+		"approval_mergeable_timeout",
+		"version_downgrade_detected",
 	} {
 		if got := NormalizeAuditReason(code); got != code {
 			t.Fatalf("NormalizeAuditReason(%q) = %q, want %q", code, got, code)
+		}
+	}
+	for _, code := range []string{
+		"external_auto_merge_disabled",
+		"shadow_mode",
+		"missing_commit_authors",
+		"disallowed_external_author",
+		"missing_required_criterion",
+		"prerequisite_mr_pending",
+		"version_downgrade_detected",
+	} {
+		if got, ok := converge.NormalizeAutoMergeDenialReason(code); !ok || got != code {
+			t.Fatalf("NormalizeAutoMergeDenialReason(%q) = (%q, %v), want (%q, true)", code, got, ok, code)
 		}
 	}
 }

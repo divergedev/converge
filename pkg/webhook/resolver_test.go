@@ -2,9 +2,11 @@ package webhook
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/divergedev/converge/pkg/index"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/converter"
 )
@@ -50,6 +52,71 @@ func TestTemporalWorkflowResolver_PrefersRunIndexOverListWorkflow(t *testing.T) 
 	}
 	if got != wantWF {
 		t.Fatalf("got workflowID %q, want %q", got, wantWF)
+	}
+}
+
+type captureQueryWorkflowLister struct {
+	lastQuery string
+}
+
+func (c *captureQueryWorkflowLister) ListWorkflow(_ context.Context, req *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	c.lastQuery = req.GetQuery()
+	return &workflowservice.ListWorkflowExecutionsResponse{}, nil
+}
+
+func (c *captureQueryWorkflowLister) QueryWorkflow(context.Context, string, string, string, ...interface{}) (converter.EncodedValue, error) {
+	return nil, nil
+}
+
+func TestTemporalWorkflowResolver_SkipsTerminalRowsAndQueriesAdoptWorkflow(t *testing.T) {
+	store := index.NewMemoryStore()
+	defer func() { _ = store.Close() }()
+
+	if err := store.UpsertRun(t.Context(), index.RunRecord{
+		WorkflowID: "wf-merged",
+		RunID:      "r-merged",
+		RepoPath:   "acme/svc",
+		ChangeID:   "77",
+		State:      "MERGED",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRun(t.Context(), index.RunRecord{
+		WorkflowID: "wf-shadow",
+		RunID:      "r-shadow",
+		RepoPath:   "acme/svc",
+		ChangeID:   "77",
+		State:      "SHADOW_EVALUATED",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	lister := &captureQueryWorkflowLister{}
+	resolver := NewTemporalWorkflowResolverWithIndex(lister, "default", store)
+	if _, err := resolver.ResolveWorkflowID(t.Context(), "acme/svc", "77"); err == nil {
+		t.Fatal("expected error when only terminal/shadow rows exist")
+	}
+	if !strings.Contains(lister.lastQuery, "'RepoTaskWorkflow'") || !strings.Contains(lister.lastQuery, "'AdoptChangeWorkflow'") {
+		t.Fatalf("expected visibility query to include RepoTaskWorkflow and AdoptChangeWorkflow, got %q", lister.lastQuery)
+	}
+
+	// Now add an active row for the same repo/change and verify EvictIfNotFound clears cache.
+	if err := store.UpsertRun(t.Context(), index.RunRecord{
+		WorkflowID: "wf-active",
+		RunID:      "r-active",
+		RepoPath:   "acme/svc",
+		ChangeID:   "77",
+		State:      "RUNNING",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolver.ResolveWorkflowID(t.Context(), "acme/svc", "77")
+	if err != nil || got != "wf-active" {
+		t.Fatalf("expected wf-active, got %q err=%v", got, err)
+	}
+	resolver.EvictIfNotFound("acme/svc", "77", serviceerror.NewNotFound("gone"))
+	if _, err := resolver.cache.ResolveWorkflowID(t.Context(), "acme/svc", "77"); err == nil {
+		t.Fatal("expected cache entry evicted on NotFound")
 	}
 }
 

@@ -66,6 +66,22 @@ func runIDFromBranch(branch string) string {
 	return ""
 }
 
+func (g *GitLabProvider) isExternalManagedMR(mr gitlabMRResp) bool {
+	if author := strings.TrimSpace(mr.Author.Username); author != "" {
+		if _, skip := g.skipAuthors[strings.ToLower(author)]; skip {
+			return true
+		}
+	}
+	if g.externalManagedLabel != "" {
+		for _, lbl := range mr.Labels {
+			if strings.EqualFold(strings.TrimSpace(lbl), g.externalManagedLabel) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // SweepOrphanDrafts closes opened merge requests carrying the verifying janitor marker whose
 // age exceeds MaxAge (default 24h) and whose associated workflow is no longer active.
 func (g *GitLabProvider) SweepOrphanDrafts(ctx context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error) {
@@ -89,6 +105,10 @@ func (g *GitLabProvider) SweepOrphanDrafts(ctx context.Context, req activities.J
 		}
 		for _, mr := range mrs {
 			out.Scanned++
+			if g.isExternalManagedMR(mr) {
+				out.Skipped++
+				continue
+			}
 			createdAt, err := time.Parse(time.RFC3339, mr.CreatedAt)
 			if err != nil || !createdAt.Before(cutoff) {
 				out.Skipped++
@@ -143,6 +163,10 @@ func (g *GitLabProvider) SweepAbandonedChanges(ctx context.Context, req activiti
 		}
 		for _, mr := range mrs {
 			out.Scanned++
+			if g.isExternalManagedMR(mr) {
+				out.Skipped++
+				continue
+			}
 			updatedAt, err := time.Parse(time.RFC3339, mr.UpdatedAt)
 			if err != nil {
 				out.Skipped++

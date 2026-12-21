@@ -1175,8 +1175,8 @@ func TestPostgresMigrationFilesExistAndOrdered(t *testing.T) {
 	if postgresMigrationsAdvisoryLockID == 0 {
 		t.Fatal("expected non-zero postgresMigrationsAdvisoryLockID")
 	}
-	if len(postgresMigrationFiles) < 2 {
-		t.Fatalf("expected at least 2 postgres migrations, got %v", postgresMigrationFiles)
+	if len(postgresMigrationFiles) < 3 {
+		t.Fatalf("expected at least 3 postgres migrations, got %v", postgresMigrationFiles)
 	}
 	seen := make(map[string]bool, len(postgresMigrationFiles))
 	for i, mig := range postgresMigrationFiles {
@@ -1242,6 +1242,95 @@ func TestPausedStateInboxAndSummaryParity(t *testing.T) {
 			}
 			if sum.PausedRuns != 1 || sum.ActiveRuns != 0 {
 				t.Fatalf("unexpected FactorySummary: %+v", sum)
+			}
+		})
+	}
+}
+
+func TestExternalAdoptionMigrationAndShadowInboxExclusion(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	reevalAt := now.Add(2 * time.Hour)
+	scope := auth.ReadScope{GlobalRead: true}
+
+	for _, tc := range []struct {
+		name     string
+		newStore func(t *testing.T) RunIndex
+	}{
+		{name: "memory", newStore: func(t *testing.T) RunIndex { return NewMemoryStore() }},
+		{name: "sqlite", newStore: func(t *testing.T) RunIndex {
+			s, err := NewSQLiteStore(ctx, filepath.Join(t.TempDir(), "adoption.db"))
+			if err != nil {
+				t.Fatalf("NewSQLiteStore: %v", err)
+			}
+			return s
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tc.newStore(t)
+			t.Cleanup(func() { _ = store.Close() })
+
+			extRec := RunRecord{
+				WorkflowID:           "wf-ext-1",
+				RunID:                "ext-1",
+				DataRegion:           "us",
+				Team:                 "platform",
+				RepoPath:             "org/svc",
+				ChangeID:             "55",
+				Visibility:           auth.VisibilityTeamScoped,
+				State:                "SHADOW_EVALUATED",
+				WaitingOn:            "shadow-note",
+				Origin:               "external",
+				LastEvaluatedHeadSHA: "sha-eval-1",
+				ReevaluateAfter:      &reevalAt,
+				StateVersion:         1,
+				CreatedAt:            now,
+				UpdatedAt:            now,
+			}
+			if err := store.UpsertRun(ctx, extRec); err != nil {
+				t.Fatalf("UpsertRun(ext): %v", err)
+			}
+			factRec := RunRecord{
+				WorkflowID:   "wf-fact-1",
+				RunID:        "fact-1",
+				DataRegion:   "us",
+				Team:         "platform",
+				RepoPath:     "org/svc",
+				ChangeID:     "56",
+				Visibility:   auth.VisibilityTeamScoped,
+				State:        "WAITING_APPROVAL",
+				WaitingOn:    "lead",
+				StateVersion: 1,
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			}
+			if err := store.UpsertRun(ctx, factRec); err != nil {
+				t.Fatalf("UpsertRun(factory): %v", err)
+			}
+
+			gotExt, err := store.GetRun(ctx, scope, "wf-ext-1")
+			if err != nil {
+				t.Fatalf("GetRun(ext): %v", err)
+			}
+			if gotExt.Origin != "external" || gotExt.LastEvaluatedHeadSHA != "sha-eval-1" || gotExt.ReevaluateAfter == nil || !gotExt.ReevaluateAfter.Equal(reevalAt) {
+				t.Fatalf("unexpected external run fields: %+v", gotExt)
+			}
+			gotFact, err := store.GetRun(ctx, scope, "wf-fact-1")
+			if err != nil || gotFact.Origin != "factory" {
+				t.Fatalf("expected default origin=factory, got %+v err=%v", gotFact, err)
+			}
+
+			page, err := store.ListRuns(ctx, scope, ListRunsFilter{Origin: "external", ChangeID: "55"})
+			if err != nil || page.TotalCount != 1 || page.Runs[0].WorkflowID != "wf-ext-1" {
+				t.Fatalf("unexpected filtered runs: %+v err=%v", page, err)
+			}
+
+			inbox, err := store.ListActionInbox(ctx, scope, 10)
+			if err != nil {
+				t.Fatalf("ListActionInbox: %v", err)
+			}
+			if len(inbox) != 1 || inbox[0].Run.WorkflowID != "wf-fact-1" {
+				t.Fatalf("expected SHADOW_EVALUATED excluded from inbox, got %+v", inbox)
 			}
 		})
 	}

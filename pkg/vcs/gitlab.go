@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/divergedev/converge/pkg/activities"
@@ -24,47 +25,71 @@ var aiReviewVerdictRe = regexp.MustCompile(`(?s)<!--\s*ai-review-verdict\s+(\{.*
 
 // GitLabConfig configures a REST v4 GitLab VCS adapter.
 type GitLabConfig struct {
-	BaseURL            string
-	Token              string
-	DefaultBranch      string
-	DigestProject      string
-	BotLabel           string
-	VerifyingLabel     string
-	AuthorName         string
-	AuthorEmail        string
-	BranchNormalizer   func(string) string
-	Groups             []string
-	IsRunActive        func(ctx context.Context, runID string) (bool, error)
-	Now                func() time.Time
-	HTTPClient         *http.Client
-	RebasePollInterval time.Duration
-	RebaseMaxPolls     int
+	BaseURL               string
+	Token                 string
+	DefaultBranch         string
+	DigestProject         string
+	BotLabel              string
+	VerifyingLabel        string
+	ExternalManagedLabel  string
+	SkipAuthors           []string
+	ReviewBotUsernames    []string
+	RequireVerdictHeadSHA bool
+	SelfUsername          string
+	AuthorName            string
+	AuthorEmail           string
+	BranchNormalizer      func(string) string
+	Groups                []string
+	IsRunActive           func(ctx context.Context, runID string) (bool, error)
+	Now                   func() time.Time
+	HTTPClient            *http.Client
+	RebasePollInterval    time.Duration
+	RebaseMaxPolls        int
 }
 
 // GitLabProvider implements converge.VCSProvider, converge.BranchRebaser,
 // activities.ChangeStatusPoller, activities.DigestReporter, and janitor sweep/health-audit
 // hooks against GitLab's REST v4 API.
 type GitLabProvider struct {
-	baseURL            string
-	token              string
-	defaultBranch      string
-	digestProject      string
-	botLabel           string
-	verifyingLabel     string
-	branchNormalizer   func(string) string
-	groups             []string
-	isRunActive        func(ctx context.Context, runID string) (bool, error)
-	now                func() time.Time
-	client             *http.Client
-	rebasePollInterval time.Duration
-	rebaseMaxPolls     int
+	baseURL               string
+	token                 string
+	defaultBranch         string
+	digestProject         string
+	botLabel              string
+	verifyingLabel        string
+	externalManagedLabel  string
+	skipAuthors           map[string]struct{}
+	reviewBotUsernames    map[string]struct{}
+	requireVerdictHeadSHA bool
+	selfUserMu            sync.Mutex
+	selfUsername          string
+	branchNormalizer      func(string) string
+	groups                []string
+	isRunActive           func(ctx context.Context, runID string) (bool, error)
+	now                   func() time.Time
+	client                *http.Client
+	rebasePollInterval    time.Duration
+	rebaseMaxPolls        int
 }
 
-var _ converge.BranchRebaser = (*GitLabProvider)(nil)
+var (
+	_ converge.VCSProvider   = (*GitLabProvider)(nil)
+	_ converge.BranchRebaser = (*GitLabProvider)(nil)
+	_ ChangeCommenter        = (*GitLabProvider)(nil)
+	_ StickyCommenter        = (*GitLabProvider)(nil)
+	_ LabelAdder             = (*GitLabProvider)(nil)
+	_ ChangeApprover         = (*GitLabProvider)(nil)
+	_ MergeReadinessPoller   = (*GitLabProvider)(nil)
+	_ CASRebaser             = (*GitLabProvider)(nil)
+	_ BlobReader             = (*GitLabProvider)(nil)
+	_ RevertCreator          = (*GitLabProvider)(nil)
+	_ ExternalChangeLister   = (*GitLabProvider)(nil)
+)
 
 const (
-	defaultGitLabRebasePollInterval = 2 * time.Second
-	defaultGitLabRebaseMaxPolls     = 30
+	defaultGitLabRebasePollInterval   = 2 * time.Second
+	defaultGitLabRebaseMaxPolls       = 30
+	defaultGitLabExternalManagedLabel = "converge-dep-managed"
 )
 
 // NewGitLabProvider constructs a validated GitLabProvider.
@@ -88,6 +113,10 @@ func NewGitLabProvider(cfg GitLabConfig) (*GitLabProvider, error) {
 	if verifyingLabel == "" {
 		verifyingLabel = "factory-verifying"
 	}
+	externalLabel := strings.TrimSpace(cfg.ExternalManagedLabel)
+	if externalLabel == "" {
+		externalLabel = defaultGitLabExternalManagedLabel
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -102,6 +131,8 @@ func NewGitLabProvider(cfg GitLabConfig) (*GitLabProvider, error) {
 			groups = append(groups, trimmed)
 		}
 	}
+	skipAuthors := toLowerSet(cfg.SkipAuthors)
+	reviewBotUsernames := toLowerSet(cfg.ReviewBotUsernames)
 	pollInterval := cfg.RebasePollInterval
 	if pollInterval <= 0 {
 		pollInterval = defaultGitLabRebasePollInterval
@@ -111,20 +142,64 @@ func NewGitLabProvider(cfg GitLabConfig) (*GitLabProvider, error) {
 		maxPolls = defaultGitLabRebaseMaxPolls
 	}
 	return &GitLabProvider{
-		baseURL:            base,
-		token:              cfg.Token,
-		defaultBranch:      branch,
-		digestProject:      strings.TrimSpace(cfg.DigestProject),
-		botLabel:           label,
-		verifyingLabel:     verifyingLabel,
-		branchNormalizer:   cfg.BranchNormalizer,
-		groups:             groups,
-		isRunActive:        cfg.IsRunActive,
-		now:                nowFn,
-		client:             hc,
-		rebasePollInterval: pollInterval,
-		rebaseMaxPolls:     maxPolls,
+		baseURL:               base,
+		token:                 cfg.Token,
+		defaultBranch:         branch,
+		digestProject:         strings.TrimSpace(cfg.DigestProject),
+		botLabel:              label,
+		verifyingLabel:        verifyingLabel,
+		externalManagedLabel:  externalLabel,
+		skipAuthors:           skipAuthors,
+		reviewBotUsernames:    reviewBotUsernames,
+		requireVerdictHeadSHA: cfg.RequireVerdictHeadSHA,
+		selfUsername:          strings.TrimSpace(cfg.SelfUsername),
+		branchNormalizer:      cfg.BranchNormalizer,
+		groups:                groups,
+		isRunActive:           cfg.IsRunActive,
+		now:                   nowFn,
+		client:                hc,
+		rebasePollInterval:    pollInterval,
+		rebaseMaxPolls:        maxPolls,
 	}, nil
+}
+
+func toLowerSet(items []string) map[string]struct{} {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if trimmed := strings.ToLower(strings.TrimSpace(item)); trimmed != "" {
+			out[trimmed] = struct{}{}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (g *GitLabProvider) resolveSelfUsername(ctx context.Context) (string, error) {
+	g.selfUserMu.Lock()
+	cached := g.selfUsername
+	g.selfUserMu.Unlock()
+	if cached != "" {
+		return cached, nil
+	}
+	var user struct {
+		Username string `json:"username"`
+	}
+	endpoint := g.baseURL + "/api/v4/user"
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &user); err != nil {
+		return "", err
+	}
+	username := strings.TrimSpace(user.Username)
+	if username != "" {
+		g.selfUserMu.Lock()
+		g.selfUsername = username
+		g.selfUserMu.Unlock()
+	}
+	return username, nil
 }
 
 func (g *GitLabProvider) headers() map[string]string {
@@ -161,17 +236,21 @@ func (g *GitLabProvider) GetMainHeadSHA(ctx context.Context, repoPath string) (s
 }
 
 type gitlabMRResp struct {
-	IID              int64  `json:"iid"`
-	Title            string `json:"title"`
-	SHA              string `json:"sha"`
-	SourceBranch     string `json:"source_branch"`
-	CreatedAt        string `json:"created_at"`
-	UpdatedAt        string `json:"updated_at"`
-	DetailedStatus   string `json:"detailed_merge_status"`
-	WebURL           string `json:"web_url"`
-	RebaseInProgress bool   `json:"rebase_in_progress"`
-	MergeError       string `json:"merge_error"`
-	HasConflicts     bool   `json:"has_conflicts"`
+	IID              int64    `json:"iid"`
+	Title            string   `json:"title"`
+	Description      string   `json:"description"`
+	SHA              string   `json:"sha"`
+	SourceBranch     string   `json:"source_branch"`
+	TargetBranch     string   `json:"target_branch"`
+	Draft            bool     `json:"draft"`
+	Labels           []string `json:"labels"`
+	CreatedAt        string   `json:"created_at"`
+	UpdatedAt        string   `json:"updated_at"`
+	DetailedStatus   string   `json:"detailed_merge_status"`
+	WebURL           string   `json:"web_url"`
+	RebaseInProgress bool     `json:"rebase_in_progress"`
+	MergeError       string   `json:"merge_error"`
+	HasConflicts     bool     `json:"has_conflicts"`
 	DiffRefs         *struct {
 		BaseSHA  string `json:"base_sha"`
 		HeadSHA  string `json:"head_sha"`
@@ -365,6 +444,10 @@ func (g *GitLabProvider) TryCleanRebase(ctx context.Context, repoPath, branch, e
 	}
 
 	iidStr := strconv.FormatInt(mr.IID, 10)
+	return g.rebaseMRByIID(ctx, repoPath, iidStr, true)
+}
+
+func (g *GitLabProvider) rebaseMRByIID(ctx context.Context, repoPath, iidStr string, resolveMainSHA bool) (converge.RebaseResult, error) {
 	rebaseEndpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(iidStr)+"/rebase")
 	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, rebaseEndpoint, g.headers(), nil, nil); err != nil {
 		var apiErr *APIError
@@ -409,6 +492,7 @@ func (g *GitLabProvider) TryCleanRebase(ctx context.Context, repoPath, branch, e
 	if strings.TrimSpace(latest.MergeError) != "" || latest.HasConflicts {
 		return converge.RebaseResult{
 			HasConflict: true,
+			NewHeadSHA:  strings.TrimSpace(latest.SHA),
 			Reason:      "rebase_conflict",
 		}, nil
 	}
@@ -423,7 +507,7 @@ func (g *GitLabProvider) TryCleanRebase(ctx context.Context, repoPath, branch, e
 	if latest.DiffRefs != nil {
 		newMain = strings.TrimSpace(latest.DiffRefs.BaseSHA)
 	}
-	if newMain == "" {
+	if resolveMainSHA && newMain == "" {
 		mainSHA, err := g.GetMainHeadSHA(ctx, repoPath)
 		if err != nil {
 			return converge.RebaseResult{}, err
@@ -507,23 +591,36 @@ func (g *GitLabProvider) PollChangeStatus(ctx context.Context, repoPath, changeI
 			if approver == "" && len(approvals.ApprovedBy) > 0 {
 				approver = approvals.ApprovedBy[0].User.Username
 			}
+			score, truncated := g.latestAIReviewConfidence(ctx, repoPath, changeID, mr.SHA)
+			if score <= 0 {
+				score = 4
+			}
+			if truncated && score > 3 {
+				score = 3
+			}
 			res.HasReviewDecision = true
 			res.Review = converge.ReviewDecision{
 				Verdict:         converge.VerdictApproved,
 				ApprovedSHA:     mr.SHA,
 				AuthorActor:     mr.Author.Username,
 				ApproverActor:   approver,
-				MergeConfidence: 4,
+				MergeConfidence: score,
+				TruncatedDiff:   truncated,
 			}
 		} else if independentApprover != "" && strings.TrimSpace(mr.SHA) != "" {
 			if g.hasSuccessfulCodeReviewStatus(ctx, repoPath, mr.SHA) {
+				score, truncated := g.latestAIReviewConfidence(ctx, repoPath, changeID, mr.SHA)
+				if truncated && score > 3 {
+					score = 3
+				}
 				res.HasReviewDecision = true
 				res.Review = converge.ReviewDecision{
 					Verdict:         converge.VerdictApproved,
 					ApprovedSHA:     mr.SHA,
 					AuthorActor:     mr.Author.Username,
 					ApproverActor:   independentApprover,
-					MergeConfidence: g.latestAIReviewConfidence(ctx, repoPath, changeID),
+					MergeConfidence: score,
+					TruncatedDiff:   truncated,
 				}
 			}
 		}
@@ -854,31 +951,61 @@ func (g *GitLabProvider) latestAIReviewBlockingRules(ctx context.Context, repoPa
 	return nil
 }
 
-func (g *GitLabProvider) latestAIReviewConfidence(ctx context.Context, repoPath, changeID string) int {
+func (g *GitLabProvider) latestAIReviewConfidence(ctx context.Context, repoPath, changeID, expectedHeadSHA string) (int, bool) {
 	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/notes?per_page=20&sort=desc")
 	var notes []struct {
-		Body string `json:"body"`
+		Body   string `json:"body"`
+		Author struct {
+			Username string `json:"username"`
+		} `json:"author"`
 	}
 	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &notes); err != nil {
-		return 0
+		return 0, false
 	}
+	wantHead := strings.TrimSpace(expectedHeadSHA)
 	for _, note := range notes {
+		if len(g.reviewBotUsernames) > 0 {
+			author := strings.ToLower(strings.TrimSpace(note.Author.Username))
+			if _, allowed := g.reviewBotUsernames[author]; !allowed {
+				continue
+			}
+		}
 		matches := aiReviewVerdictRe.FindAllStringSubmatch(note.Body, -1)
 		for i := len(matches) - 1; i >= 0; i-- {
 			var parsed struct {
+				HeadSHA         string `json:"head_sha"`
+				ReviewTruncated bool   `json:"review_truncated"`
 				MergeConfidence struct {
 					Score int `json:"score"`
 				} `json:"merge_confidence"`
 			}
-			if err := json.Unmarshal([]byte(matches[i][1]), &parsed); err == nil {
-				if parsed.MergeConfidence.Score > 0 {
-					return parsed.MergeConfidence.Score
-				}
-				return 0
+			if err := json.Unmarshal([]byte(matches[i][1]), &parsed); err != nil {
+				continue
 			}
+			noteHead := strings.TrimSpace(parsed.HeadSHA)
+			if g.requireVerdictHeadSHA && noteHead == "" {
+				continue
+			}
+			if noteHead != "" && wantHead != "" && !strings.EqualFold(noteHead, wantHead) {
+				continue
+			}
+			score := parsed.MergeConfidence.Score
+			if score < 0 {
+				score = 0
+			}
+			if parsed.ReviewTruncated {
+				if score > 3 {
+					score = 3
+				}
+				return score, true
+			}
+			if score > 0 {
+				return score, false
+			}
+			return 0, false
 		}
 	}
-	return 0
+	return 0, false
 }
 
 // CloseChange closes an abandoned MR and attempts to clean up its temporary branch.

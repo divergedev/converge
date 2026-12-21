@@ -54,6 +54,9 @@ type RunRecord struct {
 	SnapshotJSON          []byte     `json:"snapshotJson,omitempty"`
 	ContentRedacted       bool       `json:"contentRedacted"`
 	StateVersion          int64      `json:"stateVersion"`
+	Origin                string     `json:"origin,omitempty"`
+	LastEvaluatedHeadSHA  string     `json:"lastEvaluatedHeadSha,omitempty"`
+	ReevaluateAfter       *time.Time `json:"reevaluateAfter,omitempty"`
 	ContentExpiresAt      *time.Time `json:"contentExpiresAt,omitempty"`
 	CreatedAt             time.Time  `json:"createdAt"`
 	UpdatedAt             time.Time  `json:"updatedAt"`
@@ -68,6 +71,8 @@ type ListRunsFilter struct {
 	Environment string   `json:"environment,omitempty"`
 	DataRegion  string   `json:"dataRegion,omitempty"`
 	MissionID   string   `json:"missionId,omitempty"`
+	Origin      string   `json:"origin,omitempty"`
+	ChangeID    string   `json:"changeId,omitempty"`
 	PageSize    int      `json:"pageSize,omitempty"`
 	PageToken   string   `json:"pageToken,omitempty"`
 }
