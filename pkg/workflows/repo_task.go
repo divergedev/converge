@@ -188,19 +188,27 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		nextBuildIsPreempt      bool
 		archiveEnabled          bool
 		archive                 = repair.NewAttemptArchive(repair.DefaultMaxArchiveCells, repair.DefaultMaxInfraRetries)
-		pendingForkFromCell     string
-		hasPendingFork          bool
-		activeStrategy          = repair.StrategyMinimalFix
-		activeParentCellID      = repair.RootCellID
-		activeParentBaseSHA     string
-		activeParentPatchURI    string
-		activeParentPatchSHA256 string
-		activeSteerSHA256       string
-		currentCell             *repair.AttemptCell
+		pendingForkFromCell            string
+		pendingForkExpectedPatchSHA256 string
+		hasPendingFork                 bool
+		activeStrategy                 = repair.StrategyMinimalFix
+		activeParentCellID             = repair.RootCellID
+		activeParentBaseSHA            string
+		activeParentPatchURI           string
+		activeParentPatchSHA256        string
+		activeSteerSHA256              string
+		currentCell                    *repair.AttemptCell
+		proof                          = converge.ProofBundle{
+			RepoPath:              in.RepoPath,
+			CodemodOnly:           in.CodemodOnly,
+			TouchedProtectedPaths: strings.TrimSpace(in.ExistingChangeID) != "",
+		}
 	)
 	if in.CodemodOnly {
 		activeStrategy = repair.StrategyCodemod
 	}
+	archiveVer := workflow.GetVersion(ctx, "repo-task-attempt-archive-v1", workflow.DefaultVersion, 1)
+	archiveEnabled = archiveVer != workflow.DefaultVersion
 	syncArchiveSnapshot := func() {
 		if archiveEnabled {
 			snap.ArchiveCells = archive.OrderedCells()
@@ -305,7 +313,8 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 									nil,
 								)
 							}
-							if target.Status == repair.CellStaleBase {
+							if target.Status == repair.CellStaleBase ||
+								(proof.BaseSHA != "" && strings.TrimSpace(target.Key.BaseSHA) != "" && strings.TrimSpace(target.Key.BaseSHA) != strings.TrimSpace(proof.BaseSHA)) {
 								return temporal.NewNonRetryableApplicationError(
 									fmt.Sprintf("fork_from_cell %q is stale due to base SHA drift", fork),
 									UpdateErrStaleBase,
@@ -338,11 +347,6 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		lastGraphSHA256      string
 		lastGraphGeneratedAt time.Time
 		lastGraphStale       bool
-		proof                = converge.ProofBundle{
-			RepoPath:              in.RepoPath,
-			CodemodOnly:           in.CodemodOnly,
-			TouchedProtectedPaths: strings.TrimSpace(in.ExistingChangeID) != "",
-		}
 	)
 
 	useRunIndexProjection := false
@@ -516,8 +520,6 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	hardMaxAttempts := maxAttempts + 2
 	outerLoopVer := workflow.GetVersion(ctx, "repo-task-outer-loop-v1", workflow.DefaultVersion, 1)
 	outerLoopEnabled := outerLoopVer != workflow.DefaultVersion
-	archiveVer := workflow.GetVersion(ctx, "repo-task-attempt-archive-v1", workflow.DefaultVersion, 1)
-	archiveEnabled = archiveVer != workflow.DefaultVersion
 
 	acceptSteer := func(sig TaskSteerSignal) bool {
 		instr := strings.TrimSpace(sig.Instructions)
@@ -527,21 +529,41 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		if expected := strings.TrimSpace(sig.ExpectedHeadSHA); expected != "" && snap.HeadSHA != "" && expected != snap.HeadSHA {
 			return false
 		}
-		pendingSteers = append(pendingSteers, instr)
 		if archiveEnabled {
 			if fork := strings.TrimSpace(sig.ForkFromCell); fork != "" {
-				pendingForkFromCell = fork
-				hasPendingFork = true
+				if strings.EqualFold(fork, repair.RootCellID) {
+					if hasPendingFork && !strings.EqualFold(pendingForkFromCell, repair.RootCellID) {
+						pendingSteers = nil
+					}
+					pendingForkFromCell = repair.RootCellID
+					pendingForkExpectedPatchSHA256 = ""
+					hasPendingFork = true
+				} else {
+					target, ok := archive.ResolveCanonical(fork)
+					if !ok || target.Status == repair.CellStaleBase ||
+						(proof.BaseSHA != "" && strings.TrimSpace(target.Key.BaseSHA) != "" && strings.TrimSpace(target.Key.BaseSHA) != strings.TrimSpace(proof.BaseSHA)) {
+						return false
+					}
+					if hasPendingFork && pendingForkFromCell != target.CellID {
+						pendingSteers = nil
+					}
+					pendingForkFromCell = target.CellID
+					pendingForkExpectedPatchSHA256 = target.PatchSHA256
+					hasPendingFork = true
+				}
 			}
-			sum := sha256.Sum256([]byte(instr))
-			activeSteerSHA256 = hex.EncodeToString(sum[:])
 		}
+		pendingSteers = append(pendingSteers, instr)
 		return true
 	}
 
 	flushPendingSteers := func() {
 		if len(pendingSteers) == 0 {
 			return
+		}
+		if archiveEnabled {
+			sum := sha256.Sum256([]byte(strings.Join(pendingSteers, "\n")))
+			activeSteerSHA256 = hex.EncodeToString(sum[:])
 		}
 		appliedSteers = append(appliedSteers, pendingSteers...)
 		pendingSteers = nil
@@ -1068,6 +1090,7 @@ taskLoop:
 	for {
 		for attempt := startAttempt; attempt <= attemptLimit; attempt++ {
 			snap.Attempts = attempt
+			currentCell = nil
 
 			if liveControlEnabled {
 				var sigPause PauseSignal
@@ -1092,6 +1115,7 @@ taskLoop:
 				sbAbortWhy       string
 				sbPreempted      bool
 				resumedInBuild   bool
+				dispatchCellKey  repair.CellKey
 			)
 			for {
 				if liveControlEnabled {
@@ -1099,7 +1123,9 @@ taskLoop:
 				}
 				if archiveEnabled && hasPendingFork {
 					fork := strings.TrimSpace(pendingForkFromCell)
+					expectedPatchSHA := strings.ToLower(strings.TrimSpace(pendingForkExpectedPatchSHA256))
 					pendingForkFromCell = ""
+					pendingForkExpectedPatchSHA256 = ""
 					hasPendingFork = false
 					if strings.EqualFold(fork, repair.RootCellID) {
 						activeParentCellID = repair.RootCellID
@@ -1112,7 +1138,32 @@ taskLoop:
 						if in.CodemodOnly {
 							activeStrategy = repair.StrategyCodemod
 						}
-					} else if target, ok := archive.ResolveCanonical(fork); ok && target.Status != repair.CellStaleBase {
+					} else {
+						target, ok := archive.ResolveCanonical(fork)
+						if !ok || target.Status == repair.CellStaleBase ||
+							(proof.BaseSHA != "" && strings.TrimSpace(target.Key.BaseSHA) != "" && strings.TrimSpace(target.Key.BaseSHA) != strings.TrimSpace(proof.BaseSHA)) ||
+							(expectedPatchSHA != "" && strings.ToLower(strings.TrimSpace(target.PatchSHA256)) != expectedPatchSHA) {
+							if snap.ChangeID != "" {
+								_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+									RepoPath:    in.RepoPath,
+									ChangeID:    snap.ChangeID,
+									ReviewerIDs: in.ReviewerIDs,
+								}).Get(ctx, nil)
+							}
+							snap.State = "ESCALATED"
+							emitTrace(shortCtx, "EscalateDraft", "ESCALATED", attempt, 0)
+							res = RepoTaskResult{
+								RunID:    in.Order.RunID,
+								RepoPath: in.RepoPath,
+								Outcome:  "ESCALATED",
+								ChangeID: snap.ChangeID,
+								HeadSHA:  snap.HeadSHA,
+								Attempts: attempt,
+								Reason:   "fork_target_stale",
+								Proof:    proof,
+							}
+							return res, nil
+						}
 						activeParentCellID = target.CellID
 						activeParentBaseSHA = target.Key.BaseSHA
 						activeParentPatchURI = target.PatchURI
@@ -1141,6 +1192,7 @@ taskLoop:
 				}
 				if archiveEnabled {
 					archive.InvalidateBaseSHA(ws.BaseSHA)
+					syncArchiveSnapshot()
 				}
 				if ws.GraphSHA256 != "" || !ws.GraphGeneratedAt.IsZero() {
 					lastGraphSHA256 = ws.GraphSHA256
@@ -1219,6 +1271,7 @@ taskLoop:
 					sbReq.PreverifyMaxIterations = 2
 					sbReq.PreverifyTimeoutSeconds = 180
 				}
+				dispatchCellKey = cellKey
 				sbFuture := workflow.ExecuteActivity(sbCtx, actRef.ExecuteSandbox, sbReq)
 
 				sbRes = converge.SandboxResult{}
@@ -1380,28 +1433,17 @@ taskLoop:
 			}
 			if sbErr != nil {
 				if archiveEnabled {
-					fp := strings.TrimSpace(lastFailureDigest)
-					if fp == "" {
-						fp = repair.RootCellID
-					}
-					rung := strings.TrimSpace(activeRungID)
-					if rung == "" {
-						rung = strings.TrimSpace(activeModel)
+					status := repair.CellInfraFailed
+					if isSandboxExitError(sbErr) {
+						status = repair.CellDeadEnd
 					}
 					_, upErr := archive.Upsert(repair.AttemptCell{
-						Key: repair.CellKey{
-							BaseSHA:      ws.BaseSHA,
-							ParentCellID: activeParentCellID,
-							Strategy:     activeStrategy,
-							ModelRung:    rung,
-							FailureFP:    fp,
-							SteerSHA256:  activeSteerSHA256,
-						},
+						Key:         dispatchCellKey,
 						DispatchSeq: dispatchSeq,
-						Status:      repair.CellInfraFailed,
+						Status:      status,
 					})
 					syncArchiveSnapshot()
-					if errors.Is(upErr, repair.ErrInfraRetryExceeded) {
+					if status == repair.CellInfraFailed && errors.Is(upErr, repair.ErrInfraRetryExceeded) {
 						if snap.ChangeID != "" {
 							_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
 								RepoPath:    in.RepoPath,
@@ -1463,7 +1505,7 @@ taskLoop:
 			}
 
 			var inspect activities.DiffInspectAndPushResult
-			if err := workflow.ExecuteActivity(vcsCtx, actRef.InspectDiffAndPush, activities.DiffInspectAndPushRequest{
+			inspectReq := activities.DiffInspectAndPushRequest{
 				RunID:               in.Order.RunID,
 				RepoPath:            in.RepoPath,
 				BaseSHA:             ws.BaseSHA,
@@ -1471,9 +1513,15 @@ taskLoop:
 				WorkingBranch:       workingBranch,
 				PatchURI:            sbRes.PatchURI,
 				ExpectedPatchSHA256: sbRes.PatchSHA256,
+				ReplaceBranch:       snap.ChangeID != "" && snap.HeadSHA != "" && strings.TrimSpace(ws.BaseSHA) != strings.TrimSpace(snap.HeadSHA),
 				MetaURI:             sbRes.MetaURI,
 				CommitTitle:         in.Order.IntentSummary,
-			}).Get(ctx, &inspect); err != nil {
+			}
+			if archiveEnabled && activeParentCellID != repair.RootCellID && activeParentPatchURI != "" {
+				inspectReq.ParentPatchURI = activeParentPatchURI
+				inspectReq.ExpectedParentPatchSHA256 = activeParentPatchSHA256
+			}
+			if err := workflow.ExecuteActivity(vcsCtx, actRef.InspectDiffAndPush, inspectReq).Get(ctx, &inspect); err != nil {
 				return RepoTaskResult{}, err
 			}
 			if inspect.EmptyDiff {
@@ -1498,26 +1546,20 @@ taskLoop:
 			}}
 			snap.HeadSHA = inspect.HeadSHA
 			if archiveEnabled {
-				fp := strings.TrimSpace(lastFailureDigest)
-				if fp == "" {
-					fp = repair.RootCellID
+				currentCell = nil
+				patchURI := sbRes.PatchURI
+				patchSHA := sbRes.PatchSHA256
+				if strings.TrimSpace(inspect.EffectivePatchURI) != "" {
+					patchURI = inspect.EffectivePatchURI
 				}
-				rung := strings.TrimSpace(activeRungID)
-				if rung == "" {
-					rung = strings.TrimSpace(activeModel)
+				if strings.TrimSpace(inspect.EffectivePatchSHA256) != "" {
+					patchSHA = inspect.EffectivePatchSHA256
 				}
 				cell := repair.AttemptCell{
-					Key: repair.CellKey{
-						BaseSHA:      ws.BaseSHA,
-						ParentCellID: activeParentCellID,
-						Strategy:     activeStrategy,
-						ModelRung:    rung,
-						FailureFP:    fp,
-						SteerSHA256:  activeSteerSHA256,
-					},
+					Key:          dispatchCellKey,
 					DispatchSeq:  dispatchSeq,
-					PatchURI:     sbRes.PatchURI,
-					PatchSHA256:  sbRes.PatchSHA256,
+					PatchURI:     patchURI,
+					PatchSHA256:  patchSHA,
 					ChangedFiles: inspect.ChangedFilesCount,
 					InspectorOK:  !inspect.TouchedProtectedPaths,
 					SpendCents:   proof.SpendCentsUSD,
@@ -1651,11 +1693,7 @@ taskLoop:
 				if archiveEnabled && currentCell != nil {
 					cp := *currentCell
 					cp.PostCIStatus = "PASSED"
-					if _, upErr := archive.Upsert(cp); upErr == nil {
-						if saved, ok := archive.Get(cp.CellID); ok {
-							currentCell = saved
-						}
-					}
+					_, _ = archive.Upsert(cp)
 					syncArchiveSnapshot()
 				}
 				break
@@ -1681,11 +1719,7 @@ taskLoop:
 				cp.Status = repair.CellDeadEnd
 				cp.PostCIStatus = "FAILED"
 				cp.OutFailureFP = outFailureFP
-				if _, upErr := archive.Upsert(cp); upErr == nil {
-					if saved, ok := archive.Get(cp.CellID); ok {
-						currentCell = saved
-					}
-				}
+				_, _ = archive.Upsert(cp)
 				syncArchiveSnapshot()
 			}
 			if stuck || (failDigest != "" && failDigest == lastFailureDigest) {
@@ -1993,6 +2027,10 @@ taskLoop:
 						proof.BaseSHA = rebRes.NewMainSHA
 						proof.HeadSHA = rebRes.NewHeadSHA
 						snap.HeadSHA = rebRes.NewHeadSHA
+						if archiveEnabled {
+							archive.InvalidateBaseSHA(rebRes.NewMainSHA)
+							syncArchiveSnapshot()
+						}
 						proof.CISourceSHA = ""
 						proof.Results = []converge.CriterionProof{{
 							CriterionID: "out-of-band-guard",
@@ -2372,4 +2410,15 @@ func escalationReason(flags activities.ControlFlags, rev converge.ReviewDecision
 		return "changes_requested"
 	}
 	return "human_review_required"
+}
+
+func isSandboxExitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var appErr *temporal.ApplicationError
+	if errors.As(err, &appErr) && appErr.Type() == "ERR_SANDBOX_EXIT" {
+		return true
+	}
+	return strings.Contains(err.Error(), "sandbox exited with code ")
 }

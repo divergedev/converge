@@ -314,6 +314,79 @@ func TestGitHubCommitPusher_CreatesAndUpdatesBranchViaGitDataAPI(t *testing.T) {
 	}
 }
 
+func TestGitLabCommitPusher_ReplaceBranchAndCumulativeComposition(t *testing.T) {
+	var seenPayload map[string]interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/branches/"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"commit": map[string]string{"id": "bot-head-1"}})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/files/"):
+			_, _ = w.Write([]byte("line1\n"))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/repository/commits"):
+			_ = json.NewDecoder(r.Body).Decode(&seenPayload)
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "replaced-sha-2"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	pusher, err := NewGitLabCommitPusher(GitLabConfig{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentPatch := []byte("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-line1\n+line1-parent\n")
+	childPatch := []byte("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-line1-parent\n+line1-fork\n")
+
+	// Reject stale head on ReplaceBranch.
+	if _, _, err := pusher.ApplyAndPushCumulative(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:        "org/repo",
+		BaseSHA:         "base-1",
+		ExpectedHeadSHA: "wrong-head",
+		WorkingBranch:   "converge/r1",
+		ParentPatch:     parentPatch,
+		Patch:           childPatch,
+		ReplaceBranch:   true,
+		CommitTitle:     "fork",
+	}); !errors.Is(err, ErrHumanCommitDetected) {
+		t.Fatalf("expected ErrHumanCommitDetected, got %v", err)
+	}
+
+	// Reject non-bot branch on ReplaceBranch.
+	if _, _, err := pusher.ApplyAndPushCumulative(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:        "org/repo",
+		BaseSHA:         "base-1",
+		ExpectedHeadSHA: "bot-head-1",
+		WorkingBranch:   "main",
+		ParentPatch:     parentPatch,
+		Patch:           childPatch,
+		ReplaceBranch:   true,
+		CommitTitle:     "fork",
+	}); err == nil {
+		t.Fatal("expected non-bot branch replacement to fail")
+	}
+
+	sha, cumDiff, err := pusher.ApplyAndPushCumulative(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:        "org/repo",
+		BaseSHA:         "base-1",
+		ExpectedHeadSHA: "bot-head-1",
+		WorkingBranch:   "converge/r1",
+		ParentPatch:     parentPatch,
+		Patch:           childPatch,
+		ReplaceBranch:   true,
+		CommitTitle:     "fork",
+	})
+	if err != nil || sha != "replaced-sha-2" {
+		t.Fatalf("got sha=%q err=%v", sha, err)
+	}
+	if seenPayload["start_sha"] != "base-1" || seenPayload["force"] != true {
+		t.Fatalf("expected start_sha=base-1 and force=true, got %#v", seenPayload)
+	}
+	if !strings.Contains(string(cumDiff), "+line1-fork") || !strings.Contains(string(cumDiff), "-line1") {
+		t.Fatalf("expected cumulative diff from base-1 to fork, got %q", string(cumDiff))
+	}
+}
+
 func runTestGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)

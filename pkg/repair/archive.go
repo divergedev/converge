@@ -190,7 +190,55 @@ func (a *AttemptArchive) Upsert(cell AttemptCell) (duplicateOf string, err error
 	if !exists {
 		a.Order = append(a.Order, id)
 	}
-	if sha := strings.ToLower(strings.TrimSpace(cell.PatchSHA256)); sha != "" {
+	newSha := strings.ToLower(strings.TrimSpace(cell.PatchSHA256))
+	if exists && prev != nil {
+		oldSha := strings.ToLower(strings.TrimSpace(prev.PatchSHA256))
+		if oldSha != "" && (oldSha != newSha || strings.TrimSpace(prev.Key.BaseSHA) != strings.TrimSpace(cell.Key.BaseSHA)) {
+			oldKey := patchDedupKey(prev.Key.BaseSHA, oldSha)
+			if a.Patches[oldKey] == id {
+				replacementID := ""
+				for _, otherID := range a.Order {
+					if otherID == id {
+						continue
+					}
+					other, ok := a.Cells[otherID]
+					if !ok || other == nil || other.Status == CellStaleBase {
+						continue
+					}
+					if strings.TrimSpace(other.Key.BaseSHA) == strings.TrimSpace(prev.Key.BaseSHA) &&
+						strings.ToLower(strings.TrimSpace(other.PatchSHA256)) == oldSha {
+						replacementID = otherID
+						other.AliasOf = ""
+						break
+					}
+				}
+				if replacementID != "" {
+					a.Patches[oldKey] = replacementID
+				} else {
+					delete(a.Patches, oldKey)
+				}
+				for _, otherID := range a.Order {
+					if otherID == id || otherID == replacementID {
+						continue
+					}
+					other, ok := a.Cells[otherID]
+					if !ok || other == nil || other.AliasOf != id {
+						continue
+					}
+					if replacementID != "" &&
+						strings.TrimSpace(other.Key.BaseSHA) == strings.TrimSpace(prev.Key.BaseSHA) &&
+						strings.ToLower(strings.TrimSpace(other.PatchSHA256)) == oldSha {
+						other.AliasOf = replacementID
+					} else {
+						other.AliasOf = ""
+					}
+				}
+			}
+			// Replacing payload clears any prior AliasOf unless re-derived below.
+			cell.AliasOf = ""
+		}
+	}
+	if sha := newSha; sha != "" {
 		cell.PatchSHA256 = sha
 		dedupKey := patchDedupKey(cell.Key.BaseSHA, sha)
 		canonical, seen := a.Patches[dedupKey]

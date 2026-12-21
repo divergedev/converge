@@ -29,14 +29,21 @@ var _ converge.ParentPatchStager = (*GCSStore)(nil)
 
 type unifiedDiffHunk struct {
 	oldStart int
+	oldCount int
+	oldRem   int
+	newRem   int
 	lines    []string
 }
 
 type unifiedFilePatch struct {
+	gitOldPath      string
+	gitNewPath      string
 	oldPath         string
 	newPath         string
 	renameFrom      string
 	renameTo        string
+	isNewFile       bool
+	isDeletedFile   bool
 	executeFileMode *bool
 	hunks           []unifiedDiffHunk
 }
@@ -135,6 +142,9 @@ func ApplyUnifiedDiffToTarball(baseGz, patch []byte) ([]byte, error) {
 			existing, ok := entries[oldNorm]
 			if !ok {
 				return nil, fmt.Errorf("patch target %q not found in base tarball", oldNorm)
+			}
+			if existing.hdr == nil || existing.hdr.Typeflag != tar.TypeReg {
+				return nil, fmt.Errorf("patch target %q is not a regular file", oldNorm)
 			}
 			baseContent = string(existing.data)
 			if existing.hdr != nil && existing.hdr.Mode != 0 {
@@ -260,7 +270,7 @@ func (s *GCSStore) MintPatchedTarballDownloadURL(
 		return "", err
 	}
 	files := inspector.ExtractChangedFiles(patch)
-	if protectedHits := converge.CheckProtectedPaths(files, nil); len(protectedHits) > 0 {
+	if protectedHits := converge.CheckProtectedPaths(files, []string{".factory-context", ".factory-context/**"}); len(protectedHits) > 0 {
 		return "", temporal.NewNonRetryableApplicationError(
 			fmt.Sprintf("parent patch touches protected paths: %s", strings.Join(protectedHits, ", ")),
 			"ERR_POLICY",
@@ -308,9 +318,22 @@ func (s *GCSStore) MintPatchedTarballDownloadURL(
 	return s.presignV4(ctx, http.MethodGet, key)
 }
 
+// UploadPatch stores a composed cumulative patch artifact under artifacts/<keySuffix>/patch-cumulative.diff
+// and returns the relative object URI for subsequent fetch/staging.
+func (s *GCSStore) UploadPatch(ctx context.Context, keySuffix string, patch []byte) (string, error) {
+	safeSuffix, err := safeSegment(keySuffix)
+	if err != nil {
+		return "", err
+	}
+	key := s.objectKey("artifacts", safeSuffix, "patch-cumulative.diff")
+	if err := s.uploadObject(ctx, key, "text/x-diff; charset=utf-8", patch); err != nil {
+		return "", fmt.Errorf("upload cumulative patch: %w", err)
+	}
+	return key, nil
+}
+
 func normalizeTarEntryName(raw string) string {
-	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
-	trimmed = strings.TrimPrefix(trimmed, "./")
+	trimmed := strings.TrimPrefix(raw, "./")
 	trimmed = strings.TrimLeft(trimmed, "/")
 	cleaned := path.Clean(trimmed)
 	if cleaned == "" || cleaned == "." {
@@ -333,7 +356,40 @@ func validateTarPatchPath(raw string) error {
 	if cleaned == ".git" || strings.HasPrefix(cleaned, ".git/") {
 		return fmt.Errorf("patch must not modify .git metadata: %q", raw)
 	}
+	if cleaned == ".factory-context" || strings.HasPrefix(cleaned, ".factory-context/") {
+		return fmt.Errorf("patch must not modify .factory-context metadata: %q", raw)
+	}
 	return nil
+}
+
+func parseGitDiffHeaderPaths(rest string) (oldPath, newPath string) {
+	// Standard git format: "a/<old> b/<new>" (with optional surrounding quotes).
+	trimmed := strings.TrimSpace(rest)
+	if idx := strings.Index(trimmed, " b/"); idx > 0 && strings.HasPrefix(trimmed, "a/") {
+		return trimmed[2:idx], trimmed[idx+3:]
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) >= 2 {
+		return strings.TrimPrefix(strings.Trim(fields[0], `"`), "a/"),
+			strings.TrimPrefix(strings.Trim(fields[1], `"`), "b/")
+	}
+	return "", ""
+}
+
+func parseSupportedGitFileMode(line string) (execute bool, err error) {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return false, fmt.Errorf("empty file mode line %q", line)
+	}
+	mode := fields[len(fields)-1]
+	switch mode {
+	case "100644":
+		return false, nil
+	case "100755":
+		return true, nil
+	default:
+		return false, fmt.Errorf("unsupported git file mode %q", mode)
+	}
 }
 
 func parseUnifiedDiffForTarball(diffBytes []byte) ([]unifiedFilePatch, error) {
@@ -359,6 +415,17 @@ func parseUnifiedDiffForTarball(diffBytes []byte) ([]unifiedFilePatch, error) {
 			if cur.newPath == "" && cur.renameTo != "" {
 				cur.newPath = cur.renameTo
 			}
+			if cur.oldPath == "" && cur.newPath == "" {
+				switch {
+				case cur.isNewFile && cur.gitNewPath != "":
+					cur.newPath = cur.gitNewPath
+				case cur.isDeletedFile && cur.gitOldPath != "":
+					cur.oldPath = cur.gitOldPath
+				case cur.executeFileMode != nil && (cur.gitOldPath != "" || cur.gitNewPath != ""):
+					cur.oldPath = cur.gitOldPath
+					cur.newPath = cur.gitNewPath
+				}
+			}
 			if cur.oldPath != "" || cur.newPath != "" {
 				patches = append(patches, *cur)
 			}
@@ -367,53 +434,110 @@ func parseUnifiedDiffForTarball(diffBytes []byte) ([]unifiedFilePatch, error) {
 	}
 
 	for _, line := range rawLines {
-		line = strings.TrimRight(line, "\r")
+		// While inside an active hunk body (remaining old/new lines > 0), never strip CR
+		// and never treat payload lines beginning with "--- " or "+++ " as file headers.
+		if curHunk != nil && (curHunk.oldRem > 0 || curHunk.newRem > 0) {
+			if strings.HasPrefix(line, patchNoNewlineMarker) {
+				curHunk.lines = append(curHunk.lines, strings.TrimRight(line, "\r"))
+				continue
+			}
+			if len(line) > 0 && (line[0] == ' ' || line[0] == '+' || line[0] == '-') {
+				switch line[0] {
+				case ' ':
+					curHunk.oldRem--
+					curHunk.newRem--
+				case '-':
+					curHunk.oldRem--
+				case '+':
+					curHunk.newRem--
+				}
+				curHunk.lines = append(curHunk.lines, line)
+				continue
+			}
+		}
+		if curHunk != nil && curHunk.oldRem == 0 && curHunk.newRem == 0 && strings.HasPrefix(line, patchNoNewlineMarker) {
+			curHunk.lines = append(curHunk.lines, strings.TrimRight(line, "\r"))
+			continue
+		}
+
+		hdrLine := strings.TrimRight(line, "\r")
 		switch {
-		case strings.HasPrefix(line, "diff --git "):
+		case strings.HasPrefix(hdrLine, "diff --git "):
 			flushFile()
-			cur = &unifiedFilePatch{}
-		case curHunk == nil && (strings.HasPrefix(line, "new file mode ") || strings.HasPrefix(line, "new mode ")):
+			oldP, newP := parseGitDiffHeaderPaths(strings.TrimPrefix(hdrLine, "diff --git "))
+			cur = &unifiedFilePatch{gitOldPath: oldP, gitNewPath: newP}
+		case curHunk == nil && strings.HasPrefix(hdrLine, "new file mode "):
 			if cur == nil {
 				cur = &unifiedFilePatch{}
 			}
-			if strings.HasSuffix(strings.TrimSpace(line), "100755") {
-				v := true
-				cur.executeFileMode = &v
-			} else if strings.HasSuffix(strings.TrimSpace(line), "100644") {
-				v := false
-				cur.executeFileMode = &v
+			cur.isNewFile = true
+			execMode, modeErr := parseSupportedGitFileMode(hdrLine)
+			if modeErr != nil {
+				return nil, modeErr
 			}
-		case curHunk == nil && strings.HasPrefix(line, "rename from "):
+			cur.executeFileMode = &execMode
+		case curHunk == nil && strings.HasPrefix(hdrLine, "deleted file mode "):
 			if cur == nil {
 				cur = &unifiedFilePatch{}
 			}
-			cur.renameFrom = normalizePatchRawPath(strings.TrimPrefix(line, "rename from "))
-		case curHunk == nil && strings.HasPrefix(line, "rename to "):
+			cur.isDeletedFile = true
+			if _, modeErr := parseSupportedGitFileMode(hdrLine); modeErr != nil {
+				return nil, modeErr
+			}
+		case curHunk == nil && strings.HasPrefix(hdrLine, "new mode "):
 			if cur == nil {
 				cur = &unifiedFilePatch{}
 			}
-			cur.renameTo = normalizePatchRawPath(strings.TrimPrefix(line, "rename to "))
-		case strings.HasPrefix(line, "--- "):
+			execMode, modeErr := parseSupportedGitFileMode(hdrLine)
+			if modeErr != nil {
+				return nil, modeErr
+			}
+			cur.executeFileMode = &execMode
+		case curHunk == nil && strings.HasPrefix(hdrLine, "old mode "):
 			if cur == nil {
 				cur = &unifiedFilePatch{}
 			}
-			cur.oldPath = normalizePatchHeaderPath(strings.TrimPrefix(line, "--- "), "a/")
-		case strings.HasPrefix(line, "+++ "):
+			if _, modeErr := parseSupportedGitFileMode(hdrLine); modeErr != nil {
+				return nil, modeErr
+			}
+		case curHunk == nil && strings.HasPrefix(hdrLine, "rename from "):
 			if cur == nil {
 				cur = &unifiedFilePatch{}
 			}
-			cur.newPath = normalizePatchHeaderPath(strings.TrimPrefix(line, "+++ "), "b/")
-		case strings.HasPrefix(line, "@@ "):
+			cur.renameFrom = normalizePatchRawPath(strings.TrimPrefix(hdrLine, "rename from "))
+		case curHunk == nil && strings.HasPrefix(hdrLine, "rename to "):
+			if cur == nil {
+				cur = &unifiedFilePatch{}
+			}
+			cur.renameTo = normalizePatchRawPath(strings.TrimPrefix(hdrLine, "rename to "))
+		case strings.HasPrefix(hdrLine, "--- "):
+			flushHunk()
+			if cur == nil {
+				cur = &unifiedFilePatch{}
+			}
+			cur.oldPath = normalizePatchHeaderPath(strings.TrimPrefix(hdrLine, "--- "), "a/")
+		case strings.HasPrefix(hdrLine, "+++ "):
+			flushHunk()
+			if cur == nil {
+				cur = &unifiedFilePatch{}
+			}
+			cur.newPath = normalizePatchHeaderPath(strings.TrimPrefix(hdrLine, "+++ "), "b/")
+		case strings.HasPrefix(hdrLine, "@@ "):
 			if cur == nil {
 				return nil, errors.New("hunk encountered before file header")
 			}
 			flushHunk()
-			oldStart, err := parseTarHunkOldStart(line)
+			oldStart, oldCount, newCount, err := parseTarHunkRange(hdrLine)
 			if err != nil {
 				return nil, err
 			}
-			curHunk = &unifiedDiffHunk{oldStart: oldStart}
-		case curHunk != nil && (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-") || strings.HasPrefix(line, patchNoNewlineMarker)):
+			curHunk = &unifiedDiffHunk{
+				oldStart: oldStart,
+				oldCount: oldCount,
+				oldRem:   oldCount,
+				newRem:   newCount,
+			}
+		case curHunk != nil && (strings.HasPrefix(hdrLine, " ") || strings.HasPrefix(hdrLine, "+") || strings.HasPrefix(hdrLine, "-") || strings.HasPrefix(hdrLine, patchNoNewlineMarker)):
 			curHunk.lines = append(curHunk.lines, line)
 		}
 	}
@@ -442,21 +566,47 @@ func normalizePatchHeaderPath(raw, prefix string) string {
 	return strings.TrimPrefix(trimmed, prefix)
 }
 
-func parseTarHunkOldStart(header string) (int, error) {
+func parseTarHunkRange(header string) (oldStart, oldCount, newCount int, err error) {
 	minusIdx := strings.IndexByte(header, '-')
 	if minusIdx < 0 {
-		return 0, fmt.Errorf("invalid hunk header %q", header)
+		return 0, 0, 0, fmt.Errorf("invalid hunk header %q", header)
 	}
-	rest := header[minusIdx+1:]
-	end := strings.IndexAny(rest, ", ")
-	if end >= 0 {
-		rest = rest[:end]
+	parseRange := func(s string) (start, count int, parseErr error) {
+		end := strings.IndexByte(s, ' ')
+		if end >= 0 {
+			s = s[:end]
+		}
+		if comma := strings.IndexByte(s, ','); comma >= 0 {
+			start, parseErr = strconv.Atoi(s[:comma])
+			if parseErr != nil {
+				return 0, 0, parseErr
+			}
+			count, parseErr = strconv.Atoi(s[comma+1:])
+			if parseErr != nil {
+				return 0, 0, parseErr
+			}
+			return start, count, nil
+		}
+		start, parseErr = strconv.Atoi(s)
+		if parseErr != nil {
+			return 0, 0, parseErr
+		}
+		return start, 1, nil
 	}
-	n, err := strconv.Atoi(rest)
+	oldRest := header[minusIdx+1:]
+	oldStart, oldCount, err = parseRange(oldRest)
 	if err != nil {
-		return 0, fmt.Errorf("parse hunk start in %q: %w", header, err)
+		return 0, 0, 0, fmt.Errorf("parse old range in %q: %w", header, err)
 	}
-	return n, nil
+	plusIdx := strings.IndexByte(oldRest, '+')
+	if plusIdx < 0 {
+		return 0, 0, 0, fmt.Errorf("invalid hunk header %q: missing + range", header)
+	}
+	_, newCount, err = parseRange(oldRest[plusIdx+1:])
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("parse new range in %q: %w", header, err)
+	}
+	return oldStart, oldCount, newCount, nil
 }
 
 func applyUnifiedHunks(base string, hunks []unifiedDiffHunk) (string, error) {
@@ -473,7 +623,10 @@ func applyUnifiedHunks(base string, hunks []unifiedDiffHunk) (string, error) {
 
 	for _, h := range hunks {
 		targetIdx := h.oldStart - 1
-		if h.oldStart == 0 {
+		if h.oldCount == 0 {
+			targetIdx = h.oldStart
+		}
+		if targetIdx < 0 {
 			targetIdx = 0
 		}
 		if targetIdx < srcIdx || targetIdx > len(src) {

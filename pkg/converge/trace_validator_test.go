@@ -183,6 +183,7 @@ func TestValidateControlPlaneTrace_AttemptArchiveActions(t *testing.T) {
 		{Action: "ResumeRunArchive", State: "BUILDING", Attempt: 1},
 		{Action: "DispatchCandidateCell", State: "BUILDING", Attempt: 1},
 		{Action: "RecordInfraFailure", State: "BUILDING", Attempt: 1},
+		{Action: "DispatchCandidateCell", State: "BUILDING", Attempt: 1},
 		{Action: "FinishCandidateCell", State: "BUILDING", Attempt: 1},
 		{Action: "PromoteWinningCell", State: "VERIFYING", Attempt: 1},
 		{Action: "BeginPublishMR", State: "PUBLISHING", Epoch: 1},
@@ -212,5 +213,14 @@ func TestValidateControlPlaneTrace_AttemptArchiveActions(t *testing.T) {
 	}
 	if err := converge.ValidateControlPlaneTrace(missingReview); err == nil || !strings.Contains(err.Error(), "RecordReview") {
 		t.Fatalf("expected RecordReview error after BeginPromoteCellReplace, got %v", err)
+	}
+
+	// FinishCandidateCell without an active builder must be rejected.
+	noActiveBuilder := []converge.TraceEvent{
+		{Action: "StartBuild", State: "BUILDING", Attempt: 1},
+		{Action: "FinishCandidateCell", State: "BUILDING", Attempt: 1},
+	}
+	if err := converge.ValidateControlPlaneTrace(noActiveBuilder); err == nil || !strings.Contains(err.Error(), "no active candidate builder") {
+		t.Fatalf("expected no active candidate builder error, got %v", err)
 	}
 }

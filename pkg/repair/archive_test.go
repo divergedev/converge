@@ -243,3 +243,61 @@ func TestAttemptArchive_PropertyOrderDeterminism(t *testing.T) {
 		t.Fatalf("property check failed: %v", err)
 	}
 }
+
+func TestAttemptArchive_ReplacePayloadCleansStalePatchesAndRebindsAliases(t *testing.T) {
+	a := NewAttemptArchive(8, 2)
+	k1 := CellKey{BaseSHA: "b1", Strategy: StrategyMinimalFix, ModelRung: "flash"}
+	k2 := CellKey{BaseSHA: "b1", Strategy: StrategyTestFirst, ModelRung: "flash"}
+	k3 := CellKey{BaseSHA: "b1", Strategy: StrategyRefactor, ModelRung: "flash"}
+	k4 := CellKey{BaseSHA: "b1", Strategy: StrategyCodemod, ModelRung: "flash"}
+
+	id1 := k1.CanonicalID()
+	id2 := k2.CanonicalID()
+	id3 := k3.CanonicalID()
+	id4 := k4.CanonicalID()
+
+	_, _ = a.Upsert(AttemptCell{Key: k1, PatchSHA256: "aaaa", Status: CellCandidate})
+	dup2, _ := a.Upsert(AttemptCell{Key: k2, PatchSHA256: "aaaa", Status: CellCandidate})
+	dup3, _ := a.Upsert(AttemptCell{Key: k3, PatchSHA256: "aaaa", Status: CellCandidate})
+	if dup2 != id1 || dup3 != id1 {
+		t.Fatalf("expected k2/k3 to alias k1 (%s), got %s / %s", id1, dup2, dup3)
+	}
+
+	// Status-only update on k1 preserves aliases.
+	if _, err := a.Upsert(AttemptCell{Key: k1, PatchSHA256: "aaaa", Status: CellVerified}); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := a.ResolveCanonical(id2); !ok || r.CellID != id1 {
+		t.Fatalf("expected status-only update to preserve alias to %s, got %+v ok=%v", id1, r, ok)
+	}
+
+	// Replacing k1's payload promotes k2 as canonical for "aaaa" and repoints k3 -> k2.
+	if _, err := a.Upsert(AttemptCell{Key: k1, PatchSHA256: "bbbb", Status: CellCandidate}); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.Patches[patchDedupKey("b1", "aaaa")]; got != id2 {
+		t.Fatalf("expected Patches[b1:aaaa] rebound to %s, got %s", id2, got)
+	}
+	if r, ok := a.ResolveCanonical(id3); !ok || r.CellID != id2 {
+		t.Fatalf("expected k3 repointed to %s, got %+v ok=%v", id2, r, ok)
+	}
+	if r, ok := a.ResolveCanonical(id2); !ok || r.CellID != id2 || r.AliasOf != "" {
+		t.Fatalf("expected k2 promoted to canonical, got %+v ok=%v", r, ok)
+	}
+
+	// Replacing k2's payload with no remaining cell holding "aaaa" deletes the stale index.
+	if _, err := a.Upsert(AttemptCell{Key: k2, PatchSHA256: "cccc", Status: CellCandidate}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Upsert(AttemptCell{Key: k3, PatchSHA256: "dddd", Status: CellCandidate}); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := a.Patches[patchDedupKey("b1", "aaaa")]; exists {
+		t.Fatalf("expected stale index b1:aaaa deleted, got %v", a.Patches)
+	}
+	// A new cell with "aaaa" must NOT alias the replaced k1.
+	dup4, err := a.Upsert(AttemptCell{Key: k4, PatchSHA256: "aaaa", Status: CellCandidate})
+	if err != nil || dup4 != "" {
+		t.Fatalf("expected k4 with aaaa not to alias anything, got dup4=%q err=%v (id4=%s)", dup4, err, id4)
+	}
+}

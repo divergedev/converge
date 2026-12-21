@@ -33,15 +33,18 @@ type ControlFlagsProvider interface {
 // DiffInspectAndPushRequest asks an out-of-band inspector to validate an untrusted patch
 // and push only verified commits to a working branch.
 type DiffInspectAndPushRequest struct {
-	RunID               string `json:"runId"`
-	RepoPath            string `json:"repoPath"`
-	BaseSHA             string `json:"baseSha"`
-	ExpectedHeadSHA     string `json:"expectedHeadSha,omitempty"`
-	WorkingBranch       string `json:"workingBranch"`
-	PatchURI            string `json:"patchUri"`
-	ExpectedPatchSHA256 string `json:"expectedPatchSha256,omitempty"`
-	MetaURI             string `json:"metaUri"`
-	CommitTitle         string `json:"commitTitle"`
+	RunID                       string `json:"runId"`
+	RepoPath                    string `json:"repoPath"`
+	BaseSHA                     string `json:"baseSha"`
+	ExpectedHeadSHA             string `json:"expectedHeadSha,omitempty"`
+	WorkingBranch               string `json:"workingBranch"`
+	PatchURI                    string `json:"patchUri"`
+	ExpectedPatchSHA256         string `json:"expectedPatchSha256,omitempty"`
+	ParentPatchURI              string `json:"parentPatchUri,omitempty"`
+	ExpectedParentPatchSHA256   string `json:"expectedParentPatchSha256,omitempty"`
+	ReplaceBranch               bool   `json:"replaceBranch,omitempty"`
+	MetaURI                     string `json:"metaUri"`
+	CommitTitle                 string `json:"commitTitle"`
 }
 
 // DiffInspectAndPushResult returns bounded verification facts (never raw patch bytes).
@@ -52,6 +55,8 @@ type DiffInspectAndPushResult struct {
 	DiffRuleHits          []string `json:"diffRuleHits,omitempty"`
 	ChangedFilesCount     int      `json:"changedFilesCount"`
 	EmptyDiff             bool     `json:"emptyDiff"`
+	EffectivePatchURI     string   `json:"effectivePatchUri,omitempty"`
+	EffectivePatchSHA256  string   `json:"effectivePatchSha256,omitempty"`
 }
 
 // DiffInspector performs out-of-band patch downloading, guard checks, and VCS branch pushing.
@@ -399,7 +404,7 @@ func (a *Activities) ExecuteSandbox(ctx context.Context, req converge.SandboxReq
 	<-hbDone
 	finalErr := err
 	if finalErr == nil && res.ExitCode != 0 {
-		finalErr = fmt.Errorf("sandbox exited with code %d", res.ExitCode)
+		finalErr = temporal.NewApplicationError(fmt.Sprintf("sandbox exited with code %d", res.ExitCode), "ERR_SANDBOX_EXIT", nil)
 	}
 	if a.OnSandboxComplete != nil {
 		a.OnSandboxComplete(res, finalErr)

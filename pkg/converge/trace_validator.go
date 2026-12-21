@@ -82,6 +82,7 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 	var publishEpoch uint64
 	var mergeEpoch uint64
 	reviewRecorded := false
+	activeBuilders := 0
 
 	for i, ev := range events {
 		if state == "MERGED" || state == "CANCELLED" {
@@ -112,6 +113,20 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 				return fmt.Errorf("event %d (%s): cannot pause while holding lease epoch %d", i, ev.Action, ev.Epoch)
 			}
 			pausedFrom = state
+			if ev.Action == "PauseRunArchive" {
+				activeBuilders = 0
+			}
+		case "DispatchCandidateCell":
+			activeBuilders++
+		case "FinishCandidateCell", "RecordInfraFailure":
+			if activeBuilders <= 0 {
+				return fmt.Errorf("event %d (%s): no active candidate builder", i, ev.Action)
+			}
+			activeBuilders--
+		case "PromoteWinningCell":
+			if activeBuilders != 0 {
+				return fmt.Errorf("event %d (%s): cannot promote winning cell while %d candidate builder(s) remain active", i, ev.Action, activeBuilders)
+			}
 		case "ResumeRun", "ResumeRunArchive":
 			pausedFrom = ""
 		case "PauseTimeoutCancel":
@@ -168,8 +183,10 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 			publishEpoch = 0
 			mergeEpoch = 0
 			reviewRecorded = false
+			activeBuilders = 0
 		case "CancelRun", "EscalateDraft":
 			pausedFrom = ""
+			activeBuilders = 0
 		}
 
 		state = wantState

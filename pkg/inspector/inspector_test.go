@@ -237,6 +237,50 @@ func TestLocalGitBranchPusher_EndToEnd(t *testing.T) {
 	if string(data) != "hello converge\n" {
 		t.Fatalf("unexpected file content: %q", string(data))
 	}
+
+	// Head-fenced ReplaceBranch on archived base succeeds with matching ExpectedHeadSHA,
+	// rejects stale ExpectedHeadSHA, and refuses non-bot branches.
+	parentPatch := "diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-hello world\n+hello parent\n"
+	childPatch := "diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-hello parent\n+hello fork\n"
+	if _, _, err := pusher.ApplyAndPushCumulative(t.Context(), ApplyAndPushRequest{
+		RepoPath:        "team/demo",
+		BaseSHA:         baseSHA,
+		ExpectedHeadSHA: "0000000000000000000000000000000000000000",
+		WorkingBranch:   "converge/run-123",
+		ParentPatch:     []byte(parentPatch),
+		Patch:           []byte(childPatch),
+		ReplaceBranch:   true,
+		CommitTitle:     "feat: stale fork",
+	}); err == nil {
+		t.Fatal("expected stale ExpectedHeadSHA ReplaceBranch to fail")
+	}
+	if _, _, err := pusher.ApplyAndPushCumulative(t.Context(), ApplyAndPushRequest{
+		RepoPath:        "team/demo",
+		BaseSHA:         baseSHA,
+		ExpectedHeadSHA: headSHA,
+		WorkingBranch:   "main",
+		Patch:           []byte(childPatch),
+		ReplaceBranch:   true,
+		CommitTitle:     "feat: non-bot",
+	}); err == nil {
+		t.Fatal("expected non-bot ReplaceBranch to fail")
+	}
+	forkSHA, cumDiff, err := pusher.ApplyAndPushCumulative(t.Context(), ApplyAndPushRequest{
+		RepoPath:        "team/demo",
+		BaseSHA:         baseSHA,
+		ExpectedHeadSHA: headSHA,
+		WorkingBranch:   "converge/run-123",
+		ParentPatch:     []byte(parentPatch),
+		Patch:           []byte(childPatch),
+		ReplaceBranch:   true,
+		CommitTitle:     "feat: valid fork",
+	})
+	if err != nil {
+		t.Fatalf("expected valid ReplaceBranch ApplyAndPushCumulative, got %v", err)
+	}
+	if forkSHA == "" || forkSHA == headSHA || !strings.Contains(string(cumDiff), "+hello fork") {
+		t.Fatalf("unexpected forkSHA=%q cumDiff=%q", forkSHA, string(cumDiff))
+	}
 }
 
 func TestGitEnv_HTTPAuthHeader(t *testing.T) {

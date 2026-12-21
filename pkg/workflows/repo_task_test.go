@@ -1716,3 +1716,261 @@ func TestBuildAttemptCommandWithArchive_FreezesPrefixAndHandlesRootFork(t *testi
 		t.Fatalf("expected default root/minimal_fix command unchanged, got:\n%s", baseCmd)
 	}
 }
+
+func TestRepoTaskWorkflow_SandboxExitMarksDeadEndWithoutBurningInfraRetries(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(RepoTaskWorkflow)
+	acts := &activities.Activities{}
+	stubArchiveTestActivities(env, acts)
+
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+		MainBaseSHA:    "base-1",
+		BaseSHA:        "base-1",
+		TarballURL:     "https://storage.example/src.tar.gz",
+		UploadPatchURL: "https://storage.example/patch",
+		UploadMetaURL:  "https://storage.example/meta",
+	}, nil)
+
+	calls := 0
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(func(_ context.Context, _ converge.SandboxRequest) (converge.SandboxResult, error) {
+		calls++
+		if calls <= 3 {
+			return converge.SandboxResult{ExitCode: 2}, temporal.NewApplicationError("sandbox exited with code 2", "ERR_SANDBOX_EXIT", nil)
+		}
+		return converge.SandboxResult{
+			ExitCode:    0,
+			PatchURI:    "https://storage.example/patch-4",
+			PatchSHA256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+			MetaURI:     "https://storage.example/meta-4",
+		}, nil
+	})
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(activities.DiffInspectAndPushResult{
+		HeadSHA:           "head-4",
+		ChangedFilesCount: 1,
+	}, nil)
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{ChangeID: "78"}, nil)
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "head-4",
+		CISourceSHA:     "head-4",
+		LiveMainHeadSHA: "base-1",
+	}, nil)
+	env.OnActivity(acts.AtomicMerge, mock.Anything, mock.Anything).Return(nil)
+	wireLeaseGrantCallbacks(env)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{HeadSHA: "head-4", SourceSHA: "head-4", Passed: true})
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head-4",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "reviewer-bot",
+				MergeConfidence: 5,
+			},
+		})
+	}, 2*time.Second)
+
+	order := baseTier0Order()
+	order.Order.MaxRepairAttempts = 4
+	env.ExecuteWorkflow(RepoTaskWorkflow, order)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("expected deterministic sandbox exits not to exhaust InfraRetries, got %v", err)
+	}
+	qVal, err := env.QueryWorkflow(QueryTaskState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap TaskStateSnapshot
+	if err := qVal.Get(&snap); err != nil {
+		t.Fatal(err)
+	}
+	deadEnds := 0
+	for _, c := range snap.ArchiveCells {
+		if c.Status == "INFRA_FAILED" {
+			t.Fatalf("deterministic sandbox exit must not be marked INFRA_FAILED: %+v", snap.ArchiveCells)
+		}
+		if c.Status == "DEAD_END" {
+			deadEnds++
+		}
+	}
+	if deadEnds == 0 {
+		t.Fatalf("expected DEAD_END cell for sandbox exit, got %+v", snap.ArchiveCells)
+	}
+}
+
+func TestRepoTaskWorkflow_ForkFromCellPassesParentPatchAndReplaceBranch(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(RepoTaskWorkflow)
+	acts := &activities.Activities{}
+	stubArchiveTestActivities(env, acts)
+
+	const p1Digest = "1111111111111111111111111111111111111111111111111111111111111111"
+	const p2Digest = "2222222222222222222222222222222222222222222222222222222222222222"
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(func(_ context.Context, req activities.PrepareWorkspaceRequest) (activities.PrepareWorkspaceResult, error) {
+		return activities.PrepareWorkspaceResult{
+			MainBaseSHA:    "base-1",
+			BaseSHA:        "base-1",
+			TarballURL:     "https://storage.example/src.tar.gz",
+			UploadPatchURL: "https://storage.example/patch",
+			UploadMetaURL:  "https://storage.example/meta",
+		}, nil
+	})
+	sbCalls := 0
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(func(_ context.Context, _ converge.SandboxRequest) (converge.SandboxResult, error) {
+		sbCalls++
+		if sbCalls == 1 {
+			return converge.SandboxResult{ExitCode: 0, PatchURI: "https://storage.example/p1", PatchSHA256: p1Digest, MetaURI: "m1"}, nil
+		}
+		return converge.SandboxResult{ExitCode: 0, PatchURI: "https://storage.example/p2", PatchSHA256: p2Digest, MetaURI: "m2"}, nil
+	})
+	var inspectReqs []activities.DiffInspectAndPushRequest
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(func(_ context.Context, req activities.DiffInspectAndPushRequest) (activities.DiffInspectAndPushResult, error) {
+		inspectReqs = append(inspectReqs, req)
+		head := "head-1"
+		if len(inspectReqs) > 1 {
+			head = "head-fork-2"
+		}
+		return activities.DiffInspectAndPushResult{
+			HeadSHA:              head,
+			ChangedFilesCount:    1,
+			EffectivePatchURI:    "https://storage.example/cum-2",
+			EffectivePatchSHA256: "3333333333333333333333333333333333333333333333333333333333333333",
+		}, nil
+	})
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{ChangeID: "90"}, nil)
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(func(_ context.Context, _ activities.PollChangeStatusRequest) (converge.MergeState, error) {
+		head := "head-1"
+		if len(inspectReqs) > 1 {
+			head = "head-fork-2"
+		}
+		return converge.MergeState{ChangeHeadSHA: head, CISourceSHA: head, LiveMainHeadSHA: "base-1"}, nil
+	}).Maybe()
+	env.OnActivity(acts.AtomicMerge, mock.Anything, mock.Anything).Return(nil)
+	wireLeaseGrantCallbacks(env)
+
+	env.RegisterDelayedCallback(func() {
+		qVal, err := env.QueryWorkflow(QueryTaskState)
+		if err == nil {
+			var snap TaskStateSnapshot
+			if qVal.Get(&snap) == nil && len(snap.ArchiveCells) > 0 {
+				env.SignalWorkflow(SignalTaskSteer, TaskSteerSignal{
+					Instructions: "fork from cell 1",
+					ForkFromCell: snap.ArchiveCells[0].CellID,
+				})
+			}
+		}
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{HeadSHA: "head-1", SourceSHA: "head-1", Passed: false, FailureDigest: "fp-1", Diagnostic: "boom"})
+	}, 500*time.Millisecond)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{HeadSHA: "head-fork-2", SourceSHA: "head-fork-2", Passed: true})
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head-fork-2",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "reviewer-bot",
+				MergeConfidence: 5,
+			},
+		})
+	}, 1500*time.Millisecond)
+
+	order := baseTier0Order()
+	order.Order.MaxRepairAttempts = 2
+	env.ExecuteWorkflow(RepoTaskWorkflow, order)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("workflow failed: %v", err)
+	}
+	if len(inspectReqs) < 2 {
+		t.Fatalf("expected 2 InspectDiffAndPush calls, got %d", len(inspectReqs))
+	}
+	if inspectReqs[1].ParentPatchURI != "https://storage.example/cum-2" || !inspectReqs[1].ReplaceBranch {
+		t.Fatalf("expected fork InspectDiffAndPush to pass ParentPatchURI and ReplaceBranch=true, got %+v", inspectReqs[1])
+	}
+}
+
+func TestRepoTaskWorkflow_CleanRebaseInvalidatesArchiveCells(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(RepoTaskWorkflow)
+	acts := &activities.Activities{}
+	stubArchiveTestActivities(env, acts)
+
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+		MainBaseSHA:    "base-1",
+		BaseSHA:        "base-1",
+		TarballURL:     "https://storage.example/src.tar.gz",
+		UploadPatchURL: "https://storage.example/patch",
+		UploadMetaURL:  "https://storage.example/meta",
+	}, nil)
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+		ExitCode:    0,
+		PatchURI:    "https://storage.example/p1",
+		PatchSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		MetaURI:     "m1",
+	}, nil)
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(activities.DiffInspectAndPushResult{
+		HeadSHA:           "head-1",
+		ChangedFilesCount: 1,
+	}, nil)
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{ChangeID: "92"}, nil)
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "head-1",
+		CISourceSHA:     "head-1",
+		LiveMainHeadSHA: "main-moved-2",
+	}, nil).Once()
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "head-rebased-2",
+		CISourceSHA:     "head-rebased-2",
+		LiveMainHeadSHA: "main-moved-2",
+	}, nil).Maybe()
+	env.OnActivity(acts.TryCleanRebase, mock.Anything, mock.Anything).Return(converge.RebaseResult{
+		Rebased:    true,
+		NewHeadSHA: "head-rebased-2",
+		NewMainSHA: "main-moved-2",
+	}, nil)
+	env.OnActivity(acts.AtomicMerge, mock.Anything, mock.Anything).Return(nil)
+	wireLeaseGrantCallbacks(env)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{HeadSHA: "head-1", SourceSHA: "head-1", Passed: true})
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head-1",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "reviewer-bot",
+				MergeConfidence: 5,
+			},
+		})
+	}, 500*time.Millisecond)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{HeadSHA: "head-rebased-2", SourceSHA: "head-rebased-2", Passed: true})
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head-rebased-2",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "reviewer-bot",
+				MergeConfidence: 5,
+			},
+		})
+	}, 1500*time.Millisecond)
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, baseTier0Order())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("workflow failed: %v", err)
+	}
+	qVal, err := env.QueryWorkflow(QueryTaskState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap TaskStateSnapshot
+	if err := qVal.Get(&snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.ArchiveCells) == 0 || snap.ArchiveCells[0].Status != "STALE_BASE" {
+		t.Fatalf("expected base-1 archive cell marked STALE_BASE after clean rebase, got %+v", snap.ArchiveCells)
+	}
+}

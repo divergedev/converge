@@ -147,13 +147,27 @@ type ApplyAndPushRequest struct {
 	BaseSHA         string
 	ExpectedHeadSHA string
 	WorkingBranch   string
+	ParentPatch     []byte
 	Patch           []byte
+	ReplaceBranch   bool
 	CommitTitle     string
 }
 
 // BranchPusher applies an inspected patch outside the builder sandbox and pushes it.
 type BranchPusher interface {
 	ApplyAndPush(ctx context.Context, req ApplyAndPushRequest) (headSHA string, err error)
+}
+
+// CumulativePatchPusher is optionally implemented by BranchPushers that compose ParentPatch + Patch
+// and return the squashed cumulative diff relative to BaseSHA.
+type CumulativePatchPusher interface {
+	ApplyAndPushCumulative(ctx context.Context, req ApplyAndPushRequest) (headSHA string, cumulativePatch []byte, err error)
+}
+
+// PatchUploader is optionally implemented by PatchFetchers (e.g., GCSStore) that can persist
+// a composed cumulative patch artifact for subsequent archive replay.
+type PatchUploader interface {
+	UploadPatch(ctx context.Context, keySuffix string, patch []byte) (uri string, err error)
 }
 
 // PatchInspector implements activities.DiffInspector by fetching patches out-of-band,
@@ -229,21 +243,61 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 	if err := VerifyPatchSHA256(patch, req.ExpectedPatchSHA256, p.RequirePatchSHA256); err != nil {
 		return activities.DiffInspectAndPushResult{}, err
 	}
-	if len(bytes.TrimSpace(patch)) == 0 {
+	if len(bytes.TrimSpace(patch)) == 0 && strings.TrimSpace(req.ParentPatchURI) == "" {
 		return activities.DiffInspectAndPushResult{EmptyDiff: true}, nil
 	}
 
-	files := ExtractChangedFiles(patch)
+	var parentPatch []byte
+	if parentURI := strings.TrimSpace(req.ParentPatchURI); parentURI != "" {
+		parentPatch, err = p.Fetcher.FetchPatch(ctx, parentURI, maxBytes)
+		if err != nil {
+			return activities.DiffInspectAndPushResult{}, fmt.Errorf("fetch parent patch: %w", err)
+		}
+		if int64(len(parentPatch)) > maxBytes {
+			return activities.DiffInspectAndPushResult{}, fmt.Errorf("%w: parent %d > %d", ErrPatchTooLarge, len(parentPatch), maxBytes)
+		}
+		if err := VerifyPatchSHA256(parentPatch, req.ExpectedParentPatchSHA256, true); err != nil {
+			return activities.DiffInspectAndPushResult{}, fmt.Errorf("verify parent patch: %w", err)
+		}
+	}
+
+	if len(bytes.TrimSpace(patch)) == 0 && len(bytes.TrimSpace(parentPatch)) == 0 {
+		return activities.DiffInspectAndPushResult{EmptyDiff: true}, nil
+	}
+
+	seenFiles := make(map[string]struct{})
+	for _, f := range ExtractChangedFiles(parentPatch) {
+		seenFiles[f] = struct{}{}
+	}
+	for _, f := range ExtractChangedFiles(patch) {
+		seenFiles[f] = struct{}{}
+	}
+	files := make([]string, 0, len(seenFiles))
+	for f := range seenFiles {
+		files = append(files, f)
+	}
+	sort.Strings(files)
+
 	normImmutable := normalizeImmutablePrefixes(p.ImmutablePrefixes)
 	extraProtected := append([]string(nil), p.ExtraProtectedPaths...)
 	extraProtected = append(extraProtected, normImmutable...)
 	protectedHits := converge.CheckProtectedPaths(files, extraProtected)
-	diffHits := converge.CheckDiffContent(patch, p.DiffRules)
 
-	ruleHits := make([]string, 0, len(diffHits))
-	for _, h := range diffHits {
-		ruleHits = append(ruleHits, h.Rule+":"+h.File)
+	var ruleHits []string
+	seenRule := make(map[string]struct{})
+	addHits := func(buf []byte) {
+		for _, h := range converge.CheckDiffContent(buf, p.DiffRules) {
+			entry := h.Rule + ":" + h.File
+			if _, ok := seenRule[entry]; !ok {
+				seenRule[entry] = struct{}{}
+				ruleHits = append(ruleHits, entry)
+			}
+		}
 	}
+	if len(parentPatch) > 0 {
+		addHits(parentPatch)
+	}
+	addHits(patch)
 	immutableHits := checkImmutablePrefixes(files, normImmutable)
 	for _, hit := range immutableHits {
 		ruleHits = append(ruleHits, "immutable_prefix:"+hit)
@@ -268,16 +322,41 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 	if title == "" {
 		title = fmt.Sprintf("converge: apply verified patch for %s", req.RunID)
 	}
-	headSHA, err := p.Pusher.ApplyAndPush(ctx, ApplyAndPushRequest{
+	pushReq := ApplyAndPushRequest{
 		RepoPath:        req.RepoPath,
 		BaseSHA:         req.BaseSHA,
 		ExpectedHeadSHA: req.ExpectedHeadSHA,
 		WorkingBranch:   req.WorkingBranch,
+		ParentPatch:     parentPatch,
 		Patch:           patch,
+		ReplaceBranch:   req.ReplaceBranch,
 		CommitTitle:     title,
-	})
+	}
+	var (
+		headSHA         string
+		cumulativePatch []byte
+	)
+	if len(parentPatch) > 0 {
+		if cumPusher, ok := p.Pusher.(CumulativePatchPusher); ok {
+			headSHA, cumulativePatch, err = cumPusher.ApplyAndPushCumulative(ctx, pushReq)
+		} else {
+			headSHA, err = p.Pusher.ApplyAndPush(ctx, pushReq)
+		}
+	} else {
+		headSHA, err = p.Pusher.ApplyAndPush(ctx, pushReq)
+	}
 	if err != nil {
 		return res, err
+	}
+	if len(cumulativePatch) > 0 {
+		sum := sha256.Sum256(cumulativePatch)
+		res.EffectivePatchSHA256 = hex.EncodeToString(sum[:])
+		if uploader, ok := p.Fetcher.(PatchUploader); ok {
+			suffix := strings.TrimSpace(req.RunID) + "-" + res.EffectivePatchSHA256[:12]
+			if uri, upErr := uploader.UploadPatch(ctx, suffix, cumulativePatch); upErr == nil && strings.TrimSpace(uri) != "" {
+				res.EffectivePatchURI = uri
+			}
+		}
 	}
 	res.HeadSHA = headSHA
 	return res, nil
@@ -292,17 +371,37 @@ type LocalGitBranchPusher struct {
 	HTTPAuthHeader string
 }
 
-// ApplyAndPush applies req.Patch onto req.BaseSHA and pushes to req.WorkingBranch.
+// ApplyAndPush applies req.Patch (and optional req.ParentPatch) onto req.BaseSHA and pushes to req.WorkingBranch.
 func (l *LocalGitBranchPusher) ApplyAndPush(ctx context.Context, req ApplyAndPushRequest) (string, error) {
+	headSHA, _, err := l.applyAndPush(ctx, req)
+	return headSHA, err
+}
+
+// ApplyAndPushCumulative applies req.ParentPatch + req.Patch onto req.BaseSHA, pushes to req.WorkingBranch,
+// and returns the squashed cumulative diff relative to req.BaseSHA.
+func (l *LocalGitBranchPusher) ApplyAndPushCumulative(ctx context.Context, req ApplyAndPushRequest) (string, []byte, error) {
+	return l.applyAndPush(ctx, req)
+}
+
+func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPushRequest) (string, []byte, error) {
 	if l.RepoURLFor == nil {
-		return "", errors.New("RepoURLFor resolver not configured")
+		return "", nil, errors.New("RepoURLFor resolver not configured")
 	}
 	repoURL := strings.TrimSpace(l.RepoURLFor(req.RepoPath))
 	if repoURL == "" {
-		return "", fmt.Errorf("empty repository URL for %q", req.RepoPath)
+		return "", nil, fmt.Errorf("empty repository URL for %q", req.RepoPath)
 	}
 	if strings.TrimSpace(req.BaseSHA) == "" || strings.TrimSpace(req.WorkingBranch) == "" {
-		return "", errors.New("BaseSHA and WorkingBranch are required")
+		return "", nil, errors.New("BaseSHA and WorkingBranch are required")
+	}
+	normBranch := strings.TrimPrefix(strings.TrimSpace(req.WorkingBranch), "refs/heads/")
+	if req.ReplaceBranch {
+		if strings.TrimSpace(req.ExpectedHeadSHA) == "" {
+			return "", nil, errors.New("ExpectedHeadSHA is required when ReplaceBranch is true")
+		}
+		if !strings.HasPrefix(normBranch, "converge/") && !strings.HasPrefix(normBranch, "factory/") {
+			return "", nil, fmt.Errorf("refusing to replace non-bot branch %q", normBranch)
+		}
 	}
 
 	authorName := l.AuthorName
@@ -316,36 +415,55 @@ func (l *LocalGitBranchPusher) ApplyAndPush(ctx context.Context, req ApplyAndPus
 
 	tmpDir, err := os.MkdirTemp("", "converge-push-*")
 	if err != nil {
-		return "", fmt.Errorf("create temp clone dir: %w", err)
+		return "", nil, fmt.Errorf("create temp clone dir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	if err := runGit(ctx, "", nil, authorName, authorEmail, l.HTTPAuthHeader, "clone", "--no-tags", repoURL, tmpDir); err != nil {
-		return "", fmt.Errorf("git clone: %w", err)
+		return "", nil, fmt.Errorf("git clone: %w", err)
 	}
 	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, "", "checkout", req.BaseSHA); err != nil {
-		return "", fmt.Errorf("git checkout %s: %w", req.BaseSHA, err)
+		return "", nil, fmt.Errorf("git checkout %s: %w", req.BaseSHA, err)
 	}
-	if err := runGit(ctx, tmpDir, req.Patch, authorName, authorEmail, "", "apply", "--index", "-"); err != nil {
-		return "", fmt.Errorf("git apply: %w", err)
+	if len(bytes.TrimSpace(req.ParentPatch)) > 0 {
+		if err := runGit(ctx, tmpDir, req.ParentPatch, authorName, authorEmail, "", "apply", "--index", "-"); err != nil {
+			return "", nil, fmt.Errorf("git apply parent patch: %w", err)
+		}
+	}
+	if len(bytes.TrimSpace(req.Patch)) > 0 {
+		if err := runGit(ctx, tmpDir, req.Patch, authorName, authorEmail, "", "apply", "--index", "-"); err != nil {
+			return "", nil, fmt.Errorf("git apply: %w", err)
+		}
 	}
 	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, "",
 		"-c", "user.name="+authorName,
 		"-c", "user.email="+authorEmail,
 		"commit", "-m", req.CommitTitle,
 	); err != nil {
-		return "", fmt.Errorf("git commit: %w", err)
+		return "", nil, fmt.Errorf("git commit: %w", err)
 	}
-	refSpec := "HEAD:refs/heads/" + strings.TrimPrefix(req.WorkingBranch, "refs/heads/")
-	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, l.HTTPAuthHeader, "push", "origin", refSpec); err != nil {
-		return "", fmt.Errorf("git push %s: %w", refSpec, err)
+	refSpec := "HEAD:refs/heads/" + normBranch
+	pushArgs := []string{"push"}
+	if req.ReplaceBranch {
+		pushArgs = append(pushArgs, fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", normBranch, strings.TrimSpace(req.ExpectedHeadSHA)))
+	}
+	pushArgs = append(pushArgs, "origin", refSpec)
+	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, l.HTTPAuthHeader, pushArgs...); err != nil {
+		return "", nil, fmt.Errorf("git push %s: %w", refSpec, err)
 	}
 
 	out, err := runGitOutput(ctx, tmpDir, authorName, authorEmail, "", "rev-parse", "HEAD")
 	if err != nil {
-		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
+		return "", nil, fmt.Errorf("git rev-parse HEAD: %w", err)
 	}
-	return strings.TrimSpace(out), nil
+	var cumulative []byte
+	if len(bytes.TrimSpace(req.ParentPatch)) > 0 {
+		diffOut, diffErr := runGitOutput(ctx, tmpDir, authorName, authorEmail, "", "diff", req.BaseSHA, "HEAD")
+		if diffErr == nil {
+			cumulative = []byte(diffOut)
+		}
+	}
+	return strings.TrimSpace(out), cumulative, nil
 }
 
 func runGit(ctx context.Context, dir string, stdin []byte, authorName, authorEmail, httpAuthHeader string, args ...string) error {

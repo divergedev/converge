@@ -25,7 +25,8 @@ proto-gen:
 	buf generate
 
 tla:
-	@tmpdir=$$(mktemp -d); \
+	@set -eu; \
+	tmpdir=$$(mktemp -d); \
 	trap 'rm -rf "$$tmpdir"' EXIT; \
 	for cfg in \
 		$(TLA_DIR)/FactoryControlPlane_retry.cfg \
