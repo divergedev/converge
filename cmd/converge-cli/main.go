@@ -69,7 +69,7 @@ func println(w io.Writer, args ...interface{}) {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|graph|verify-audit|judge|eval|submit|status|pause|resume|steer|abort|abort-change|schedule-janitor|version> [args]")
+		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|graph|verify-audit|judge|eval|submit|status|pause|resume|steer|promote-cell|abort|abort-change|schedule-janitor|version> [args]")
 		return 2
 	}
 
@@ -101,6 +101,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runResume(args[1:], stdout, stderr)
 	case "steer":
 		return runSteer(args[1:], stdout, stderr)
+	case "promote-cell":
+		return runPromoteCell(args[1:], stdout, stderr)
 	case "abort":
 		return runAbort(args[1:], stdout, stderr)
 	case "abort-change":
@@ -696,6 +698,7 @@ func runSteer(args []string, stdout, stderr io.Writer) int {
 	expectedHeadSHA := fs.String("expected-head-sha", "", "Optional CAS expected head SHA")
 	preempt := fs.Bool("preempt", false, "Interrupt active sandbox and relaunch with steering instructions")
 	preserveCheckpoint := fs.Bool("preserve-checkpoint", false, "Preserve sandbox checkpoint when supported")
+	forkFromCell := fs.String("fork-from-cell", "", "Optional archived cell ID (or 'root') to fork from")
 	actor := fs.String("actor", "cli", "Actor requesting steer")
 	addr := fs.String("temporal-address", sdkclient.DefaultHostPort, "Temporal frontend host:port")
 	ns := fs.String("temporal-namespace", sdkclient.DefaultNamespace, "Temporal namespace")
@@ -703,7 +706,7 @@ func runSteer(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if strings.TrimSpace(*wfID) == "" || strings.TrimSpace(*instructions) == "" {
-		println(stderr, "usage: converge-cli steer --workflow-id <id> --instructions <text> [--expected-head-sha ...] [--preempt] [--preserve-checkpoint] [--actor ...]")
+		println(stderr, "usage: converge-cli steer --workflow-id <id> --instructions <text> [--expected-head-sha ...] [--preempt] [--preserve-checkpoint] [--fork-from-cell ...] [--actor ...]")
 		return 2
 	}
 
@@ -724,11 +727,52 @@ func runSteer(args []string, stdout, stderr io.Writer) int {
 		Actor:              *actor,
 		PreemptCurrent:     *preempt,
 		PreserveCheckpoint: *preserveCheckpoint,
+		ForkFromCell:       *forkFromCell,
 	}); err != nil {
 		printf(stderr, "steer workflow: %v\n", err)
 		return 1
 	}
 	printf(stdout, "steered %s\n", *wfID)
+	return 0
+}
+
+func runPromoteCell(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("promote-cell", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	wfID := fs.String("workflow-id", "", "Workflow ID to promote a cell on")
+	cellID := fs.String("cell-id", "", "Archived candidate cell ID to promote")
+	expectedHeadSHA := fs.String("expected-head-sha", "", "Optional CAS expected head SHA")
+	actor := fs.String("actor", "cli", "Actor requesting cell promotion")
+	addr := fs.String("temporal-address", sdkclient.DefaultHostPort, "Temporal frontend host:port")
+	ns := fs.String("temporal-namespace", sdkclient.DefaultNamespace, "Temporal namespace")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*wfID) == "" || strings.TrimSpace(*cellID) == "" {
+		println(stderr, "usage: converge-cli promote-cell --workflow-id <id> --cell-id <cell-id> [--expected-head-sha ...] [--actor ...]")
+		return 2
+	}
+
+	cc, cleanup, err := dialClient(*addr, *ns, "")
+	if err != nil {
+		printf(stderr, "connect temporal: %v\n", err)
+		return 1
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := cc.PromoteCell(ctx, *wfID, workflows.PromoteCellSignal{
+		CellID:          *cellID,
+		ExpectedHeadSHA: *expectedHeadSHA,
+		Actor:           *actor,
+	}); err != nil {
+		printf(stderr, "promote cell: %v\n", err)
+		return 1
+	}
+	printf(stdout, "promoted %s on %s\n", *cellID, *wfID)
 	return 0
 }
 

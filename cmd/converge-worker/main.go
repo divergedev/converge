@@ -974,6 +974,12 @@ func initStorageAndInspector(
 	}
 
 	if fetcher != nil {
+		if glPusher, ok := branchPusher.(*vcs.GitLabCommitPusher); ok {
+			glPusher.WithPatchFetcher(fetcher)
+		}
+		if replacer, ok := branchPusher.(converge.BranchReplacer); ok {
+			acts.BranchReplacer = replacer
+		}
 		acts.Inspector = &inspector.PatchInspector{
 			Fetcher:             fetcher,
 			Pusher:              branchPusher,

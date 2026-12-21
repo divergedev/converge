@@ -480,6 +480,12 @@ func TestCLI_PauseResumeSteer(t *testing.T) {
 	if code := run([]string{"steer", "--workflow-id", "wf-1"}, &out, &errBuf); code != 2 {
 		t.Fatalf("expected exit 2 on missing --instructions for steer, got %d", code)
 	}
+	if code := run([]string{"promote-cell", "--workflow-id", "wf-1"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on missing --cell-id for promote-cell, got %d", code)
+	}
+	if code := run([]string{"promote-cell", "--cell-id", "c1"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on missing --workflow-id for promote-cell, got %d", code)
+	}
 
 	cases := []struct {
 		args       []string
@@ -507,9 +513,14 @@ func TestCLI_PauseResumeSteer(t *testing.T) {
 			wantSignal: "wf-r1:" + workflows.SignalRolloutResume,
 		},
 		{
-			args:       []string{"steer", "--workflow-id", "wf-t1", "--instructions", "fix edge case", "--preempt", "--preserve-checkpoint"},
+			args:       []string{"steer", "--workflow-id", "wf-t1", "--instructions", "fix edge case", "--preempt", "--preserve-checkpoint", "--fork-from-cell", "cell-1"},
 			wantOut:    "steered wf-t1",
 			wantSignal: "wf-t1:" + workflows.SignalTaskSteer,
+		},
+		{
+			args:       []string{"promote-cell", "--workflow-id", "wf-t1", "--cell-id", "cell-2", "--expected-head-sha", "abc123"},
+			wantOut:    "promoted cell-2 on wf-t1",
+			wantSignal: "wf-t1:" + workflows.SignalTaskPromoteCell,
 		},
 	}
 
