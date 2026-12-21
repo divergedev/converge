@@ -418,7 +418,7 @@ func (a *Activities) ExecuteSandbox(ctx context.Context, req converge.SandboxReq
 	close(stopHB)
 	<-hbDone
 	finalErr := err
-	if finalErr == nil && res.ExitCode != 0 {
+	if finalErr == nil && res.ExitCode != 0 && !res.Checkpointed {
 		finalErr = temporal.NewApplicationError(fmt.Sprintf("sandbox exited with code %d", res.ExitCode), "ERR_SANDBOX_EXIT", nil)
 	}
 	if a.OnSandboxComplete != nil {

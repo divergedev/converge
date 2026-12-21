@@ -155,7 +155,7 @@ func (s *SignedLocalStore) MintArtifactDownloadURL(runID, name string) (string, 
 	if err != nil {
 		return "", fmt.Errorf("invalid runID: %w", err)
 	}
-	if name != "patch.diff" && name != "meta.json" {
+	if name != "patch.diff" && name != "meta.json" && name != "wip.patch" && name != "patch-cumulative.diff" {
 		return "", fmt.Errorf("unsupported artifact name %q", name)
 	}
 	return s.signURL(http.MethodGet, fmt.Sprintf("/artifacts/%s/%s", rID, name))
@@ -305,7 +305,7 @@ func (s *SignedLocalStore) resolveDiskPath(cleanPath, method string) (diskPath s
 			return "", "", nil
 		}
 	case "artifacts":
-		if file != "patch.diff" && file != "meta.json" {
+		if file != "patch.diff" && file != "meta.json" && file != "wip.patch" && file != "patch-cumulative.diff" {
 			return "", "", errors.New("unsupported artifact object")
 		}
 		if method != http.MethodGet && method != http.MethodPut {

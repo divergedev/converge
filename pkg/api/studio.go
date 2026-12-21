@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -459,6 +460,13 @@ func (s *Server) GetRunDetail(ctx context.Context, req *connect.Request[converge
 			PausedFrom   string               `json:"pausedFrom"`
 			PauseReason  string               `json:"pauseReason"`
 			ArchiveCells []repair.AttemptCell `json:"archiveCells"`
+			Checkpoint   *struct {
+				URI          string   `json:"uri"`
+				SHA256       string   `json:"sha256"`
+				BaseSHA      string   `json:"baseSha"`
+				DiffBytes    int      `json:"diffBytes"`
+				FilesChanged []string `json:"filesChanged"`
+			} `json:"checkpoint"`
 		}
 		if json.Unmarshal(rec.SnapshotJSON, &parsed) == nil {
 			if parsed.ChangeURL != "" {
@@ -475,6 +483,15 @@ func (s *Server) GetRunDetail(ctx context.Context, req *connect.Request[converge
 			}
 			if len(parsed.ArchiveCells) > 0 {
 				snap.ArchiveCells = AttemptCellsToProto(parsed.ArchiveCells)
+			}
+			if parsed.Checkpoint != nil {
+				snap.Checkpoint = &convergev1.CheckpointSummary{
+					Uri:          parsed.Checkpoint.URI,
+					Sha256:       parsed.Checkpoint.SHA256,
+					BaseSha:      parsed.Checkpoint.BaseSHA,
+					DiffBytes:    int32(parsed.Checkpoint.DiffBytes),
+					FilesChanged: slices.Clone(parsed.Checkpoint.FilesChanged),
+				}
 			}
 		}
 	}

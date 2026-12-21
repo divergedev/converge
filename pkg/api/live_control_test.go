@@ -274,6 +274,80 @@ func (s *stubPromoteCtrl) UpdateTaskControl(_ context.Context, _ string, req wor
 	return workflows.TaskControlUpdateResponse{Accepted: true, State: "PUBLISHED", HeadSHA: "head-1"}, nil
 }
 
+func TestGetRunDetail_CheckpointAndRedaction(t *testing.T) {
+	now := time.Now().UTC()
+	mem := index.NewMemoryStore()
+	t.Cleanup(func() { _ = mem.Close() })
+	snapJSON, _ := json.Marshal(map[string]any{
+		"state": "PAUSED",
+		"checkpoint": map[string]any{
+			"uri":          "runs/r1/wip.patch",
+			"sha256":       "abc123",
+			"baseSha":      "base-1",
+			"diffBytes":    256,
+			"filesChanged": []string{"pkg/a.go"},
+		},
+	})
+	_ = mem.UpsertRun(t.Context(), index.RunRecord{
+		WorkflowID:   "wf-chk-open",
+		RunID:        "r1",
+		Team:         "platform",
+		DataRegion:   "us",
+		Visibility:   auth.VisibilityTeamScoped,
+		State:        "PAUSED",
+		SnapshotJSON: snapJSON,
+		UpdatedAt:    now,
+	})
+	_ = mem.UpsertRun(t.Context(), index.RunRecord{
+		WorkflowID:      "wf-chk-redacted",
+		RunID:           "r2",
+		Team:            "platform",
+		DataRegion:      "us",
+		Visibility:      auth.VisibilityTeamScoped,
+		State:           "PAUSED",
+		ContentRedacted: true,
+		SnapshotJSON:    snapJSON,
+		UpdatedAt:       now,
+	})
+	pol, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	webSrv := NewServer(Config{
+		Authenticator: staticPrincipalAuth{p: auth.Principal{
+			ID:          "lead@example.com",
+			Kind:        auth.PrincipalHuman,
+			Channel:     auth.ChannelWebInteractive,
+			AuthTime:    now,
+			ScopedRoles: map[string]string{"team:platform": "lead"},
+		}},
+		Authorizer:     pol,
+		RunIndex:       mem,
+		AllowedOrigins: []string{"https://studio.example.com"},
+	})
+
+	reqOpen := connect.NewRequest(&convergev1.GetRunDetailRequest{WorkflowId: "wf-chk-open"})
+	reqOpen.Header().Set("Origin", "https://studio.example.com")
+	respOpen, err := webSrv.GetRunDetail(t.Context(), reqOpen)
+	if err != nil {
+		t.Fatalf("GetRunDetail open: %v", err)
+	}
+	chk := respOpen.Msg.GetDetail().GetSnapshot().GetCheckpoint()
+	if chk == nil || chk.GetUri() != "runs/r1/wip.patch" || chk.GetSha256() != "abc123" || chk.GetDiffBytes() != 256 || len(chk.GetFilesChanged()) != 1 {
+		t.Fatalf("expected checkpoint metadata in GetRunDetail, got %+v", chk)
+	}
+
+	reqRedacted := connect.NewRequest(&convergev1.GetRunDetailRequest{WorkflowId: "wf-chk-redacted"})
+	reqRedacted.Header().Set("Origin", "https://studio.example.com")
+	respRedacted, err := webSrv.GetRunDetail(t.Context(), reqRedacted)
+	if err != nil {
+		t.Fatalf("GetRunDetail redacted: %v", err)
+	}
+	if respRedacted.Msg.GetDetail().GetSnapshot().GetCheckpoint() != nil {
+		t.Fatalf("expected checkpoint omitted when ContentRedacted=true, got %+v", respRedacted.Msg.GetDetail().GetSnapshot().GetCheckpoint())
+	}
+}
+
 func TestPromoteCell_AuthzAndGetRunDetailArchiveCells(t *testing.T) {
 	now := time.Now().UTC()
 	mem := index.NewMemoryStore()

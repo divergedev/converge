@@ -72,3 +72,31 @@ func TestRegister_NilSafety(t *testing.T) {
 		t.Fatalf("expected 0 activity registrations when acts is nil, got %d", len(reg.activities))
 	}
 }
+
+func TestRegisterSplitEdges_RegistersCheckpointActivities(t *testing.T) {
+	acts := &activities.Activities{}
+
+	sbReg := &fakeRegistry{}
+	RegisterSandboxEdge(sbReg, acts)
+	sbPtrs := make(map[uintptr]bool, len(sbReg.activities))
+	for _, a := range sbReg.activities {
+		sbPtrs[reflect.ValueOf(a).Pointer()] = true
+	}
+	for _, want := range []any{acts.ExecuteSandbox, acts.InterruptSandbox} {
+		ptr := reflect.ValueOf(want).Pointer()
+		if !sbPtrs[ptr] {
+			t.Fatalf("RegisterSandboxEdge missing %s", runtime.FuncForPC(ptr).Name())
+		}
+	}
+
+	vcsReg := &fakeRegistry{}
+	RegisterVCSEdge(vcsReg, acts)
+	vcsPtrs := make(map[uintptr]bool, len(vcsReg.activities))
+	for _, a := range vcsReg.activities {
+		vcsPtrs[reflect.ValueOf(a).Pointer()] = true
+	}
+	valPtr := reflect.ValueOf(acts.ValidateCheckpoint).Pointer()
+	if !vcsPtrs[valPtr] {
+		t.Fatalf("RegisterVCSEdge missing %s", runtime.FuncForPC(valPtr).Name())
+	}
+}

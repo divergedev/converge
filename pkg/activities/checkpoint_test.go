@@ -94,3 +94,39 @@ func TestActivities_InterruptSandboxAndPrepareCheckpointURL(t *testing.T) {
 		t.Fatalf("expected fail-closed ValidateCheckpoint, got %+v err=%v", valRes, err)
 	}
 }
+
+type stubCheckpointExitSandbox struct {
+	res converge.SandboxResult
+}
+
+func (s stubCheckpointExitSandbox) Execute(_ context.Context, _ converge.SandboxRequest) (converge.SandboxResult, error) {
+	return s.res, nil
+}
+
+func TestExecuteSandbox_CheckpointedExitCode143Succeeds(t *testing.T) {
+	chkActs := &Activities{
+		Sandbox: stubCheckpointExitSandbox{res: converge.SandboxResult{
+			ExitCode:         143,
+			Checkpointed:     true,
+			CheckpointURI:    "runs/r1/wip.patch",
+			CheckpointSHA256: "deadbeef",
+		}},
+	}
+	res, err := chkActs.ExecuteSandbox(t.Context(), converge.SandboxRequest{RepoPath: "org/repo"})
+	if err != nil {
+		t.Fatalf("expected Checkpointed exit 143 to succeed, got err=%v", err)
+	}
+	if !res.Checkpointed || res.ExitCode != 143 {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+
+	failActs := &Activities{
+		Sandbox: stubCheckpointExitSandbox{res: converge.SandboxResult{
+			ExitCode:     143,
+			Checkpointed: false,
+		}},
+	}
+	if _, err := failActs.ExecuteSandbox(t.Context(), converge.SandboxRequest{RepoPath: "org/repo"}); err == nil {
+		t.Fatal("expected non-checkpointed exit 143 to fail with ERR_SANDBOX_EXIT")
+	}
+}

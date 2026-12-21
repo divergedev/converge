@@ -69,6 +69,7 @@ func RegisterVCSEdge(r sdkworker.Registry, acts *activities.Activities) {
 	}
 	for _, fn := range []any{
 		acts.PrepareWorkspace,
+		acts.ValidateCheckpoint,
 		acts.InspectDiffAndPush,
 		acts.OpenDraftChange,
 		acts.MarkChangeReady,
@@ -86,10 +87,11 @@ func RegisterVCSEdge(r sdkworker.Registry, acts *activities.Activities) {
 	}
 }
 
-// RegisterSandboxEdge registers sandbox execution onto a dedicated sandbox edge worker.
+// RegisterSandboxEdge registers sandbox execution and interrupt control onto a dedicated sandbox edge worker.
 func RegisterSandboxEdge(r sdkworker.Registry, acts *activities.Activities) {
 	if r == nil || acts == nil {
 		return
 	}
 	r.RegisterActivity(acts.ExecuteSandbox)
+	r.RegisterActivity(acts.InterruptSandbox)
 }

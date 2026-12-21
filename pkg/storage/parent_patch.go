@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +27,11 @@ const (
 	patchNoNewlineMarker             = `\ No newline at end of file`
 )
 
-var _ converge.ParentPatchStager = (*GCSStore)(nil)
+var (
+	_ converge.ParentPatchStager = (*GCSStore)(nil)
+	_ converge.ParentPatchStager = (*S3Store)(nil)
+	_ converge.ParentPatchStager = (*SignedLocalStore)(nil)
+)
 
 type unifiedDiffHunk struct {
 	oldStart int
@@ -235,37 +241,22 @@ func ApplyUnifiedDiffToTarball(baseGz, patch []byte) ([]byte, error) {
 	return outBuf.Bytes(), nil
 }
 
-// MintPatchedTarballDownloadURL verifies parentPatchURI against parentPatchSHA256 and
-// PatchInspector safety rules, applies the cumulative patch onto baseSHA without advancing
-// HEAD, uploads a content-addressed tarball into GCS, and returns a V4 signed GET URL.
-func (s *GCSStore) MintPatchedTarballDownloadURL(
-	ctx context.Context,
-	runID, repoPath, baseSHA string,
-	parentPatchURI, parentPatchSHA256 string,
-) (string, error) {
-	safeRun, err := safeSegment(runID)
-	if err != nil {
-		return "", err
-	}
-	safeSHA, err := safeSegment(baseSHA)
-	if err != nil {
-		return "", err
-	}
-	trimmedURI := strings.TrimSpace(parentPatchURI)
+func validateParentPatchDigestInput(parentPatchURI, parentPatchSHA256 string) (trimmedURI, trimmedDigest string, err error) {
+	trimmedURI = strings.TrimSpace(parentPatchURI)
 	if trimmedURI == "" {
-		return "", temporal.NewNonRetryableApplicationError("parent patch URI is required", "ERR_INPUT", nil)
+		return "", "", temporal.NewNonRetryableApplicationError("parent patch URI is required", "ERR_INPUT", nil)
 	}
-	trimmedDigest := strings.ToLower(strings.TrimSpace(parentPatchSHA256))
+	trimmedDigest = strings.ToLower(strings.TrimSpace(parentPatchSHA256))
 	if err := inspector.VerifyPatchSHA256(nil, trimmedDigest, true); err != nil && strings.Contains(err.Error(), "missing") {
-		return "", err
+		return "", "", err
 	} else if err != nil && strings.Contains(err.Error(), "malformed") {
-		return "", err
+		return "", "", err
 	}
+	return trimmedURI, trimmedDigest, nil
+}
 
-	patch, err := s.FetchPatch(ctx, trimmedURI, defaultMaxParentPatchBytes)
-	if err != nil {
-		return "", fmt.Errorf("fetch parent patch: %w", err)
-	}
+func validateAndHashParentPatch(patch []byte, expectedSHA256 string) (string, error) {
+	trimmedDigest := strings.ToLower(strings.TrimSpace(expectedSHA256))
 	if err := inspector.VerifyPatchSHA256(patch, trimmedDigest, true); err != nil {
 		return "", err
 	}
@@ -284,10 +275,40 @@ func (s *GCSStore) MintPatchedTarballDownloadURL(
 			nil,
 		)
 	}
+	if len(trimmedDigest) > 16 {
+		return trimmedDigest[:16], nil
+	}
+	return trimmedDigest, nil
+}
 
-	shaPrefix := trimmedDigest
-	if len(shaPrefix) > 16 {
-		shaPrefix = shaPrefix[:16]
+// MintPatchedTarballDownloadURL verifies parentPatchURI against parentPatchSHA256 and
+// PatchInspector safety rules, applies the cumulative patch onto baseSHA without advancing
+// HEAD, uploads a content-addressed tarball into GCS, and returns a V4 signed GET URL.
+func (s *GCSStore) MintPatchedTarballDownloadURL(
+	ctx context.Context,
+	runID, repoPath, baseSHA string,
+	parentPatchURI, parentPatchSHA256 string,
+) (string, error) {
+	safeRun, err := safeSegment(runID)
+	if err != nil {
+		return "", err
+	}
+	safeSHA, err := safeSegment(baseSHA)
+	if err != nil {
+		return "", err
+	}
+	trimmedURI, trimmedDigest, err := validateParentPatchDigestInput(parentPatchURI, parentPatchSHA256)
+	if err != nil {
+		return "", err
+	}
+
+	patch, err := s.FetchPatch(ctx, trimmedURI, defaultMaxParentPatchBytes)
+	if err != nil {
+		return "", fmt.Errorf("fetch parent patch: %w", err)
+	}
+	shaPrefix, err := validateAndHashParentPatch(patch, trimmedDigest)
+	if err != nil {
+		return "", err
 	}
 	key := s.objectKey("tarballs", safeRun, safeSHA+"-p"+shaPrefix+".tar.gz")
 
@@ -330,6 +351,189 @@ func (s *GCSStore) UploadPatch(ctx context.Context, keySuffix string, patch []by
 		return "", fmt.Errorf("upload cumulative patch: %w", err)
 	}
 	return key, nil
+}
+
+// MintPatchedTarballDownloadURL verifies parentPatchURI against parentPatchSHA256 and
+// PatchInspector safety rules, applies the cumulative patch onto baseSHA without advancing
+// HEAD, uploads a content-addressed tarball into S3, and returns a SigV4 presigned GET URL.
+func (s *S3Store) MintPatchedTarballDownloadURL(
+	ctx context.Context,
+	runID, repoPath, baseSHA string,
+	parentPatchURI, parentPatchSHA256 string,
+) (string, error) {
+	safeRun, err := safeSegment(runID)
+	if err != nil {
+		return "", err
+	}
+	safeSHA, err := safeSegment(baseSHA)
+	if err != nil {
+		return "", err
+	}
+	trimmedURI, trimmedDigest, err := validateParentPatchDigestInput(parentPatchURI, parentPatchSHA256)
+	if err != nil {
+		return "", err
+	}
+
+	patch, err := s.FetchPatch(ctx, trimmedURI, defaultMaxParentPatchBytes)
+	if err != nil {
+		return "", fmt.Errorf("fetch parent patch: %w", err)
+	}
+	shaPrefix, err := validateAndHashParentPatch(patch, trimmedDigest)
+	if err != nil {
+		return "", err
+	}
+	key := s.objectKey("tarballs", safeRun, safeSHA+"-p"+shaPrefix+".tar.gz")
+
+	if s.stageTarball != nil {
+		headURL, err := s.PresignURL(http.MethodHead, key)
+		if err != nil {
+			return "", err
+		}
+		headReq, err := http.NewRequestWithContext(ctx, http.MethodHead, headURL, nil)
+		if err != nil {
+			return "", fmt.Errorf("create patched tarball HEAD request: %w", err)
+		}
+		headResp, err := s.client.Do(headReq)
+		if err != nil {
+			return "", fmt.Errorf("check patched tarball existence: %w", err)
+		}
+		_ = headResp.Body.Close()
+
+		if headResp.StatusCode == http.StatusNotFound {
+			baseGz, err := s.stageTarball(ctx, runID, repoPath, baseSHA)
+			if err != nil {
+				return "", fmt.Errorf("stage base tarball: %w", err)
+			}
+			patchedGz, err := ApplyUnifiedDiffToTarball(baseGz, patch)
+			if err != nil {
+				return "", temporal.NewNonRetryableApplicationError(
+					fmt.Sprintf("apply parent patch to tarball: %v", err),
+					"ERR_INTEGRITY",
+					nil,
+				)
+			}
+			putURL, err := s.PresignURL(http.MethodPut, key)
+			if err != nil {
+				return "", err
+			}
+			putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, putURL, bytes.NewReader(patchedGz))
+			if err != nil {
+				return "", fmt.Errorf("create patched tarball PUT request: %w", err)
+			}
+			putReq.ContentLength = int64(len(patchedGz))
+			putReq.Header.Set("Content-Type", "application/gzip")
+			putResp, err := s.client.Do(putReq)
+			if err != nil {
+				return "", fmt.Errorf("upload patched tarball: %w", err)
+			}
+			defer func() { _ = putResp.Body.Close() }()
+			if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
+				return "", fmt.Errorf("upload patched tarball: unexpected HTTP status %d", putResp.StatusCode)
+			}
+		} else if headResp.StatusCode < 200 || headResp.StatusCode >= 300 {
+			return "", fmt.Errorf("check patched tarball existence: unexpected HTTP status %d", headResp.StatusCode)
+		}
+	}
+
+	return s.PresignURL(http.MethodGet, key)
+}
+
+// UploadPatch stores a composed cumulative patch artifact under artifacts/<keySuffix>/patch-cumulative.diff
+// in S3 and returns the object key for subsequent fetch/staging.
+func (s *S3Store) UploadPatch(ctx context.Context, keySuffix string, patch []byte) (string, error) {
+	safeSuffix, err := safeSegment(keySuffix)
+	if err != nil {
+		return "", err
+	}
+	key := s.objectKey("artifacts", safeSuffix, "patch-cumulative.diff")
+	putURL, err := s.PresignURL(http.MethodPut, key)
+	if err != nil {
+		return "", err
+	}
+	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, putURL, bytes.NewReader(patch))
+	if err != nil {
+		return "", fmt.Errorf("create cumulative patch PUT request: %w", err)
+	}
+	putReq.ContentLength = int64(len(patch))
+	putReq.Header.Set("Content-Type", "text/x-diff; charset=utf-8")
+	putResp, err := s.client.Do(putReq)
+	if err != nil {
+		return "", fmt.Errorf("upload cumulative patch: %w", err)
+	}
+	defer func() { _ = putResp.Body.Close() }()
+	if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
+		return "", fmt.Errorf("upload cumulative patch: unexpected HTTP status %d", putResp.StatusCode)
+	}
+	return key, nil
+}
+
+// MintPatchedTarballDownloadURL verifies parentPatchURI against parentPatchSHA256 and
+// PatchInspector safety rules, applies the cumulative patch onto baseSHA without advancing
+// HEAD, persists a content-addressed tarball under RootDir, and returns a signed GET URL.
+func (s *SignedLocalStore) MintPatchedTarballDownloadURL(
+	ctx context.Context,
+	runID, repoPath, baseSHA string,
+	parentPatchURI, parentPatchSHA256 string,
+) (string, error) {
+	safeRun, err := safeSegment(runID)
+	if err != nil {
+		return "", err
+	}
+	safeSHA, err := safeSegment(baseSHA)
+	if err != nil {
+		return "", err
+	}
+	trimmedURI, trimmedDigest, err := validateParentPatchDigestInput(parentPatchURI, parentPatchSHA256)
+	if err != nil {
+		return "", err
+	}
+
+	patch, err := s.FetchPatch(ctx, trimmedURI, defaultMaxParentPatchBytes)
+	if err != nil {
+		return "", fmt.Errorf("fetch parent patch: %w", err)
+	}
+	shaPrefix, err := validateAndHashParentPatch(patch, trimmedDigest)
+	if err != nil {
+		return "", err
+	}
+	tarName := safeSHA + "-p" + shaPrefix
+	diskPath := filepath.Join(s.rootDir, "tarballs", safeRun, tarName+".tar.gz")
+
+	if _, statErr := os.Stat(diskPath); errors.Is(statErr, os.ErrNotExist) && s.stageTarball != nil {
+		baseGz, err := s.stageTarball(ctx, runID, repoPath, baseSHA)
+		if err != nil {
+			return "", fmt.Errorf("stage base tarball: %w", err)
+		}
+		patchedGz, err := ApplyUnifiedDiffToTarball(baseGz, patch)
+		if err != nil {
+			return "", temporal.NewNonRetryableApplicationError(
+				fmt.Sprintf("apply parent patch to tarball: %v", err),
+				"ERR_INTEGRITY",
+				nil,
+			)
+		}
+		if err := s.PutTarball(safeRun, repoPath, tarName, patchedGz); err != nil {
+			return "", fmt.Errorf("persist patched tarball: %w", err)
+		}
+	} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return "", fmt.Errorf("check patched tarball existence: %w", statErr)
+	}
+
+	return s.signURL(http.MethodGet, fmt.Sprintf("/tarballs/%s/%s.tar.gz", safeRun, tarName))
+}
+
+// UploadPatch stores a composed cumulative patch artifact under RootDir/artifacts/<keySuffix>/patch-cumulative.diff
+// and returns its relative URI for subsequent fetch/staging.
+func (s *SignedLocalStore) UploadPatch(_ context.Context, keySuffix string, patch []byte) (string, error) {
+	safeSuffix, err := safeSegment(keySuffix)
+	if err != nil {
+		return "", err
+	}
+	dst := filepath.Join(s.rootDir, "artifacts", safeSuffix, "patch-cumulative.diff")
+	if err := writeFileAtomic(dst, patch); err != nil {
+		return "", fmt.Errorf("persist cumulative patch: %w", err)
+	}
+	return fmt.Sprintf("/artifacts/%s/patch-cumulative.diff", safeSuffix), nil
 }
 
 func normalizeTarEntryName(raw string) string {

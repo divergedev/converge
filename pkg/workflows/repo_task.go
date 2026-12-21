@@ -130,11 +130,16 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		vcsShortOpts.TaskQueue = tq
 		vcsCloseOpts.TaskQueue = tq
 	}
+	sandboxShortOpts := shortOpts
+	if tq := strings.TrimSpace(in.TaskQueues.Sandbox); tq != "" {
+		sandboxShortOpts.TaskQueue = tq
+	}
 
 	shortCtx := workflow.WithActivityOptions(ctx, shortOpts)
 	vcsCtx := workflow.WithActivityOptions(ctx, vcsShortOpts)
 	vcsCloseCtx := workflow.WithActivityOptions(ctx, vcsCloseOpts)
 	sandboxCtx := workflow.WithActivityOptions(ctx, sandboxOpts)
+	sandboxShortCtx := workflow.WithActivityOptions(ctx, sandboxShortOpts)
 
 	if strings.TrimSpace(in.ExistingChangeID) != "" && strings.TrimSpace(in.ExistingBranch) == "" {
 		return RepoTaskResult{}, temporal.NewNonRetryableApplicationError("ExistingBranch is required when ExistingChangeID is set", "ERR_INPUT", nil)
@@ -553,6 +558,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		workflow.GetVersion(ctx, "repo-task-checkpoint-interrupt", workflow.DefaultVersion, 1) != workflow.DefaultVersion
 	var (
 		stashedCheckpoint     *CheckpointSummary
+		activeCheckpoint      *CheckpointSummary
 		resumedFromCheckpoint bool
 	)
 	var (
@@ -1270,6 +1276,8 @@ taskLoop:
 					pendingForkFromCell = ""
 					pendingForkExpectedPatchSHA256 = ""
 					hasPendingFork = false
+					stashedCheckpoint = nil
+					snap.Checkpoint = nil
 					if strings.EqualFold(fork, repair.RootCellID) {
 						activeParentCellID = repair.RootCellID
 						activeParentBaseSHA = ""
@@ -1319,18 +1327,20 @@ taskLoop:
 					DispatchSeq: dispatchSeq,
 					RepoPath:    in.RepoPath,
 				}
+				activeCheckpoint = nil
 				resumedFromCheckpoint = false
-				if archiveEnabled && activeParentCellID != repair.RootCellID && activeParentPatchURI != "" {
-					prepReq.BaseSHA = activeParentBaseSHA
-					prepReq.ParentPatchURI = activeParentPatchURI
-					prepReq.ParentPatchSHA256 = activeParentPatchSHA256
-				} else if useCheckpointInterrupt && stashedCheckpoint != nil {
+				if useCheckpointInterrupt && stashedCheckpoint != nil {
 					prepReq.BaseSHA = stashedCheckpoint.BaseSHA
 					prepReq.ParentPatchURI = stashedCheckpoint.URI
 					prepReq.ParentPatchSHA256 = stashedCheckpoint.SHA256
+					activeCheckpoint = stashedCheckpoint
 					resumedFromCheckpoint = true
 					stashedCheckpoint = nil
 					snap.Checkpoint = nil
+				} else if archiveEnabled && activeParentCellID != repair.RootCellID && activeParentPatchURI != "" {
+					prepReq.BaseSHA = activeParentBaseSHA
+					prepReq.ParentPatchURI = activeParentPatchURI
+					prepReq.ParentPatchSHA256 = activeParentPatchSHA256
 				} else if snap.ChangeID != "" && snap.HeadSHA != "" {
 					prepReq.BaseSHA = snap.HeadSHA
 				}
@@ -1693,7 +1703,7 @@ taskLoop:
 					if pendingCheckpointInterrupt && !sbSettled {
 						pendingCheckpointInterrupt = false
 						var supported bool
-						intErr := workflow.ExecuteActivity(shortCtx, actRef.InterruptSandbox, activities.InterruptSandboxRequest{
+						intErr := workflow.ExecuteActivity(sandboxShortCtx, actRef.InterruptSandbox, activities.InterruptSandboxRequest{
 							RunID:       in.Order.RunID,
 							Attempt:     attempt,
 							DispatchSeq: dispatchSeq,
@@ -1716,7 +1726,7 @@ taskLoop:
 				if useCheckpointInterrupt && (sbPaused || sbPreempted) && sbRes.Checkpointed &&
 					strings.TrimSpace(sbRes.CheckpointURI) != "" && strings.TrimSpace(sbRes.CheckpointSHA256) != "" {
 					var chkVal activities.ValidateCheckpointResult
-					valErr := workflow.ExecuteActivity(shortCtx, actRef.ValidateCheckpoint, activities.ValidateCheckpointRequest{
+					valErr := workflow.ExecuteActivity(vcsCtx, actRef.ValidateCheckpoint, activities.ValidateCheckpointRequest{
 						RepoPath:       in.RepoPath,
 						CheckpointURI:  sbRes.CheckpointURI,
 						ExpectedSHA256: sbRes.CheckpointSHA256,
@@ -1916,7 +1926,10 @@ taskLoop:
 				MetaURI:             sbRes.MetaURI,
 				CommitTitle:         in.Order.IntentSummary,
 			}
-			if archiveEnabled && activeParentCellID != repair.RootCellID && activeParentPatchURI != "" {
+			if activeCheckpoint != nil {
+				inspectReq.ParentPatchURI = activeCheckpoint.URI
+				inspectReq.ExpectedParentPatchSHA256 = activeCheckpoint.SHA256
+			} else if archiveEnabled && activeParentCellID != repair.RootCellID && activeParentPatchURI != "" {
 				inspectReq.ParentPatchURI = activeParentPatchURI
 				inspectReq.ExpectedParentPatchSHA256 = activeParentPatchSHA256
 			}
