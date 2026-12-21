@@ -23,10 +23,11 @@ type ExternalTriageInput struct {
 	RunID              string                `json:"runId,omitempty"`
 	Groups             []string              `json:"groups,omitempty"`
 	Authors            []string              `json:"authors"`
-	Team               string                `json:"team,omitempty"`
-	DataRegion         string                `json:"dataRegion,omitempty"`
-	DefaultTier        converge.AutonomyTier `json:"defaultTier,omitempty"`
-	ReevaluateCooldown time.Duration         `json:"reevaluateCooldown,omitempty"`
+	Team                       string                `json:"team,omitempty"`
+	DataRegion                 string                `json:"dataRegion,omitempty"`
+	DefaultTier                converge.AutonomyTier `json:"defaultTier,omitempty"`
+	ReevaluateCooldown         time.Duration         `json:"reevaluateCooldown,omitempty"`
+	EnableShadowReconciliation bool                  `json:"enableShadowReconciliation,omitempty"`
 }
 
 // TriageItemResult records the triage action taken for a single external PR/MR.
@@ -35,18 +36,19 @@ type TriageItemResult struct {
 	ChangeID   string            `json:"changeId"`
 	WorkflowID string            `json:"workflowId"`
 	Priority   converge.Priority `json:"priority"`
-	Action     string            `json:"action"` // STARTED | SIGNALED | SKIPPED_DEDUP | DEFERRED
+	Action     string            `json:"action"` // STARTED | SIGNALED | SKIPPED_DEDUP | SKIPPED_POLICY | DEFERRED
 	Reason     string            `json:"reason,omitempty"`
 }
 
 // ExternalTriageResult summarizes a triage sweep across open external changes.
 type ExternalTriageResult struct {
-	Scanned      int                `json:"scanned"`
-	Started      int                `json:"started"`
-	Signaled     int                `json:"signaled"`
-	SkippedDedup int                `json:"skippedDedup"`
-	Deferred     int                `json:"deferred"`
-	Items        []TriageItemResult `json:"items,omitempty"`
+	Scanned       int                `json:"scanned"`
+	Started       int                `json:"started"`
+	Signaled      int                `json:"signaled"`
+	SkippedDedup  int                `json:"skippedDedup"`
+	SkippedPolicy int                `json:"skippedPolicy,omitempty"`
+	Deferred      int                `json:"deferred"`
+	Items         []TriageItemResult `json:"items,omitempty"`
 }
 
 type classifiedExternalChange struct {
@@ -84,10 +86,6 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 		return res, err
 	}
 	res.Scanned = len(changes)
-	if len(changes) == 0 {
-		return res, nil
-	}
-
 	byRepo := make(map[string][]classifiedExternalChange)
 	for _, ch := range changes {
 		repo := strings.TrimSpace(ch.RepoPath)
@@ -116,6 +114,34 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 			}
 			return items[i].change.ChangeID < items[j].change.ChangeID
 		})
+
+		var policy converge.RepoPolicy
+		policyErr := workflow.ExecuteActivity(shortCtx, actRef.ResolveRepoPolicy, activities.ResolveRepoPolicyRequest{
+			RepoPath: repo,
+		}).Get(ctx, &policy)
+		var skipReason string
+		switch {
+		case policyErr != nil:
+			skipReason = "policy_resolve_error"
+		case policy.HighAssuranceExcluded:
+			skipReason = "high_assurance_excluded"
+		case !policy.AllowExternalAutoMerge:
+			skipReason = "external_auto_merge_disabled"
+		}
+		if skipReason != "" {
+			res.SkippedPolicy += len(items)
+			for _, item := range items {
+				res.Items = append(res.Items, TriageItemResult{
+					RepoPath:   item.change.RepoPath,
+					ChangeID:   item.change.ChangeID,
+					WorkflowID: AdoptChangeWorkflowID(item.change.RepoPath, item.change.ChangeID),
+					Priority:   item.proposal.Priority,
+					Action:     "SKIPPED_POLICY",
+					Reason:     skipReason,
+				})
+			}
+			continue
+		}
 
 		higherActive := false
 		for _, item := range items {
@@ -270,6 +296,10 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 				Action:     "STARTED",
 			})
 		}
+	}
+	if in.EnableShadowReconciliation {
+		var cal activities.ReconcileShadowDecisionsResult
+		_ = workflow.ExecuteActivity(shortCtx, actRef.ReconcileShadowDecisions, activities.ReconcileShadowDecisionsRequest{}).Get(ctx, &cal)
 	}
 	return res, nil
 }

@@ -356,19 +356,41 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 	}).Get(ctx, &policy); err != nil {
 		return AdoptChangeResult{}, err
 	}
+	if policy.HighAssuranceExcluded {
+		return AdoptChangeResult{
+			RunID:    runID,
+			RepoPath: in.RepoPath,
+			ChangeID: in.ChangeID,
+			Outcome:  "CANCELLED",
+			HeadSHA:  headSHA,
+			Reason:   "high_assurance_excluded",
+		}, nil
+	}
+	if !policy.AllowExternalAutoMerge {
+		return AdoptChangeResult{
+			RunID:    runID,
+			RepoPath: in.RepoPath,
+			ChangeID: in.ChangeID,
+			Outcome:  "CANCELLED",
+			HeadSHA:  headSHA,
+			Reason:   "external_auto_merge_disabled",
+		}, nil
+	}
 
 	emitTrace("AdoptExternalMR", "PUBLISHED", 0)
 	upsertIndex("PUBLISHED", "", "", nil)
 
-	managedLabel := strings.TrimSpace(policy.ExternalManagedLabel)
-	if managedLabel == "" {
-		managedLabel = defaultExternalManagedLabel
+	if !policy.ExternalShadowMode {
+		managedLabel := strings.TrimSpace(policy.ExternalManagedLabel)
+		if managedLabel == "" {
+			managedLabel = defaultExternalManagedLabel
+		}
+		_ = workflow.ExecuteActivity(vcsCtx, actRef.AddChangeLabels, activities.AddChangeLabelsRequest{
+			RepoPath: in.RepoPath,
+			ChangeID: in.ChangeID,
+			Labels:   []string{managedLabel},
+		}).Get(vcsCtx, nil)
 	}
-	_ = workflow.ExecuteActivity(vcsCtx, actRef.AddChangeLabels, activities.AddChangeLabelsRequest{
-		RepoPath: in.RepoPath,
-		ChangeID: in.ChangeID,
-		Labels:   []string{managedLabel},
-	}).Get(vcsCtx, nil)
 
 adoptLoop:
 	for {

@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	defaultJanitorScheduleID = "converge-janitor"
-	defaultJanitorInterval   = 6 * time.Hour
+	defaultJanitorScheduleID        = "converge-janitor"
+	defaultJanitorInterval          = 6 * time.Hour
+	defaultExternalTriageScheduleID = "converge-external-triage"
+	defaultExternalTriageInterval   = 30 * time.Minute
 )
 
 // ScheduleClient captures the subset of Temporal SDK ScheduleClient used to register recurring sweeps.
@@ -37,22 +39,70 @@ type JanitorScheduleConfig struct {
 	Input      workflows.JanitorInput
 }
 
+// ExternalTriageScheduleConfig configures the recurring Temporal schedule for ExternalTriageWorkflow.
+type ExternalTriageScheduleConfig struct {
+	ScheduleID string
+	Interval   time.Duration
+	TaskQueue  string
+	Input      workflows.ExternalTriageInput
+}
+
+// EnsureExternalTriageSchedule registers a recurring Temporal schedule for ExternalTriageWorkflow and,
+// when the schedule already exists and sc implements ScheduleHandleGetter, updates its
+// interval, task queue, overlap policy, and ExternalTriageInput payload in place.
+func EnsureExternalTriageSchedule(ctx context.Context, sc ScheduleClient, cfg ExternalTriageScheduleConfig) error {
+	return ensureIntervalSchedule(
+		ctx,
+		sc,
+		cfg.ScheduleID,
+		defaultExternalTriageScheduleID,
+		cfg.Interval,
+		defaultExternalTriageInterval,
+		cfg.TaskQueue,
+		workflows.ExternalTriageWorkflow,
+		cfg.Input,
+	)
+}
+
 // EnsureJanitorSchedule registers a recurring Temporal schedule for JanitorWorkflow and,
 // when the schedule already exists and sc implements ScheduleHandleGetter, updates its
 // interval, task queue, overlap policy, and JanitorInput payload in place.
 func EnsureJanitorSchedule(ctx context.Context, sc ScheduleClient, cfg JanitorScheduleConfig) error {
+	return ensureIntervalSchedule(
+		ctx,
+		sc,
+		cfg.ScheduleID,
+		defaultJanitorScheduleID,
+		cfg.Interval,
+		defaultJanitorInterval,
+		cfg.TaskQueue,
+		workflows.JanitorWorkflow,
+		cfg.Input,
+	)
+}
+
+func ensureIntervalSchedule(
+	ctx context.Context,
+	sc ScheduleClient,
+	rawID string,
+	defaultID string,
+	interval time.Duration,
+	defaultInterval time.Duration,
+	rawTaskQueue string,
+	wf interface{},
+	input interface{},
+) error {
 	if sc == nil {
 		return errors.New("schedule client is required")
 	}
-	id := strings.TrimSpace(cfg.ScheduleID)
+	id := strings.TrimSpace(rawID)
 	if id == "" {
-		id = defaultJanitorScheduleID
+		id = defaultID
 	}
-	interval := cfg.Interval
 	if interval <= 0 {
-		interval = defaultJanitorInterval
+		interval = defaultInterval
 	}
-	tq := strings.TrimSpace(cfg.TaskQueue)
+	tq := strings.TrimSpace(rawTaskQueue)
 	if tq == "" {
 		tq = defaultTaskQueue
 	}
@@ -64,8 +114,8 @@ func EnsureJanitorSchedule(ctx context.Context, sc ScheduleClient, cfg JanitorSc
 	}
 	action := &sdkclient.ScheduleWorkflowAction{
 		ID:        id + "-run",
-		Workflow:  workflows.JanitorWorkflow,
-		Args:      []any{cfg.Input},
+		Workflow:  wf,
+		Args:      []any{input},
 		TaskQueue: tq,
 	}
 

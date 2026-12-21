@@ -136,3 +136,73 @@ func TestEnsureJanitorSchedule_UpdatesExistingSchedule(t *testing.T) {
 		t.Fatalf("unexpected updated JanitorInput: %#v", act.Args[0])
 	}
 }
+
+func TestEnsureExternalTriageSchedule_DefaultsAndUpdate(t *testing.T) {
+	ctx := t.Context()
+
+	if err := EnsureExternalTriageSchedule(ctx, nil, ExternalTriageScheduleConfig{}); err == nil {
+		t.Fatal("expected error for nil schedule client")
+	}
+
+	fc := &fakeScheduleClient{}
+	if err := EnsureExternalTriageSchedule(ctx, fc, ExternalTriageScheduleConfig{
+		Input: workflows.ExternalTriageInput{
+			Groups:                     []string{"org"},
+			Authors:                    []string{"renovate-bot"},
+			EnableShadowReconciliation: true,
+		},
+	}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(fc.created) != 1 {
+		t.Fatalf("expected 1 created schedule, got %d", len(fc.created))
+	}
+	opt := fc.created[0]
+	if opt.ID != defaultExternalTriageScheduleID || opt.Overlap != enums.SCHEDULE_OVERLAP_POLICY_SKIP {
+		t.Fatalf("unexpected schedule opts: %+v", opt)
+	}
+	if len(opt.Spec.Intervals) != 1 || opt.Spec.Intervals[0].Every != defaultExternalTriageInterval {
+		t.Fatalf("unexpected schedule intervals: %+v", opt.Spec.Intervals)
+	}
+	act, ok := opt.Action.(*sdkclient.ScheduleWorkflowAction)
+	if !ok || act.TaskQueue != defaultTaskQueue {
+		t.Fatalf("unexpected action: %#v", opt.Action)
+	}
+
+	// Idempotent update on already-exists.
+	handle := &fakeScheduleHandle{}
+	fcUpd := &fakeUpdatingScheduleClient{
+		fakeScheduleClient: fakeScheduleClient{err: serviceerror.NewAlreadyExists("exists")},
+		handle:             handle,
+	}
+	wantIn := workflows.ExternalTriageInput{
+		Groups:                     []string{"org"},
+		Authors:                    []string{"renovate-bot", "dependabot[bot]"},
+		EnableShadowReconciliation: true,
+	}
+	if err := EnsureExternalTriageSchedule(ctx, fcUpd, ExternalTriageScheduleConfig{
+		ScheduleID: "triage-prod",
+		Interval:   15 * time.Minute,
+		TaskQueue:  "ext-q",
+		Input:      wantIn,
+	}); err != nil {
+		t.Fatalf("EnsureExternalTriageSchedule update failed: %v", err)
+	}
+	if fcUpd.gotID != "triage-prod" || handle.updated == nil {
+		t.Fatalf("expected Update on triage-prod, gotID=%q updated=%v", fcUpd.gotID, handle.updated)
+	}
+	updAct, ok := handle.updated.Action.(*sdkclient.ScheduleWorkflowAction)
+	if !ok || updAct.TaskQueue != "ext-q" || len(updAct.Args) != 1 {
+		t.Fatalf("unexpected updated action: %#v", handle.updated.Action)
+	}
+	gotIn, ok := updAct.Args[0].(workflows.ExternalTriageInput)
+	if !ok || !gotIn.EnableShadowReconciliation || len(gotIn.Authors) != 2 {
+		t.Fatalf("unexpected updated ExternalTriageInput: %#v", updAct.Args[0])
+	}
+
+	// Non-already-exists errors propagate.
+	fcErr := &fakeScheduleClient{err: errors.New("rpc unavailable")}
+	if err := EnsureExternalTriageSchedule(ctx, fcErr, ExternalTriageScheduleConfig{}); err == nil {
+		t.Fatal("expected non-already-exists error to propagate")
+	}
+}

@@ -83,7 +83,12 @@ func TestAdoptChangeWorkflow_ShadowMode(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	var actRef *activities.Activities
-	registerAdoptNoOpSideEffects(env, actRef)
+	env.OnActivity(actRef.ValidateRepoRegion, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordTraceEvent, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.UpsertRunSnapshot, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.UpsertStickyReceipt, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordShadowDecision, mock.Anything, mock.Anything).Return(nil)
 
 	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(baseAdoptPolicy(true), nil)
 	env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Return(provenExternalVerifiers(), nil)
@@ -104,7 +109,8 @@ func TestAdoptChangeWorkflow_ShadowMode(t *testing.T) {
 		ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1",
 	}, nil)
 
-	var approved, merged, bodyUpdated, sandboxed atomic.Int32
+	var approved, merged, bodyUpdated, sandboxed, labeled atomic.Int32
+	env.OnActivity(actRef.AddChangeLabels, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) { labeled.Add(1) }).Return(nil).Maybe()
 	env.OnActivity(actRef.ApproveExternalChange, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) { approved.Add(1) }).Return(nil).Maybe()
 	env.OnActivity(actRef.AtomicMerge, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) { merged.Add(1) }).Return(nil).Maybe()
 	env.OnActivity(actRef.UpdateChangeBody, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) { bodyUpdated.Add(1) }).Return(nil).Maybe()
@@ -121,9 +127,9 @@ func TestAdoptChangeWorkflow_ShadowMode(t *testing.T) {
 	if res.Outcome != "SHADOW_EVALUATED" || res.ShadowDecision != "would_auto_merge" {
 		t.Fatalf("unexpected shadow result: %+v", res)
 	}
-	if approved.Load() != 0 || merged.Load() != 0 || bodyUpdated.Load() != 0 || sandboxed.Load() != 0 {
-		t.Fatalf("shadow mode must never approve/merge/overwrite/sandbox: approved=%d merged=%d body=%d sandbox=%d",
-			approved.Load(), merged.Load(), bodyUpdated.Load(), sandboxed.Load())
+	if approved.Load() != 0 || merged.Load() != 0 || bodyUpdated.Load() != 0 || sandboxed.Load() != 0 || labeled.Load() != 0 {
+		t.Fatalf("shadow mode must never approve/merge/overwrite/sandbox/label: approved=%d merged=%d body=%d sandbox=%d labeled=%d",
+			approved.Load(), merged.Load(), bodyUpdated.Load(), sandboxed.Load(), labeled.Load())
 	}
 }
 
@@ -153,7 +159,17 @@ func TestAdoptChangeWorkflow_LiveAutoMergeHappyPath(t *testing.T) {
 	env := suite.NewTestWorkflowEnvironment()
 	env.RegisterWorkflow(RepoWriteLeaseWorkflow)
 	var actRef *activities.Activities
-	registerAdoptNoOpSideEffects(env, actRef)
+	env.OnActivity(actRef.ValidateRepoRegion, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordTraceEvent, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.UpsertRunSnapshot, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.UpsertStickyReceipt, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordShadowDecision, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.AddChangeLabels, mock.Anything, activities.AddChangeLabelsRequest{
+		RepoPath: "org/svc",
+		ChangeID: "42",
+		Labels:   []string{"converge-managed"},
+	}).Return(nil).Once()
 
 	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(baseAdoptPolicy(false), nil)
 	env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Return(provenExternalVerifiers(), nil)
@@ -295,6 +311,52 @@ func TestAdoptChangeWorkflow_HeadAdvancedInvalidationAndRebase(t *testing.T) {
 }
 
 func TestAdoptChangeWorkflow_EscalationAndControlFlagDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		mutatePol  func(*converge.RepoPolicy)
+		wantReason string
+	}{
+		{
+			name:       "AllowExternalAutoMerge false cancels before labels or receipts",
+			mutatePol:  func(p *converge.RepoPolicy) { p.AllowExternalAutoMerge = false },
+			wantReason: "external_auto_merge_disabled",
+		},
+		{
+			name:       "HighAssuranceExcluded cancels before labels or receipts",
+			mutatePol:  func(p *converge.RepoPolicy) { p.HighAssuranceExcluded = true },
+			wantReason: "high_assurance_excluded",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var suite testsuite.WorkflowTestSuite
+			env := suite.NewTestWorkflowEnvironment()
+			var actRef *activities.Activities
+			env.OnActivity(actRef.ValidateRepoRegion, mock.Anything, mock.Anything).Return(nil)
+
+			pol := baseAdoptPolicy(false)
+			tc.mutatePol(&pol)
+			env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(pol, nil)
+
+			var labeled, receipted, verified atomic.Int32
+			env.OnActivity(actRef.AddChangeLabels, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) { labeled.Add(1) }).Return(nil).Maybe()
+			env.OnActivity(actRef.UpsertStickyReceipt, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) { receipted.Add(1) }).Return(nil).Maybe()
+			env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) { verified.Add(1) }).Return(provenExternalVerifiers(), nil).Maybe()
+
+			env.ExecuteWorkflow(AdoptChangeWorkflow, baseAdoptInput())
+			var res AdoptChangeResult
+			if err := env.GetWorkflowResult(&res); err != nil {
+				t.Fatal(err)
+			}
+			if res.Outcome != "CANCELLED" || res.Reason != tc.wantReason {
+				t.Fatalf("expected CANCELLED/%s, got %+v", tc.wantReason, res)
+			}
+			if labeled.Load() != 0 || receipted.Load() != 0 || verified.Load() != 0 {
+				t.Fatalf("must not label/receipt/verify on early cancel: labeled=%d receipted=%d verified=%d",
+					labeled.Load(), receipted.Load(), verified.Load())
+			}
+		})
+	}
+
 	t.Run("policy denial escalates without approving or merging", func(t *testing.T) {
 		var suite testsuite.WorkflowTestSuite
 		env := suite.NewTestWorkflowEnvironment()
@@ -302,7 +364,7 @@ func TestAdoptChangeWorkflow_EscalationAndControlFlagDrain(t *testing.T) {
 		registerAdoptNoOpSideEffects(env, actRef)
 
 		pol := baseAdoptPolicy(false)
-		pol.AllowExternalAutoMerge = false
+		pol.AllowedExternalAuthors = nil
 		env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(pol, nil)
 		env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Return(provenExternalVerifiers(), nil)
 		env.OnActivity(actRef.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
@@ -320,8 +382,8 @@ func TestAdoptChangeWorkflow_EscalationAndControlFlagDrain(t *testing.T) {
 		if err := env.GetWorkflowResult(&res); err != nil {
 			t.Fatal(err)
 		}
-		if res.Outcome != "ESCALATED" || res.Reason != "external_auto_merge_disabled" {
-			t.Fatalf("expected escalation external_auto_merge_disabled, got %+v", res)
+		if res.Outcome != "ESCALATED" || res.Reason != "disallowed_external_author" {
+			t.Fatalf("expected escalation disallowed_external_author, got %+v", res)
 		}
 	})
 
