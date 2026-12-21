@@ -8,6 +8,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Slot, usePathname, useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCallerIdentity } from '@/src/api/queries';
 import { CellSwitcher } from '@/src/components/CellSwitcher';
 import { QrPairModal } from '@/src/components/QrPairModal';
@@ -33,6 +34,11 @@ export default function TabsLayout() {
   const pathname = usePathname();
   const { width } = useWindowDimensions();
   const isWide = width >= 768;
+  const insets = useSafeAreaInsets();
+  const headerPaddingTop = Platform.OS === 'web' ? 10 : insets.top + 10;
+  const headerPaddingLeft = Platform.OS === 'web' ? 16 : Math.max(16, insets.left);
+  const headerPaddingRight = Platform.OS === 'web' ? 16 : Math.max(16, insets.right);
+  const tabBarPaddingBottom = Platform.OS === 'web' ? 10 : Math.max(insets.bottom, 12);
 
   const activeCell = useSessionStore((s) => s.getActiveCell());
   const { data: identity } = useCallerIdentity();
@@ -43,7 +49,13 @@ export default function TabsLayout() {
       <View
         style={[
           styles.header,
-          { backgroundColor: theme.surface, borderBottomColor: theme.border },
+          {
+            backgroundColor: theme.surface,
+            borderBottomColor: theme.border,
+            paddingTop: headerPaddingTop,
+            paddingLeft: headerPaddingLeft,
+            paddingRight: headerPaddingRight,
+          },
         ]}
       >
         <View style={styles.headerLeft}>
@@ -128,7 +140,14 @@ export default function TabsLayout() {
       {!isWide ? (
         <View
           accessibilityRole="tablist"
-          style={[styles.tabBar, { backgroundColor: theme.surface, borderTopColor: theme.border }]}
+          style={[
+            styles.tabBar,
+            {
+              backgroundColor: theme.surface,
+              borderTopColor: theme.border,
+              paddingBottom: tabBarPaddingBottom,
+            },
+          ]}
         >
           {NAV_ITEMS.map((item) => {
             const active = pathname === item.match || pathname.startsWith(`${item.match}/`);
@@ -163,8 +182,7 @@ const styles = StyleSheet.create({
   },
   header: {
     minHeight: 56,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingBottom: 10,
     borderBottomWidth: 1,
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -241,8 +259,7 @@ const styles = StyleSheet.create({
   tabBar: {
     flexDirection: 'row',
     borderTopWidth: 1,
-    paddingVertical: 10,
-    paddingBottom: Platform.OS === 'ios' ? 20 : 10,
+    paddingTop: 10,
   },
   tabItem: {
     flex: 1,

@@ -38,7 +38,12 @@ make app-web-e2e
 CONVERGE_ASSOCIATED_DOMAIN=events.example.com \
   CONVERGE_IOS_BUNDLE_ID=com.example.converge \
   npx --prefix app expo prebuild --platform ios --clean --no-install
-cd app/ios && pod install
+cd app/ios && LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 pod install
+
+# On Xcode 26.3 / Swift 6.2 against expo-modules-core 57.0.26, override SWIFT_VERSION=5.0:
+# xcodebuild -workspace Converge.xcworkspace -scheme Converge -configuration Release \
+#   -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+#   CODE_SIGNING_ALLOWED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES SWIFT_VERSION=5.0 build
 
 # Local signed/internal binary build (no cloud OTA)
 npx eas-cli build --local --profile preview --platform ios
