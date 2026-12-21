@@ -175,11 +175,18 @@ type Activities struct {
 	MissionIndex             index.MissionIndex
 	MissionStream            index.MissionStreamBroker
 	Milestones               MilestoneNotifier
+	Verifiers                []converge.ProofVerifier
+	ScopeExceptions          []converge.ScopeExceptionEvaluator
+	SoakVerifiers            []converge.SoakVerifier
+	ShadowOutcomeResolver    func(ctx context.Context, rec index.RunRecord) (humanPositive bool, ok bool, err error)
 	OnAudit                  func(rec AuditRecord)
 	OnAutoMergeDenial        func(reason string)
 	OnSandboxComplete        func(res converge.SandboxResult, err error)
 	OnJanitorSweep           func(sweep string, res JanitorSweepResult, err error)
 	OnDraftOpened            func(repoPath, changeID, workflowID string)
+	OnShadowDecision         func(outcome string)
+	OnShadowCalibration      func(classification string)
+	OnVerifierOutcome        func(verifier, outcome string, durSec float64)
 	SandboxHeartbeatInterval time.Duration
 }
 

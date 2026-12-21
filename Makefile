@@ -32,7 +32,8 @@ tla:
 		$(TLA_DIR)/FactoryControlPlane_retry.cfg \
 		$(TLA_DIR)/FactoryControlPlane_pause_steer.cfg \
 		$(TLA_DIR)/FactoryControlPlane_multi_safety.cfg \
-		$(TLA_DIR)/FactoryControlPlane_train_liveness.cfg; do \
+		$(TLA_DIR)/FactoryControlPlane_train_liveness.cfg \
+		$(TLA_DIR)/FactoryControlPlane_external_adopt.cfg; do \
 		echo "=== TLC: $$cfg ==="; \
 		tlc -workers auto -metadir "$$tmpdir" -config "$$cfg" $(TLA_SPEC); \
 	done; \

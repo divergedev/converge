@@ -44,17 +44,38 @@ const (
 	VerdictChangesRequested ReviewVerdict = "CHANGES_REQUESTED"
 )
 
+// ChangeOrigin identifies whether a change request was created by Converge or adopted externally.
+type ChangeOrigin string
+
+const (
+	OriginFactory  ChangeOrigin = "factory"
+	OriginExternal ChangeOrigin = "external"
+)
+
+// ExternalAuthorRule classifies an allowed external automation author and whether
+// its edits are treated as deterministic (vs. requiring Policy.AllowLLMAutoMerge).
+type ExternalAuthorRule struct {
+	Username         string `json:"username"`
+	DeterministicBot bool   `json:"deterministicBot"`
+}
+
 // RepoPolicy defines per-repository automation and merge thresholds resolved via PolicyLoader.
 type RepoPolicy struct {
-	RepoPath              string
-	HighAssuranceExcluded bool
-	AllowAutoMerge        bool
-	AllowLLMAutoMerge     bool
-	MinConfidence         int
-	SandboxPreverifyCmd   string
-	AutoEscalateOnStuck   bool
-	ArchiveMode           string // "" | "linear" | "explore_then_refine" | "criterion_repair"
-	MaxParallelBuilders   int
+	RepoPath                 string
+	HighAssuranceExcluded    bool
+	AllowAutoMerge           bool
+	AllowLLMAutoMerge        bool
+	MinConfidence            int
+	SandboxPreverifyCmd      string
+	AutoEscalateOnStuck      bool
+	ArchiveMode              string // "" | "linear" | "explore_then_refine" | "criterion_repair"
+	MaxParallelBuilders      int
+	AllowExternalAutoMerge   bool
+	ExternalShadowMode       bool
+	AllowedExternalAuthors   []ExternalAuthorRule
+	RequiredCriteria         []string
+	ExternalRequiredCriteria []string
+	ExternalManagedLabel     string
 }
 
 // ValidateSandboxPreverifyCmd enforces that an optional in-sandbox pre-verify command
@@ -147,12 +168,14 @@ type CriterionProof struct {
 // ProofBundle binds verified execution evidence to exact Git commit SHAs.
 type ProofBundle struct {
 	RepoPath              string
+	Origin                ChangeOrigin
 	BaseSHA               string
 	MainBaseSHA           string
 	HeadSHA               string
 	CISourceSHA           string
 	CodemodOnly           bool
 	TouchedProtectedPaths bool
+	CommitAuthors         []string
 	Results               []CriterionProof
 	SpendCentsUSD         int
 	DataRegion            string
@@ -207,7 +230,31 @@ func EvaluateAutoMerge(in AutoMergeInput) MergeDecision {
 	if in.Policy.MinConfidence <= 0 {
 		return MergeDecision{Reason: "min_confidence_unconfigured"}
 	}
-	if !in.Proof.CodemodOnly && !in.Policy.AllowLLMAutoMerge {
+	if in.Proof.Origin == OriginExternal {
+		if !in.Policy.AllowExternalAutoMerge {
+			return MergeDecision{Reason: "external_auto_merge_disabled"}
+		}
+		if in.Policy.ExternalShadowMode {
+			return MergeDecision{Reason: "shadow_mode"}
+		}
+		if len(in.Proof.CommitAuthors) == 0 {
+			return MergeDecision{Reason: "missing_commit_authors"}
+		}
+		allDeterministic := true
+		for _, rawAuthor := range in.Proof.CommitAuthors {
+			author := strings.TrimSpace(rawAuthor)
+			rule, ok := matchExternalAuthor(author, in.Policy.AllowedExternalAuthors)
+			if !ok {
+				return MergeDecision{Reason: "disallowed_external_author"}
+			}
+			if !rule.DeterministicBot {
+				allDeterministic = false
+			}
+		}
+		if !allDeterministic && !in.Proof.CodemodOnly && !in.Policy.AllowLLMAutoMerge {
+			return MergeDecision{Reason: "llm_edits_require_human_review"}
+		}
+	} else if !in.Proof.CodemodOnly && !in.Policy.AllowLLMAutoMerge {
 		return MergeDecision{Reason: "llm_edits_require_human_review"}
 	}
 	if in.Proof.TouchedProtectedPaths {
@@ -216,10 +263,18 @@ func EvaluateAutoMerge(in AutoMergeInput) MergeDecision {
 	if len(in.Proof.Results) == 0 {
 		return MergeDecision{Reason: "missing_proof_results"}
 	}
+	proven := make(map[string]struct{}, len(in.Proof.Results))
 	for _, r := range in.Proof.Results {
 		if r.Status != ProofProven {
 			return MergeDecision{Reason: fmt.Sprintf("unproven_criterion:%s", r.CriterionID)}
 		}
+		proven[strings.TrimSpace(r.CriterionID)] = struct{}{}
+	}
+	if !hasAllRequiredCriteria(proven, in.Policy.RequiredCriteria) {
+		return MergeDecision{Reason: "missing_required_criterion"}
+	}
+	if in.Proof.Origin == OriginExternal && !hasAllRequiredCriteria(proven, in.Policy.ExternalRequiredCriteria) {
+		return MergeDecision{Reason: "missing_required_criterion"}
 	}
 	if in.Review.Verdict != VerdictApproved {
 		return MergeDecision{Reason: "review_not_approved"}
@@ -244,6 +299,32 @@ func EvaluateAutoMerge(in AutoMergeInput) MergeDecision {
 		return MergeDecision{Reason: "main_branch_drifted"}
 	}
 	return MergeDecision{Allowed: true, Reason: "allowed"}
+}
+
+func matchExternalAuthor(author string, rules []ExternalAuthorRule) (ExternalAuthorRule, bool) {
+	if author == "" {
+		return ExternalAuthorRule{}, false
+	}
+	for _, rule := range rules {
+		u := strings.TrimSpace(rule.Username)
+		if u != "" && strings.EqualFold(u, author) {
+			return rule, true
+		}
+	}
+	return ExternalAuthorRule{}, false
+}
+
+func hasAllRequiredCriteria(proven map[string]struct{}, required []string) bool {
+	for _, raw := range required {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := proven[id]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // NormalizeAutoMergeDenialReason validates and normalizes EvaluateAutoMerge denial reasons

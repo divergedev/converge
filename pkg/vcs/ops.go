@@ -30,62 +30,31 @@ type ChangeCommenter interface {
 }
 
 // StickyCommenter updates an existing bot-authored comment containing marker or creates a new one.
-type StickyCommenter interface {
-	UpsertStickyComment(ctx context.Context, repoPath, changeID, marker, body string) error
-}
+type StickyCommenter = converge.StickyCommenter
 
 // LabelAdder appends labels onto an existing pull/merge request without removing existing labels.
-type LabelAdder interface {
-	AddLabels(ctx context.Context, repoPath, changeID string, labels []string) error
-}
+type LabelAdder = converge.LabelAdder
 
 // ChangeApprover submits an approval bound to headSHA on a pull/merge request.
-type ChangeApprover interface {
-	ApproveChange(ctx context.Context, repoPath, changeID, headSHA string) error
-}
+type ChangeApprover = converge.ChangeApprover
 
 // MergeReadinessPoller waits until a change request reports mergeable state or timeout elapses.
-type MergeReadinessPoller interface {
-	WaitMergeable(ctx context.Context, repoPath, changeID, expectedHeadSHA string, timeout time.Duration) (bool, string, error)
-}
+type MergeReadinessPoller = converge.MergeReadinessPoller
 
 // CASRebaser triggers a server-side rebase guarded by expectedHeadSHA.
-type CASRebaser interface {
-	RebaseChangeWithCAS(ctx context.Context, repoPath, changeID, expectedHeadSHA string) (converge.RebaseResult, error)
-}
+type CASRebaser = converge.CASRebaser
 
 // BlobReader reads raw file contents at a specific Git ref from the VCS forge.
-type BlobReader interface {
-	GetFileAtRef(ctx context.Context, repoPath, ref, filePath string) ([]byte, error)
-}
+type BlobReader = converge.BlobReader
 
 // RevertCreator opens a revert merge/pull request targeting targetBranch.
-type RevertCreator interface {
-	CreateRevertChange(ctx context.Context, repoPath, commitSHA, targetBranch, reason string) (string, error)
-}
+type RevertCreator = converge.RevertCreator
 
 // ExternalChange describes an open external pull/merge request discovered via forge polling.
-type ExternalChange struct {
-	RepoPath      string   `json:"repoPath"`
-	ChangeID      string   `json:"changeId"`
-	Title         string   `json:"title"`
-	Description   string   `json:"description,omitempty"`
-	SourceBranch  string   `json:"sourceBranch"`
-	TargetBranch  string   `json:"targetBranch"`
-	HeadSHA       string   `json:"headSha"`
-	BaseSHA       string   `json:"baseSha,omitempty"`
-	Author        string   `json:"author"`
-	CommitAuthors []string `json:"commitAuthors,omitempty"`
-	Labels        []string `json:"labels,omitempty"`
-	WebURL        string   `json:"webUrl,omitempty"`
-	Draft         bool     `json:"draft,omitempty"`
-	UpdatedAt     string   `json:"updatedAt,omitempty"`
-}
+type ExternalChange = converge.ExternalChange
 
 // ExternalChangeLister discovers open external pull/merge requests authored by allowed accounts.
-type ExternalChangeLister interface {
-	ListOpenExternalChanges(ctx context.Context, groups []string, authors []string) ([]ExternalChange, error)
-}
+type ExternalChangeLister = converge.ExternalChangeEnumerator
 
 // PostChangeComment posts a review note on a GitLab merge request.
 func (g *GitLabProvider) PostChangeComment(ctx context.Context, repoPath, changeID, body string) error {

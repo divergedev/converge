@@ -19,6 +19,8 @@ const (
 	SignalCIResult = "converge.task.ci_result"
 	// SignalReviewVerdict delivers an independent judge decision to RepoTaskWorkflow.
 	SignalReviewVerdict = "converge.task.review_verdict"
+	// SignalHeadAdvanced notifies AdoptChangeWorkflow that the external change head SHA moved.
+	SignalHeadAdvanced = "converge.external.head_advanced"
 	// SignalAbort cancels an active RepoTaskWorkflow gracefully.
 	SignalAbort = "converge.task.abort"
 	// SignalTaskPause pauses an active RepoTaskWorkflow at a safe lease-free boundary.
@@ -97,6 +99,12 @@ type CIResultSignal struct {
 // ReviewVerdictSignal carries an independent judge verdict for a pull/merge request head SHA.
 type ReviewVerdictSignal struct {
 	Decision converge.ReviewDecision `json:"decision"`
+}
+
+// HeadAdvancedSignal notifies AdoptChangeWorkflow that an external PR/MR was pushed or rebased.
+type HeadAdvancedSignal struct {
+	NewHeadSHA string `json:"newHeadSha"`
+	NewBaseSHA string `json:"newBaseSha,omitempty"`
 }
 
 // AbortSignal requests graceful cancellation of a running task.

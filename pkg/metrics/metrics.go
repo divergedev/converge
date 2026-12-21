@@ -11,49 +11,60 @@ import (
 )
 
 var sandboxDurationBounds = []float64{10, 30, 60, 120, 300, 600, 1200, 1800}
+var verifierDurationBounds = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60}
 
 // Registry maintains thread-safe counters, gauges, and histograms exported in Prometheus text exposition format.
 type Registry struct {
 	Now func() time.Time
 
-	mu                     sync.Mutex
-	runOutcomes            map[string]int64
-	autoMergeDenials       map[string]int64
-	vcsRequests            map[string]int64
-	egressRequests         map[string]int64
-	llmTokens              map[string]int64
-	sandboxRuns            map[string]int64
-	sandboxDurationBuckets []int64
-	sandboxDurationSum     float64
-	sandboxDurationCount   int64
-	janitorSweeps          map[string]int64
-	janitorCleaned         map[string]int64
-	janitorLastSuccess     map[string]float64
-	previewActions         map[string]int64
-	graphCacheAgeSeconds     float64
-	graphCacheAgeSet         bool
-	graphSnapshotGeneratedAt time.Time
-	graphCacheRefresh        map[string]int64
-	graphSliceTruncated      int64
-	graphContextMissing      map[string]int64
+	mu                        sync.Mutex
+	runOutcomes               map[string]int64
+	autoMergeDenials          map[string]int64
+	vcsRequests               map[string]int64
+	egressRequests            map[string]int64
+	llmTokens                 map[string]int64
+	sandboxRuns               map[string]int64
+	sandboxDurationBuckets    []int64
+	sandboxDurationSum        float64
+	sandboxDurationCount      int64
+	janitorSweeps             map[string]int64
+	janitorCleaned            map[string]int64
+	janitorLastSuccess        map[string]float64
+	previewActions            map[string]int64
+	graphCacheAgeSeconds      float64
+	graphCacheAgeSet          bool
+	graphSnapshotGeneratedAt  time.Time
+	graphCacheRefresh         map[string]int64
+	graphSliceTruncated       int64
+	graphContextMissing       map[string]int64
+	externalShadowDecisions   map[string]int64
+	externalShadowCalibration map[string]int64
+	verifierOutcomes          map[string]int64
+	verifierDurationBuckets   []int64
+	verifierDurationSum       float64
+	verifierDurationCount     int64
 }
 
 // NewRegistry creates an initialized Prometheus metrics Registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		runOutcomes:            make(map[string]int64),
-		autoMergeDenials:       make(map[string]int64),
-		vcsRequests:            make(map[string]int64),
-		egressRequests:         make(map[string]int64),
-		llmTokens:              make(map[string]int64),
-		sandboxRuns:            make(map[string]int64),
-		sandboxDurationBuckets: make([]int64, len(sandboxDurationBounds)),
-		janitorSweeps:          make(map[string]int64),
-		janitorCleaned:         make(map[string]int64),
-		janitorLastSuccess:     make(map[string]float64),
-		previewActions:         make(map[string]int64),
-		graphCacheRefresh:      make(map[string]int64),
-		graphContextMissing:    make(map[string]int64),
+		runOutcomes:               make(map[string]int64),
+		autoMergeDenials:          make(map[string]int64),
+		vcsRequests:               make(map[string]int64),
+		egressRequests:            make(map[string]int64),
+		llmTokens:                 make(map[string]int64),
+		sandboxRuns:               make(map[string]int64),
+		sandboxDurationBuckets:    make([]int64, len(sandboxDurationBounds)),
+		janitorSweeps:             make(map[string]int64),
+		janitorCleaned:            make(map[string]int64),
+		janitorLastSuccess:        make(map[string]float64),
+		previewActions:            make(map[string]int64),
+		graphCacheRefresh:         make(map[string]int64),
+		graphContextMissing:       make(map[string]int64),
+		externalShadowDecisions:   make(map[string]int64),
+		externalShadowCalibration: make(map[string]int64),
+		verifierOutcomes:          make(map[string]int64),
+		verifierDurationBuckets:   make([]int64, len(verifierDurationBounds)),
 	}
 }
 
@@ -198,6 +209,47 @@ func (r *Registry) IncGraphContextMissing(source string) {
 	r.graphContextMissing[source]++
 }
 
+// IncExternalShadowDecision increments converge_external_shadow_decisions_total{outcome="..."}.
+func (r *Registry) IncExternalShadowDecision(outcome string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.externalShadowDecisions[outcome]++
+}
+
+// IncExternalShadowCalibration increments converge_external_shadow_calibration_total{classification="..."}.
+func (r *Registry) IncExternalShadowCalibration(classification string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.externalShadowCalibration[classification]++
+}
+
+// IncVerifierOutcome increments converge_verifier_outcomes_total{verifier="...",outcome="..."}.
+func (r *Registry) IncVerifierOutcome(verifier, outcome string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := verifier + "\x00" + outcome
+	r.verifierOutcomes[key]++
+}
+
+// ObserveVerifierDuration records a verifier execution duration in converge_verifier_duration_seconds.
+func (r *Registry) ObserveVerifierDuration(seconds float64) {
+	if seconds < 0 {
+		seconds = 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.verifierDurationBuckets) != len(verifierDurationBounds) {
+		r.verifierDurationBuckets = make([]int64, len(verifierDurationBounds))
+	}
+	for i, bound := range verifierDurationBounds {
+		if seconds <= bound {
+			r.verifierDurationBuckets[i]++
+		}
+	}
+	r.verifierDurationSum += seconds
+	r.verifierDurationCount++
+}
+
 // Render returns deterministic Prometheus text exposition output for all recorded metrics.
 func (r *Registry) Render() string {
 	r.mu.Lock()
@@ -220,6 +272,12 @@ func (r *Registry) Render() string {
 	graphRefreshSnap := copyMap(r.graphCacheRefresh)
 	graphTruncated := r.graphSliceTruncated
 	graphMissingSnap := copyMap(r.graphContextMissing)
+	shadowDecisionSnap := copyMap(r.externalShadowDecisions)
+	shadowCalSnap := copyMap(r.externalShadowCalibration)
+	verifierOutcomeSnap := copyMap(r.verifierOutcomes)
+	verBucketsSnap := append([]int64(nil), r.verifierDurationBuckets...)
+	verSumSnap := r.verifierDurationSum
+	verCountSnap := r.verifierDurationCount
 	r.mu.Unlock()
 
 	var b strings.Builder
@@ -251,6 +309,10 @@ func (r *Registry) Render() string {
 	b.WriteString("# TYPE converge_graph_slice_truncated_total counter\n")
 	fmt.Fprintf(&b, "converge_graph_slice_truncated_total %d\n", graphTruncated)
 	writeCounterSingleLabel(&b, "converge_graph_context_missing_total", "Missing context artifacts during staging or planning.", "source", graphMissingSnap)
+	writeCounterSingleLabel(&b, "converge_external_shadow_decisions_total", "External change shadow evaluation decisions partitioned by outcome.", "outcome", shadowDecisionSnap)
+	writeCounterSingleLabel(&b, "converge_external_shadow_calibration_total", "External change shadow calibration classifications.", "classification", shadowCalSnap)
+	writeCounterTwoLabels(&b, "converge_verifier_outcomes_total", "Composable proof verifier outcomes partitioned by verifier and outcome.", "verifier", "outcome", verifierOutcomeSnap)
+	writeHistogram(&b, "converge_verifier_duration_seconds", "Composable proof verifier execution duration in seconds.", verifierDurationBounds, verBucketsSnap, verSumSnap, verCountSnap)
 	return b.String()
 }
 

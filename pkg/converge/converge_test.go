@@ -250,3 +250,116 @@ func TestSandboxHeartbeatContext(t *testing.T) {
 		t.Fatalf("recorded phases = %v, want [Pending Active]", phases)
 	}
 }
+
+func validExternalAutoMergeInput() AutoMergeInput {
+	in := validAutoMergeInput()
+	in.Policy.AllowExternalAutoMerge = true
+	in.Policy.ExternalShadowMode = false
+	in.Policy.AllowedExternalAuthors = []ExternalAuthorRule{
+		{Username: "dep-bot", DeterministicBot: true},
+		{Username: "coding-agent", DeterministicBot: false},
+	}
+	in.Policy.RequiredCriteria = []string{"ci"}
+	in.Policy.ExternalRequiredCriteria = []string{"supply_chain_cooldown", "sbom_diff"}
+	in.Proof.Origin = OriginExternal
+	in.Proof.CodemodOnly = false
+	in.Proof.CommitAuthors = []string{"dep-bot"}
+	in.Proof.Results = []CriterionProof{
+		{CriterionID: "ci", ProofKind: "ci", Status: ProofProven},
+		{CriterionID: "supply_chain_cooldown", ProofKind: "depsdev", Status: ProofProven},
+		{CriterionID: "sbom_diff", ProofKind: "sbom", Status: ProofProven},
+	}
+	in.Review.AuthorActor = "dep-bot"
+	in.Review.ApproverActor = "reviewer-bot"
+	return in
+}
+
+func TestEvaluateAutoMerge_ExternalAndRequiredCriteria(t *testing.T) {
+	t.Run("allows deterministic external bot with required criteria", func(t *testing.T) {
+		got := EvaluateAutoMerge(validExternalAutoMergeInput())
+		if !got.Allowed {
+			t.Fatalf("expected allowed, got %+v", got)
+		}
+	})
+
+	t.Run("author match is case-insensitive", func(t *testing.T) {
+		in := validExternalAutoMergeInput()
+		in.Proof.CommitAuthors = []string{"DEP-BOT"}
+		got := EvaluateAutoMerge(in)
+		if !got.Allowed {
+			t.Fatalf("expected allowed with case-insensitive author, got %+v", got)
+		}
+	})
+
+	t.Run("allows non-deterministic external agent when AllowLLMAutoMerge enabled", func(t *testing.T) {
+		in := validExternalAutoMergeInput()
+		in.Proof.CommitAuthors = []string{"coding-agent"}
+		in.Policy.AllowLLMAutoMerge = true
+		got := EvaluateAutoMerge(in)
+		if !got.Allowed {
+			t.Fatalf("expected allowed with AllowLLMAutoMerge=true, got %+v", got)
+		}
+	})
+
+	cases := []struct {
+		name   string
+		mutate func(*AutoMergeInput)
+		reason string
+	}{
+		{
+			name: "factory missing required criterion",
+			mutate: func(in *AutoMergeInput) {
+				in.Proof.Origin = OriginFactory
+				in.Proof.CodemodOnly = true
+				in.Policy.RequiredCriteria = []string{"ci", "smoke"}
+			},
+			reason: "missing_required_criterion",
+		},
+		{
+			name:   "external auto merge disabled",
+			mutate: func(in *AutoMergeInput) { in.Policy.AllowExternalAutoMerge = false },
+			reason: "external_auto_merge_disabled",
+		},
+		{
+			name:   "external shadow mode denies merge",
+			mutate: func(in *AutoMergeInput) { in.Policy.ExternalShadowMode = true },
+			reason: "shadow_mode",
+		},
+		{
+			name:   "external missing commit authors",
+			mutate: func(in *AutoMergeInput) { in.Proof.CommitAuthors = nil },
+			reason: "missing_commit_authors",
+		},
+		{
+			name:   "external disallowed author",
+			mutate: func(in *AutoMergeInput) { in.Proof.CommitAuthors = []string{"dep-bot", "random-human"} },
+			reason: "disallowed_external_author",
+		},
+		{
+			name:   "external non-deterministic author blocked without AllowLLMAutoMerge",
+			mutate: func(in *AutoMergeInput) { in.Proof.CommitAuthors = []string{"dep-bot", "coding-agent"} },
+			reason: "llm_edits_require_human_review",
+		},
+		{
+			name: "external missing external required criterion",
+			mutate: func(in *AutoMergeInput) {
+				in.Proof.Results = []CriterionProof{
+					{CriterionID: "ci", ProofKind: "ci", Status: ProofProven},
+					{CriterionID: "supply_chain_cooldown", ProofKind: "depsdev", Status: ProofProven},
+				}
+			},
+			reason: "missing_required_criterion",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := validExternalAutoMergeInput()
+			tc.mutate(&in)
+			got := EvaluateAutoMerge(in)
+			if got.Allowed || got.Reason != tc.reason {
+				t.Fatalf("got %+v, want Allowed=false Reason=%q", got, tc.reason)
+			}
+		})
+	}
+}

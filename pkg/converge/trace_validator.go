@@ -39,6 +39,10 @@ type transitionRule struct {
 
 var controlPlaneRules = map[string]transitionRule{
 	"StartBuild":              {from: []string{"INIT"}, to: "BUILDING"},
+	"AdoptExternalMR":         {from: []string{"INIT"}, to: "PUBLISHED"},
+	"RecordExternalCIPass":    {from: []string{"PUBLISHED"}, to: "PUBLISHED"},
+	"VerifyProofs":            {from: []string{"PUBLISHED"}, to: "PUBLISHED"},
+	"RecordShadowDecision":    {from: []string{"PUBLISHED"}, to: "SHADOW_EVALUATED"},
 	"RetryBuild":              {from: []string{"VERIFYING", "PUBLISHED"}, to: "BUILDING"},
 	"PreemptSteer":            {from: []string{"BUILDING", "VERIFYING", "PUBLISHED"}, to: "BUILDING"},
 	"FinishBuildAndTriggerCI": {from: []string{"BUILDING"}, to: "VERIFYING"},
@@ -83,9 +87,11 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 	var mergeEpoch uint64
 	reviewRecorded := false
 	activeBuilders := 0
+	isExternal := false
+	criteriaVerified := false
 
 	for i, ev := range events {
-		if state == "MERGED" || state == "CANCELLED" {
+		if state == "MERGED" || state == "CANCELLED" || state == "SHADOW_EVALUATED" {
 			return fmt.Errorf("event %d (%s): transition attempted from terminal state %s", i, ev.Action, state)
 		}
 
@@ -140,6 +146,12 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 			if ev.Epoch == 0 || ev.Epoch != publishEpoch {
 				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, publishEpoch)
 			}
+		case "AdoptExternalMR":
+			isExternal = true
+			criteriaVerified = false
+			reviewRecorded = false
+		case "VerifyProofs":
+			criteriaVerified = true
 		case "BeginCleanRebase", "BeginPromoteCellReplace":
 			if ev.Epoch == 0 {
 				return fmt.Errorf("event %d (%s): lease epoch must be > 0", i, ev.Action)
@@ -147,6 +159,7 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 			publishEpoch = ev.Epoch
 			mergeEpoch = 0
 			reviewRecorded = false
+			criteriaVerified = false
 		case "CommitCleanRebase":
 			if ev.Epoch == 0 || ev.Epoch != publishEpoch {
 				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, publishEpoch)
@@ -157,11 +170,17 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 			if ev.Epoch == 0 {
 				return fmt.Errorf("event %d (%s): lease epoch must be > 0", i, ev.Action)
 			}
+			if isExternal && !criteriaVerified {
+				return fmt.Errorf("event %d (%s): BeginAutoMerge before VerifyProofs", i, ev.Action)
+			}
 			if !reviewRecorded {
 				return fmt.Errorf("event %d (%s): BeginAutoMerge before RecordReview", i, ev.Action)
 			}
 			mergeEpoch = ev.Epoch
 		case "CommitAutoMerge":
+			if isExternal && !criteriaVerified {
+				return fmt.Errorf("event %d (%s): CommitAutoMerge without prior VerifyProofs", i, ev.Action)
+			}
 			if !reviewRecorded {
 				return fmt.Errorf("event %d (%s): CommitAutoMerge without prior RecordReview", i, ev.Action)
 			}
@@ -169,6 +188,9 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, mergeEpoch)
 			}
 		case "ZombieCommitAutoMerge":
+			if isExternal && !criteriaVerified {
+				return fmt.Errorf("event %d (%s): ZombieCommitAutoMerge without prior VerifyProofs", i, ev.Action)
+			}
 			if !reviewRecorded {
 				return fmt.Errorf("event %d (%s): ZombieCommitAutoMerge without prior RecordReview", i, ev.Action)
 			}

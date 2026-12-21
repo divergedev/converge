@@ -1,0 +1,355 @@
+package workflows
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/testsuite"
+
+	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/converge"
+)
+
+func baseAdoptInput() AdoptChangeInput {
+	return AdoptChangeInput{
+		RepoPath:      "org/svc",
+		ChangeID:      "42",
+		Title:         "chore(deps): update foo to v1.2.4",
+		SourceBranch:  "renovate/foo",
+		TargetBranch:  "main",
+		BaseSHA:       "main-1",
+		HeadSHA:       "head-1",
+		Author:        "dep-bot",
+		CommitAuthors: []string{"dep-bot"},
+		EffectiveTier: converge.AutonomyTier0Automated,
+		Order: converge.WorkOrder{
+			RunID:          "adopt-org-svc-mr-42",
+			Tier:           converge.AutonomyTier0Automated,
+			Priority:       converge.PriorityP1Fleet,
+			Team:           "platform",
+			AllowAutoMerge: true,
+			DataRegion:     "us",
+		},
+		PollInterval:       5 * time.Second,
+		MaxWait:            time.Minute,
+		LiveControlEnabled: true,
+	}
+}
+
+func baseAdoptPolicy(shadow bool) converge.RepoPolicy {
+	return converge.RepoPolicy{
+		RepoPath:                 "org/svc",
+		AllowAutoMerge:           true,
+		AllowExternalAutoMerge:   true,
+		ExternalShadowMode:       shadow,
+		MinConfidence:            5,
+		AllowedExternalAuthors:   []converge.ExternalAuthorRule{{Username: "dep-bot", DeterministicBot: true}},
+		RequiredCriteria:         []string{"ci_monotonic"},
+		ExternalRequiredCriteria: []string{"supply_chain_cooldown"},
+		ExternalManagedLabel:     "converge-managed",
+	}
+}
+
+func provenExternalVerifiers() activities.RunExternalVerifiersResult {
+	return activities.RunExternalVerifiersResult{
+		Results: []converge.CriterionProof{
+			{CriterionID: "ci_monotonic", ProofKind: "ci_monotonic", Status: converge.ProofProven},
+			{CriterionID: "supply_chain_cooldown", ProofKind: "depsdev", Status: converge.ProofProven},
+		},
+	}
+}
+
+func registerAdoptNoOpSideEffects(env *testsuite.TestWorkflowEnvironment, actRef *activities.Activities) {
+	env.OnActivity(actRef.ValidateRepoRegion, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordTraceEvent, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.UpsertRunSnapshot, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.AddChangeLabels, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.UpsertStickyReceipt, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordShadowDecision, mock.Anything, mock.Anything).Return(nil)
+}
+
+func TestAdoptChangeWorkflowID(t *testing.T) {
+	got := AdoptChangeWorkflowID("Org/SubGroup/Svc-A", "99")
+	if got != "adopt-org-subgroup-svc-a-mr-99" {
+		t.Fatalf("unexpected workflow ID: %q", got)
+	}
+}
+
+func TestAdoptChangeWorkflow_ShadowMode(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	var actRef *activities.Activities
+	registerAdoptNoOpSideEffects(env, actRef)
+
+	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(baseAdoptPolicy(true), nil)
+	env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Return(provenExternalVerifiers(), nil)
+	env.OnActivity(actRef.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{
+		CIFinished:        true,
+		CIGreen:           true,
+		HasReviewDecision: true,
+		LiveMergeState:    converge.MergeState{ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1"},
+		Review: converge.ReviewDecision{
+			Verdict:         converge.VerdictApproved,
+			ApprovedSHA:     "head-1",
+			AuthorActor:     "dep-bot",
+			ApproverActor:   "reviewer-bot",
+			MergeConfidence: 5,
+		},
+	}, nil)
+	env.OnActivity(actRef.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1",
+	}, nil)
+
+	var approved, merged, bodyUpdated, sandboxed atomic.Int32
+	env.OnActivity(actRef.ApproveExternalChange, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) { approved.Add(1) }).Return(nil).Maybe()
+	env.OnActivity(actRef.AtomicMerge, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) { merged.Add(1) }).Return(nil).Maybe()
+	env.OnActivity(actRef.UpdateChangeBody, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) { bodyUpdated.Add(1) }).Return(nil).Maybe()
+	env.OnActivity(actRef.ExecuteSandbox, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) { sandboxed.Add(1) }).Return(converge.SandboxResult{}, nil).Maybe()
+
+	env.ExecuteWorkflow(AdoptChangeWorkflow, baseAdoptInput())
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res AdoptChangeResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "SHADOW_EVALUATED" || res.ShadowDecision != "would_auto_merge" {
+		t.Fatalf("unexpected shadow result: %+v", res)
+	}
+	if approved.Load() != 0 || merged.Load() != 0 || bodyUpdated.Load() != 0 || sandboxed.Load() != 0 {
+		t.Fatalf("shadow mode must never approve/merge/overwrite/sandbox: approved=%d merged=%d body=%d sandbox=%d",
+			approved.Load(), merged.Load(), bodyUpdated.Load(), sandboxed.Load())
+	}
+}
+
+func wireAdoptLeaseGrantCallbacks(env *testsuite.TestWorkflowEnvironment) {
+	var epoch atomic.Uint64
+	env.OnSignalExternalWorkflow(
+		mock.Anything, mock.Anything, mock.Anything, SignalAcquireLease, mock.Anything,
+	).Return(func(_, _, _, _ string, arg interface{}) error {
+		sig := arg.(LeaseAcquireSignal)
+		e := epoch.Add(1)
+		env.RegisterDelayedCallback(func() {
+			env.SignalWorkflow(SignalLeaseGranted, LeaseGrant{
+				RepoPath: "org/svc",
+				Epoch:    e,
+				Purpose:  sig.Purpose,
+			})
+		}, 10*time.Millisecond)
+		return nil
+	})
+	env.OnSignalExternalWorkflow(
+		mock.Anything, mock.Anything, mock.Anything, SignalReleaseLease, mock.Anything,
+	).Return(nil)
+}
+
+func TestAdoptChangeWorkflow_LiveAutoMergeHappyPath(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(RepoWriteLeaseWorkflow)
+	var actRef *activities.Activities
+	registerAdoptNoOpSideEffects(env, actRef)
+
+	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(baseAdoptPolicy(false), nil)
+	env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Return(provenExternalVerifiers(), nil)
+	env.OnActivity(actRef.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(actRef.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{
+		CIFinished:        true,
+		CIGreen:           true,
+		HasReviewDecision: true,
+		LiveMergeState:    converge.MergeState{ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1"},
+		Review: converge.ReviewDecision{
+			Verdict:         converge.VerdictApproved,
+			ApprovedSHA:     "head-1",
+			AuthorActor:     "dep-bot",
+			ApproverActor:   "reviewer-bot",
+			MergeConfidence: 5,
+		},
+	}, nil)
+	env.OnActivity(actRef.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1",
+	}, nil)
+	env.OnActivity(actRef.ApproveExternalChange, mock.Anything, mock.Anything).Return(nil).Once()
+	env.OnActivity(actRef.WaitChangeMergeable, mock.Anything, mock.Anything).Return(activities.WaitChangeMergeableResult{Ready: true, Status: "mergeable"}, nil).Once()
+	env.OnActivity(actRef.EnsureRepoLease, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.AtomicMerge, mock.Anything, mock.Anything).Return(nil).Once()
+
+	wireAdoptLeaseGrantCallbacks(env)
+
+	env.ExecuteWorkflow(AdoptChangeWorkflow, baseAdoptInput())
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res AdoptChangeResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "MERGED" || res.Reason != "allowed" {
+		t.Fatalf("unexpected live merge result: %+v", res)
+	}
+}
+
+func TestAdoptChangeWorkflow_HeadAdvancedInvalidationAndRebase(t *testing.T) {
+	t.Run("SignalHeadAdvanced resets verification and merges new head", func(t *testing.T) {
+		var suite testsuite.WorkflowTestSuite
+		env := suite.NewTestWorkflowEnvironment()
+		var actRef *activities.Activities
+		registerAdoptNoOpSideEffects(env, actRef)
+
+		env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(baseAdoptPolicy(false), nil)
+		var verifyCalls atomic.Int32
+		env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) {
+			verifyCalls.Add(1)
+		}).Return(provenExternalVerifiers(), nil)
+		env.OnActivity(actRef.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+		env.OnActivity(actRef.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{}, nil)
+		env.OnActivity(actRef.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+			ChangeHeadSHA: "head-2", CISourceSHA: "head-2", LiveMainHeadSHA: "main-1",
+		}, nil)
+		env.OnActivity(actRef.ApproveExternalChange, mock.Anything, mock.Anything).Return(nil).Once()
+		env.OnActivity(actRef.WaitChangeMergeable, mock.Anything, mock.Anything).Return(activities.WaitChangeMergeableResult{Ready: true, Status: "mergeable"}, nil).Once()
+		env.OnActivity(actRef.EnsureRepoLease, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(actRef.AtomicMerge, mock.Anything, mock.Anything).Return(nil).Once()
+
+		wireAdoptLeaseGrantCallbacks(env)
+
+		env.RegisterDelayedCallback(func() {
+			env.SignalWorkflow(SignalCIResult, CIResultSignal{HeadSHA: "head-1", SourceSHA: "head-1", Passed: true})
+			env.SignalWorkflow(SignalHeadAdvanced, HeadAdvancedSignal{NewHeadSHA: "head-2"})
+		}, time.Second)
+		env.RegisterDelayedCallback(func() {
+			env.SignalWorkflow(SignalCIResult, CIResultSignal{HeadSHA: "head-2", SourceSHA: "head-2", Passed: true})
+			env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{Decision: converge.ReviewDecision{
+				Verdict: converge.VerdictApproved, ApprovedSHA: "head-2", AuthorActor: "dep-bot", ApproverActor: "reviewer-bot", MergeConfidence: 5,
+			}})
+		}, 2*time.Second)
+
+		env.ExecuteWorkflow(AdoptChangeWorkflow, baseAdoptInput())
+		var res AdoptChangeResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome != "MERGED" || res.HeadSHA != "head-2" || verifyCalls.Load() < 2 {
+			t.Fatalf("expected re-verify and merge on head-2, got %+v verifyCalls=%d", res, verifyCalls.Load())
+		}
+	})
+
+	t.Run("main_branch_drifted triggers CAS rebase and re-verifies", func(t *testing.T) {
+		var suite testsuite.WorkflowTestSuite
+		env := suite.NewTestWorkflowEnvironment()
+		var actRef *activities.Activities
+		registerAdoptNoOpSideEffects(env, actRef)
+
+		env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(baseAdoptPolicy(false), nil)
+		env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Return(provenExternalVerifiers(), nil)
+		env.OnActivity(actRef.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+
+		var pollCalls atomic.Int32
+		env.OnActivity(actRef.PollChangeStatus, mock.Anything, mock.Anything).Return(
+			func(_ context.Context, _ activities.PollChangeStatusRequest) (activities.ChangeStatusResult, error) {
+				if pollCalls.Add(1) == 1 {
+					return activities.ChangeStatusResult{
+						CIFinished: true, CIGreen: true, HasReviewDecision: true,
+						LiveMergeState: converge.MergeState{ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-2"},
+						Review:         converge.ReviewDecision{Verdict: converge.VerdictApproved, ApprovedSHA: "head-1", AuthorActor: "dep-bot", ApproverActor: "reviewer-bot", MergeConfidence: 5},
+					}, nil
+				}
+				return activities.ChangeStatusResult{
+					CIFinished: true, CIGreen: true, HasReviewDecision: true,
+					LiveMergeState: converge.MergeState{ChangeHeadSHA: "head-2", CISourceSHA: "head-2", LiveMainHeadSHA: "main-2"},
+					Review:         converge.ReviewDecision{Verdict: converge.VerdictApproved, ApprovedSHA: "head-2", AuthorActor: "dep-bot", ApproverActor: "reviewer-bot", MergeConfidence: 5},
+				}, nil
+			})
+		var liveCalls atomic.Int32
+		env.OnActivity(actRef.GetLiveMergeState, mock.Anything, mock.Anything).Return(
+			func(_ context.Context, _ activities.PollChangeStatusRequest) (converge.MergeState, error) {
+				if liveCalls.Add(1) == 1 {
+					return converge.MergeState{ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-2"}, nil
+				}
+				return converge.MergeState{ChangeHeadSHA: "head-2", CISourceSHA: "head-2", LiveMainHeadSHA: "main-2"}, nil
+			})
+		env.OnActivity(actRef.RebaseExternalChange, mock.Anything, mock.Anything).Return(converge.RebaseResult{
+			Rebased: true, NewHeadSHA: "head-2", NewMainSHA: "main-2",
+		}, nil).Once()
+		env.OnActivity(actRef.ApproveExternalChange, mock.Anything, mock.Anything).Return(nil).Once()
+		env.OnActivity(actRef.WaitChangeMergeable, mock.Anything, mock.Anything).Return(activities.WaitChangeMergeableResult{Ready: true, Status: "mergeable"}, nil).Once()
+		env.OnActivity(actRef.EnsureRepoLease, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(actRef.AtomicMerge, mock.Anything, mock.Anything).Return(nil).Once()
+
+		wireAdoptLeaseGrantCallbacks(env)
+
+		env.ExecuteWorkflow(AdoptChangeWorkflow, baseAdoptInput())
+		var res AdoptChangeResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome != "MERGED" || res.Rebases != 1 || res.HeadSHA != "head-2" {
+			t.Fatalf("expected 1 rebase and merge on head-2, got %+v", res)
+		}
+	})
+}
+
+func TestAdoptChangeWorkflow_EscalationAndControlFlagDrain(t *testing.T) {
+	t.Run("policy denial escalates without approving or merging", func(t *testing.T) {
+		var suite testsuite.WorkflowTestSuite
+		env := suite.NewTestWorkflowEnvironment()
+		var actRef *activities.Activities
+		registerAdoptNoOpSideEffects(env, actRef)
+
+		pol := baseAdoptPolicy(false)
+		pol.AllowExternalAutoMerge = false
+		env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(pol, nil)
+		env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Return(provenExternalVerifiers(), nil)
+		env.OnActivity(actRef.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+		env.OnActivity(actRef.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{
+			CIFinished: true, CIGreen: true, HasReviewDecision: true,
+			LiveMergeState: converge.MergeState{ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1"},
+			Review:         converge.ReviewDecision{Verdict: converge.VerdictApproved, ApprovedSHA: "head-1", AuthorActor: "dep-bot", ApproverActor: "reviewer-bot", MergeConfidence: 5},
+		}, nil)
+		env.OnActivity(actRef.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+			ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1",
+		}, nil)
+
+		env.ExecuteWorkflow(AdoptChangeWorkflow, baseAdoptInput())
+		var res AdoptChangeResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome != "ESCALATED" || res.Reason != "external_auto_merge_disabled" {
+			t.Fatalf("expected escalation external_auto_merge_disabled, got %+v", res)
+		}
+	})
+
+	t.Run("AutoMergePaused escalates cleanly before merge", func(t *testing.T) {
+		var suite testsuite.WorkflowTestSuite
+		env := suite.NewTestWorkflowEnvironment()
+		var actRef *activities.Activities
+		registerAdoptNoOpSideEffects(env, actRef)
+
+		env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(baseAdoptPolicy(false), nil)
+		env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Return(provenExternalVerifiers(), nil)
+		env.OnActivity(actRef.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{AutoMergePaused: true}, nil)
+		env.OnActivity(actRef.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{
+			CIFinished: true, CIGreen: true, HasReviewDecision: true,
+			LiveMergeState: converge.MergeState{ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1"},
+			Review:         converge.ReviewDecision{Verdict: converge.VerdictApproved, ApprovedSHA: "head-1", AuthorActor: "dep-bot", ApproverActor: "reviewer-bot", MergeConfidence: 5},
+		}, nil)
+		env.OnActivity(actRef.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+			ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1",
+		}, nil)
+
+		env.ExecuteWorkflow(AdoptChangeWorkflow, baseAdoptInput())
+		var res AdoptChangeResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome != "ESCALATED" || res.Reason != "auto_merge_paused" {
+			t.Fatalf("expected auto_merge_paused escalation, got %+v", res)
+		}
+	})
+}

@@ -144,3 +144,33 @@ func TestRegistry_GraphMetricsAndDynamicAge(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistry_ExternalAdoptionAndVerifierMetrics(t *testing.T) {
+	reg := NewRegistry()
+	reg.IncExternalShadowDecision("would_auto_merge")
+	reg.IncExternalShadowDecision("would_escalate")
+	reg.IncExternalShadowCalibration("tp")
+	reg.IncVerifierOutcome("depsdev", "proven")
+	reg.IncVerifierOutcome("sbomdiff", "failed")
+	reg.ObserveVerifierDuration(-1)
+	reg.ObserveVerifierDuration(0.4)
+	reg.ObserveVerifierDuration(90)
+
+	body := reg.Render()
+	for _, want := range []string{
+		`converge_external_shadow_decisions_total{outcome="would_auto_merge"} 1`,
+		`converge_external_shadow_decisions_total{outcome="would_escalate"} 1`,
+		`converge_external_shadow_calibration_total{classification="tp"} 1`,
+		`converge_verifier_outcomes_total{verifier="depsdev",outcome="proven"} 1`,
+		`converge_verifier_outcomes_total{verifier="sbomdiff",outcome="failed"} 1`,
+		`converge_verifier_duration_seconds_bucket{le="0.05"} 1`,
+		`converge_verifier_duration_seconds_bucket{le="0.5"} 2`,
+		`converge_verifier_duration_seconds_bucket{le="+Inf"} 3`,
+		`converge_verifier_duration_seconds_sum 90.4`,
+		`converge_verifier_duration_seconds_count 3`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing line %q in metrics output:\n%s", want, body)
+		}
+	}
+}

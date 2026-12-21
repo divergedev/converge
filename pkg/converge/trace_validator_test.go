@@ -224,3 +224,45 @@ func TestValidateControlPlaneTrace_AttemptArchiveActions(t *testing.T) {
 		t.Fatalf("expected no active candidate builder error, got %v", err)
 	}
 }
+
+func TestValidateControlPlaneTrace_ExternalAdoption(t *testing.T) {
+	validExternal := []converge.TraceEvent{
+		{Action: "AdoptExternalMR", State: "PUBLISHED"},
+		{Action: "RecordExternalCIPass", State: "PUBLISHED"},
+		{Action: "VerifyProofs", State: "PUBLISHED"},
+		{Action: "RecordReview", State: "PUBLISHED"},
+		{Action: "BeginAutoMerge", State: "MERGING", Epoch: 1},
+		{Action: "CommitAutoMerge", State: "MERGED", Epoch: 1},
+	}
+	if err := converge.ValidateControlPlaneTrace(validExternal); err != nil {
+		t.Fatalf("expected valid external adoption trace, got %v", err)
+	}
+
+	shadowSeq := []converge.TraceEvent{
+		{Action: "AdoptExternalMR", State: "PUBLISHED"},
+		{Action: "VerifyProofs", State: "PUBLISHED"},
+		{Action: "RecordShadowDecision", State: "SHADOW_EVALUATED"},
+	}
+	if err := converge.ValidateControlPlaneTrace(shadowSeq); err != nil {
+		t.Fatalf("expected valid shadow trace, got %v", err)
+	}
+
+	missingVerify := []converge.TraceEvent{
+		{Action: "AdoptExternalMR", State: "PUBLISHED"},
+		{Action: "RecordExternalCIPass", State: "PUBLISHED"},
+		{Action: "RecordReview", State: "PUBLISHED"},
+		{Action: "BeginAutoMerge", State: "MERGING", Epoch: 1},
+	}
+	if err := converge.ValidateControlPlaneTrace(missingVerify); err == nil || !strings.Contains(err.Error(), "VerifyProofs") {
+		t.Fatalf("expected VerifyProofs error, got %v", err)
+	}
+
+	afterShadow := []converge.TraceEvent{
+		{Action: "AdoptExternalMR", State: "PUBLISHED"},
+		{Action: "RecordShadowDecision", State: "SHADOW_EVALUATED"},
+		{Action: "RecordReview", State: "PUBLISHED"},
+	}
+	if err := converge.ValidateControlPlaneTrace(afterShadow); err == nil || !strings.Contains(err.Error(), "terminal state") {
+		t.Fatalf("expected terminal state error after SHADOW_EVALUATED, got %v", err)
+	}
+}

@@ -1,6 +1,9 @@
 package converge
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // VCSProvider abstracts Git hosting mutations, live SHA reads, and atomic SHA-pinned merges
 // across pull-request and merge-request platforms (GitHub, GitLab, Gitea/Forgejo, etc.).
@@ -122,4 +125,97 @@ type BudgetRefresher interface {
 // or resumes outbound LLM egress for a run (HTTP 429 Retry-After: 5).
 type BudgetPauser interface {
 	SetRunPaused(ctx context.Context, runID string, paused bool) error
+}
+
+// VerificationContext supplies bounded metadata and Git SHA references to composable
+// proof verifiers without passing raw diffs through Temporal event histories.
+type VerificationContext struct {
+	RepoPath      string            `json:"repoPath"`
+	ChangeID      string            `json:"changeId"`
+	Origin        ChangeOrigin      `json:"origin"`
+	BaseSHA       string            `json:"baseSha"`
+	HeadSHA       string            `json:"headSha"`
+	TargetBranch  string            `json:"targetBranch,omitempty"`
+	Author        string            `json:"author,omitempty"`
+	CommitAuthors []string          `json:"commitAuthors,omitempty"`
+	ChangedFiles  []string          `json:"changedFiles,omitempty"`
+	Labels        []string          `json:"labels,omitempty"`
+	Metadata      map[string]string `json:"metadata,omitempty"`
+}
+
+// ProofVerifier evaluates deterministic or supply-chain acceptance criteria for a change head.
+type ProofVerifier interface {
+	Name() string
+	Verify(ctx context.Context, vc VerificationContext) ([]CriterionProof, error)
+}
+
+// ScopeExceptionEvaluator permits narrowly scoped, AST-verified exceptions for
+// specific protected files without disabling global protected-path enforcement.
+type ScopeExceptionEvaluator interface {
+	Name() string
+	AllowProtectedFile(ctx context.Context, vc VerificationContext, filePath string) (bool, *CriterionProof, error)
+}
+
+// SoakVerifier verifies post-merge health in a target environment for a merged commit SHA.
+type SoakVerifier interface {
+	Name() string
+	VerifySoak(ctx context.Context, repoPath, mergedSHA, environment string) (CriterionProof, error)
+}
+
+// StickyCommenter updates an existing bot-authored comment containing marker or creates a new one.
+type StickyCommenter interface {
+	UpsertStickyComment(ctx context.Context, repoPath, changeID, marker, body string) error
+}
+
+// LabelAdder appends labels onto an existing pull/merge request without removing existing labels.
+type LabelAdder interface {
+	AddLabels(ctx context.Context, repoPath, changeID string, labels []string) error
+}
+
+// ChangeApprover submits an approval bound to headSHA on a pull/merge request.
+type ChangeApprover interface {
+	ApproveChange(ctx context.Context, repoPath, changeID, headSHA string) error
+}
+
+// MergeReadinessPoller waits until a change request reports mergeable state or timeout elapses.
+type MergeReadinessPoller interface {
+	WaitMergeable(ctx context.Context, repoPath, changeID, expectedHeadSHA string, timeout time.Duration) (bool, string, error)
+}
+
+// CASRebaser triggers a server-side rebase guarded by expectedHeadSHA.
+type CASRebaser interface {
+	RebaseChangeWithCAS(ctx context.Context, repoPath, changeID, expectedHeadSHA string) (RebaseResult, error)
+}
+
+// BlobReader reads raw file contents at a specific Git ref from the VCS forge.
+type BlobReader interface {
+	GetFileAtRef(ctx context.Context, repoPath, ref, filePath string) ([]byte, error)
+}
+
+// RevertCreator opens a revert merge/pull request targeting targetBranch.
+type RevertCreator interface {
+	CreateRevertChange(ctx context.Context, repoPath, commitSHA, targetBranch, reason string) (string, error)
+}
+
+// ExternalChange describes an open external pull/merge request discovered via forge polling.
+type ExternalChange struct {
+	RepoPath      string   `json:"repoPath"`
+	ChangeID      string   `json:"changeId"`
+	Title         string   `json:"title"`
+	Description   string   `json:"description,omitempty"`
+	SourceBranch  string   `json:"sourceBranch"`
+	TargetBranch  string   `json:"targetBranch"`
+	HeadSHA       string   `json:"headSha"`
+	BaseSHA       string   `json:"baseSha,omitempty"`
+	Author        string   `json:"author"`
+	CommitAuthors []string `json:"commitAuthors,omitempty"`
+	Labels        []string `json:"labels,omitempty"`
+	WebURL        string   `json:"webUrl,omitempty"`
+	Draft         bool     `json:"draft,omitempty"`
+	UpdatedAt     string   `json:"updatedAt,omitempty"`
+}
+
+// ExternalChangeEnumerator discovers open external pull/merge requests authored by allowed accounts.
+type ExternalChangeEnumerator interface {
+	ListOpenExternalChanges(ctx context.Context, groups []string, authors []string) ([]ExternalChange, error)
 }
