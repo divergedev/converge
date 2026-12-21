@@ -486,6 +486,8 @@ func (g *GitLabProvider) GetChangeCommits(ctx context.Context, repoPath, changeI
 	return out, nil
 }
 
+const maxGitLabExternalChangesPages = 10
+
 // ListOpenExternalChanges lists open GitLab merge requests authored by authors across groups,
 // enriching each change with canonical CommitAuthors and DiffRefs.BaseSHA.
 func (g *GitLabProvider) ListOpenExternalChanges(ctx context.Context, groups []string, authors []string) ([]ExternalChange, error) {
@@ -498,66 +500,74 @@ func (g *GitLabProvider) ListOpenExternalChanges(ctx context.Context, groups []s
 
 	for _, grp := range g.effectiveGroups(groups) {
 		for _, author := range cleanAuthors {
-			endpoint := fmt.Sprintf(
-				"%s/api/v4/groups/%s/merge_requests?state=opened&author_username=%s&per_page=100",
-				g.baseURL,
-				url.PathEscape(grp),
-				url.QueryEscape(author),
-			)
-			var mrs []gitlabMRResp
-			if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &mrs); err != nil {
-				return out, err
-			}
-			for _, mr := range mrs {
-				repoPath := mrRepoPath(mr)
-				if repoPath == "" {
-					continue
-				}
-				changeID := strconv.FormatInt(mr.IID, 10)
-				key := repoPath + "!" + changeID
-				if _, dup := seen[key]; dup {
-					continue
-				}
-				seen[key] = struct{}{}
-
-				baseSHA := ""
-				if mr.DiffRefs != nil {
-					baseSHA = strings.TrimSpace(mr.DiffRefs.BaseSHA)
-				}
-				headSHA := strings.TrimSpace(mr.SHA)
-				if baseSHA == "" || headSHA == "" {
-					detailURL := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
-					var detail gitlabMRResp
-					if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, detailURL, g.headers(), nil, &detail); err == nil {
-						if headSHA == "" {
-							headSHA = strings.TrimSpace(detail.SHA)
-						}
-						if baseSHA == "" && detail.DiffRefs != nil {
-							baseSHA = strings.TrimSpace(detail.DiffRefs.BaseSHA)
-						}
-					}
-				}
-				commitAuthors, err := g.GetChangeCommits(ctx, repoPath, changeID)
+			for page := 1; page <= maxGitLabExternalChangesPages; page++ {
+				endpoint := fmt.Sprintf(
+					"%s/api/v4/groups/%s/merge_requests?state=opened&author_username=%s&per_page=100&page=%d",
+					g.baseURL,
+					url.PathEscape(grp),
+					url.QueryEscape(author),
+					page,
+				)
+				var mrs []gitlabMRResp
+				respHeaders, err := doJSONRequestWithHeaders(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &mrs)
 				if err != nil {
 					return out, err
 				}
-				isDraft := mr.Draft || strings.HasPrefix(strings.TrimSpace(mr.Title), "Draft:") || strings.HasPrefix(strings.TrimSpace(mr.Title), "WIP:")
-				out = append(out, ExternalChange{
-					RepoPath:      repoPath,
-					ChangeID:      changeID,
-					Title:         mr.Title,
-					Description:   mr.Description,
-					SourceBranch:  mr.SourceBranch,
-					TargetBranch:  mr.TargetBranch,
-					HeadSHA:       headSHA,
-					BaseSHA:       baseSHA,
-					Author:        mr.Author.Username,
-					CommitAuthors: commitAuthors,
-					Labels:        mr.Labels,
-					WebURL:        mr.WebURL,
-					Draft:         isDraft,
-					UpdatedAt:     mr.UpdatedAt,
-				})
+				for _, mr := range mrs {
+					repoPath := mrRepoPath(mr)
+					if repoPath == "" {
+						continue
+					}
+					changeID := strconv.FormatInt(mr.IID, 10)
+					key := repoPath + "!" + changeID
+					if _, dup := seen[key]; dup {
+						continue
+					}
+					seen[key] = struct{}{}
+
+					baseSHA := ""
+					if mr.DiffRefs != nil {
+						baseSHA = strings.TrimSpace(mr.DiffRefs.BaseSHA)
+					}
+					headSHA := strings.TrimSpace(mr.SHA)
+					if baseSHA == "" || headSHA == "" {
+						detailURL := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
+						var detail gitlabMRResp
+						if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, detailURL, g.headers(), nil, &detail); err == nil {
+							if headSHA == "" {
+								headSHA = strings.TrimSpace(detail.SHA)
+							}
+							if baseSHA == "" && detail.DiffRefs != nil {
+								baseSHA = strings.TrimSpace(detail.DiffRefs.BaseSHA)
+							}
+						}
+					}
+					commitAuthors, err := g.GetChangeCommits(ctx, repoPath, changeID)
+					if err != nil {
+						return out, err
+					}
+					isDraft := mr.Draft || strings.HasPrefix(strings.TrimSpace(mr.Title), "Draft:") || strings.HasPrefix(strings.TrimSpace(mr.Title), "WIP:")
+					out = append(out, ExternalChange{
+						RepoPath:      repoPath,
+						ChangeID:      changeID,
+						Title:         mr.Title,
+						Description:   mr.Description,
+						SourceBranch:  mr.SourceBranch,
+						TargetBranch:  mr.TargetBranch,
+						HeadSHA:       headSHA,
+						BaseSHA:       baseSHA,
+						Author:        mr.Author.Username,
+						CommitAuthors: commitAuthors,
+						Labels:        mr.Labels,
+						WebURL:        mr.WebURL,
+						Draft:         isDraft,
+						UpdatedAt:     mr.UpdatedAt,
+					})
+				}
+				nextPage := strings.TrimSpace(respHeaders.Get("X-Next-Page"))
+				if nextPage == "" || nextPage == "0" {
+					break
+				}
 			}
 		}
 	}

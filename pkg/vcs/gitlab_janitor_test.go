@@ -222,7 +222,7 @@ func TestGitLabJanitor_SkipsExternalManagedMRs(t *testing.T) {
 						"source_branch": "deps/bump-bar",
 						"created_at":    now.Add(-48 * time.Hour).Format(time.RFC3339),
 						"author":        map[string]string{"username": "someone"},
-						"labels":        []string{"converge-dep-managed"},
+						"labels":        []string{"converge-managed"},
 						"references":    map[string]string{"full": "platform/svc-b!302"},
 					},
 				})
@@ -240,7 +240,7 @@ func TestGitLabJanitor_SkipsExternalManagedMRs(t *testing.T) {
 						"source_branch": "deps/stale-bar",
 						"updated_at":    now.Add(-30 * 24 * time.Hour).Format(time.RFC3339),
 						"author":        map[string]string{"username": "someone"},
-						"labels":        []string{"converge-dep-managed"},
+						"labels":        []string{"converge-managed"},
 						"references":    map[string]string{"full": "platform/svc-d!402"},
 					},
 				})

@@ -52,18 +52,32 @@ func doJSONRequest(
 	reqBody interface{},
 	respOut interface{},
 ) error {
+	_, err := doJSONRequestWithHeaders(ctx, client, provider, method, endpoint, headers, reqBody, respOut)
+	return err
+}
+
+func doJSONRequestWithHeaders(
+	ctx context.Context,
+	client *http.Client,
+	provider string,
+	method string,
+	endpoint string,
+	headers map[string]string,
+	reqBody interface{},
+	respOut interface{},
+) (http.Header, error) {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
 		if err != nil {
-			return fmt.Errorf("marshal %s request: %w", provider, err)
+			return nil, fmt.Errorf("marshal %s request: %w", provider, err)
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
 	if err != nil {
-		return fmt.Errorf("build %s request: %w", provider, err)
+		return nil, fmt.Errorf("build %s request: %w", provider, err)
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
@@ -74,24 +88,24 @@ func doJSONRequest(
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s request failed: %w", provider, err)
+		return nil, fmt.Errorf("%s request failed: %w", provider, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return fmt.Errorf("read %s response: %w", provider, err)
+		return nil, fmt.Errorf("read %s response: %w", provider, err)
 	}
 
 	if resp.StatusCode == http.StatusConflict {
-		return &APIError{
+		return nil, &APIError{
 			Provider:   provider,
 			StatusCode: resp.StatusCode,
 			Message:    strings.TrimSpace(string(rawResp)),
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &APIError{
+		return nil, &APIError{
 			Provider:   provider,
 			StatusCode: resp.StatusCode,
 			Message:    strings.TrimSpace(string(rawResp)),
@@ -99,8 +113,8 @@ func doJSONRequest(
 	}
 	if respOut != nil && len(bytes.TrimSpace(rawResp)) > 0 {
 		if err := json.Unmarshal(rawResp, respOut); err != nil {
-			return fmt.Errorf("decode %s response: %w", provider, err)
+			return nil, fmt.Errorf("decode %s response: %w", provider, err)
 		}
 	}
-	return nil
+	return resp.Header, nil
 }

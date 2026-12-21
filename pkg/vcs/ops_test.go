@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -418,7 +419,7 @@ func TestGitLabOps_AsyncRebaseRevertNormalizerAndExtensions(t *testing.T) {
 	if err := gl.ApproveChange(t.Context(), "org/svc", "12", "head-old"); err != nil || approvedSHA != "head-old" {
 		t.Fatalf("unexpected ApproveChange: sha=%q err=%v", approvedSHA, err)
 	}
-	if err := gl.AddLabels(t.Context(), "org/svc", "12", []string{"converge-dep-managed", "auto"}); err != nil || addedLabels != "converge-dep-managed,auto" {
+	if err := gl.AddLabels(t.Context(), "org/svc", "12", []string{"converge-managed", "auto"}); err != nil || addedLabels != "converge-managed,auto" {
 		t.Fatalf("unexpected AddLabels: %q err=%v", addedLabels, err)
 	}
 	waitPolls = 0
@@ -431,4 +432,120 @@ func TestGitLabOps_AsyncRebaseRevertNormalizerAndExtensions(t *testing.T) {
 	if err != nil || len(ext) != 1 || ext[0].BaseSHA != "base-1" || len(ext[0].CommitAuthors) != 1 || ext[0].CommitAuthors[0] != "dep-bot@example.com" {
 		t.Fatalf("unexpected ListOpenExternalChanges: %+v err=%v", ext, err)
 	}
+}
+
+func TestGitLabListOpenExternalChanges_Pagination(t *testing.T) {
+	t.Run("follows X-Next-Page and deduplicates", func(t *testing.T) {
+		var requestedPages []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/groups/org/merge_requests":
+				if got := r.URL.Query().Get("per_page"); got != "100" {
+					t.Errorf("expected per_page=100, got %q", got)
+				}
+				page := r.URL.Query().Get("page")
+				requestedPages = append(requestedPages, page)
+				switch page {
+				case "1":
+					w.Header().Set("X-Next-Page", "2")
+					_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+						{
+							"iid":           1,
+							"title":         "mr-1",
+							"source_branch": "deps/1",
+							"target_branch": "main",
+							"sha":           "sha-1",
+							"diff_refs":     map[string]string{"base_sha": "base-1"},
+							"author":        map[string]string{"username": "dep-bot"},
+							"references":    map[string]string{"full": "org/svc!1"},
+						},
+						{
+							"iid":           2,
+							"title":         "mr-2",
+							"source_branch": "deps/2",
+							"target_branch": "main",
+							"sha":           "sha-2",
+							"diff_refs":     map[string]string{"base_sha": "base-2"},
+							"author":        map[string]string{"username": "dep-bot"},
+							"references":    map[string]string{"full": "org/svc!2"},
+						},
+					})
+				case "2":
+					w.Header().Set("X-Next-Page", "")
+					_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+						{
+							"iid":           2,
+							"title":         "mr-2-dup",
+							"source_branch": "deps/2",
+							"target_branch": "main",
+							"sha":           "sha-2",
+							"diff_refs":     map[string]string{"base_sha": "base-2"},
+							"author":        map[string]string{"username": "dep-bot"},
+							"references":    map[string]string{"full": "org/svc!2"},
+						},
+						{
+							"iid":           3,
+							"title":         "mr-3",
+							"source_branch": "deps/3",
+							"target_branch": "main",
+							"sha":           "sha-3",
+							"diff_refs":     map[string]string{"base_sha": "base-3"},
+							"author":        map[string]string{"username": "dep-bot"},
+							"references":    map[string]string{"full": "org/svc!3"},
+						},
+					})
+				default:
+					t.Errorf("unexpected page %q", page)
+					http.NotFound(w, r)
+				}
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/commits"):
+				_ = json.NewEncoder(w).Encode([]map[string]string{
+					{"author_email": "dep-bot@example.com"},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		gl, err := NewGitLabProvider(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := gl.ListOpenExternalChanges(t.Context(), []string{"org"}, []string{"dep-bot"})
+		if err != nil {
+			t.Fatalf("ListOpenExternalChanges failed: %v", err)
+		}
+		if len(requestedPages) != 2 || requestedPages[0] != "1" || requestedPages[1] != "2" {
+			t.Fatalf("expected pages [1 2], got %v", requestedPages)
+		}
+		if len(got) != 3 || got[0].ChangeID != "1" || got[1].ChangeID != "2" || got[2].ChangeID != "3" {
+			t.Fatalf("expected deduplicated MRs [1 2 3], got %+v", got)
+		}
+	})
+
+	t.Run("stops at 10-page safety cap", func(t *testing.T) {
+		var pages int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v4/groups/org/merge_requests" {
+				pages++
+				w.Header().Set("X-Next-Page", strconv.Itoa(pages+1))
+				_ = json.NewEncoder(w).Encode([]map[string]interface{}{})
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		gl, err := NewGitLabProvider(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gl.ListOpenExternalChanges(t.Context(), []string{"org"}, []string{"dep-bot"}); err != nil {
+			t.Fatalf("ListOpenExternalChanges failed: %v", err)
+		}
+		if pages != 10 {
+			t.Fatalf("expected pagination cap at 10 pages, got %d", pages)
+		}
+	})
 }

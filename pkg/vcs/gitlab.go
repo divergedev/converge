@@ -89,7 +89,7 @@ var (
 const (
 	defaultGitLabRebasePollInterval   = 2 * time.Second
 	defaultGitLabRebaseMaxPolls       = 30
-	defaultGitLabExternalManagedLabel = "converge-dep-managed"
+	defaultGitLabExternalManagedLabel = "converge-managed"
 )
 
 // NewGitLabProvider constructs a validated GitLabProvider.
@@ -592,7 +592,7 @@ func (g *GitLabProvider) PollChangeStatus(ctx context.Context, repoPath, changeI
 				approver = approvals.ApprovedBy[0].User.Username
 			}
 			score, truncated := g.latestAIReviewConfidence(ctx, repoPath, changeID, mr.SHA)
-			if score <= 0 {
+			if score <= 0 && !g.requireVerdictHeadSHA && len(g.reviewBotUsernames) == 0 {
 				score = 4
 			}
 			if truncated && score > 3 {

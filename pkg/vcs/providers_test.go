@@ -585,7 +585,7 @@ func TestGitLabProvider_AIReviewConfidenceHardening(t *testing.T) {
 		t.Fatalf("expected TruncatedDiff=true and score clamped to 3, got %+v", res.Review)
 	}
 
-	// When only a spoofed note exists, PollChangeStatus with approved=true uses fallback 4, TruncatedDiff=false.
+	// In hardened mode, when only a spoofed note exists, PollChangeStatus fails closed with score=0.
 	notes = []map[string]interface{}{
 		{
 			"author": map[string]string{"username": "mallory"},
@@ -596,7 +596,7 @@ func TestGitLabProvider_AIReviewConfidenceHardening(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PollChangeStatus #2 failed: %v", err)
 	}
-	if res2.Review.MergeConfidence != 4 || res2.Review.TruncatedDiff {
-		t.Fatalf("expected spoofed score ignored and fallback=4 used, got %+v", res2.Review)
+	if res2.Review.MergeConfidence != 0 || res2.Review.TruncatedDiff {
+		t.Fatalf("expected spoofed score ignored and fail-closed score=0, got %+v", res2.Review)
 	}
 }

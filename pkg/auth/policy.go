@@ -151,7 +151,7 @@ func DefaultPolicy() *AuthzPolicy {
 			"lead": {
 				Scope:    "scoped",
 				Inherits: []string{"engineer"},
-				Allow:    []string{"plan:approve", "change:abort", "change:merge"},
+				Allow:    []string{"plan:approve", "change:abort", "change:merge", "change:adopt"},
 				Constraints: RoleConstraints{
 					MaxTier:           "AUTONOMY_TIER_3_HIGH_ASSURANCE",
 					MaxBudgetCentsUSD: 2500,
@@ -160,7 +160,7 @@ func DefaultPolicy() *AuthzPolicy {
 			"factory-operator": {
 				Scope:    "global",
 				Inherits: []string{"lead"},
-				Allow:    []string{"flags:write", "canary:reset", "mission:redact"},
+				Allow:    []string{"flags:write", "canary:reset", "mission:redact", "external:triage"},
 			},
 			"factory-fleet-operator": {
 				Scope:         "global",

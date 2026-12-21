@@ -43,25 +43,143 @@ func NewSQLiteStore(ctx context.Context, dsn string) (*SQLiteStore, error) {
 			return nil, fmt.Errorf("index/sqlite: pragma %q: %w", pragma, err)
 		}
 	}
-	for _, mig := range []string{
-		"migrations/0001_init_sqlite.sql",
-		"migrations/0002_mission_templates_sqlite.sql",
-		"migrations/0003_external_adoption_sqlite.sql",
-	} {
-		ddl, err := migrationsFS.ReadFile(mig)
-		if err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("index/sqlite: read migration %s: %w", mig, err)
-		}
-		if _, err := db.ExecContext(ctx, string(ddl)); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("index/sqlite: apply migration %s: %w", mig, err)
-		}
+	if err := applySQLiteMigrations(ctx, db, time.Now().UTC()); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 	return &SQLiteStore{
 		db:  db,
 		now: func() time.Time { return time.Now().UTC() },
 	}, nil
+}
+
+var sqliteMigrationFiles = []string{
+	"migrations/0001_init_sqlite.sql",
+	"migrations/0002_mission_templates_sqlite.sql",
+	"migrations/0003_external_adoption_sqlite.sql",
+}
+
+func applySQLiteMigrations(ctx context.Context, db *sql.DB, now time.Time) error {
+	if _, err := db.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version TEXT PRIMARY KEY,
+  applied_at TEXT NOT NULL
+);`); err != nil {
+		return fmt.Errorf("index/sqlite: ensure schema_migrations: %w", err)
+	}
+	appliedAt := formatSQLiteTime(now)
+	for _, mig := range sqliteMigrationFiles {
+		var exists int
+		err := db.QueryRowContext(ctx, "SELECT 1 FROM schema_migrations WHERE version = ?", mig).Scan(&exists)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("index/sqlite: check migration %s: %w", mig, err)
+		}
+		if mig == "migrations/0003_external_adoption_sqlite.sql" {
+			if err := applySQLiteMigration0003(ctx, db, mig, appliedAt); err != nil {
+				return err
+			}
+			continue
+		}
+		ddl, err := migrationsFS.ReadFile(mig)
+		if err != nil {
+			return fmt.Errorf("index/sqlite: read migration %s: %w", mig, err)
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("index/sqlite: begin migration %s: %w", mig, err)
+		}
+		if _, err := tx.ExecContext(ctx, string(ddl)); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("index/sqlite: apply migration %s: %w", mig, err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+			mig, appliedAt,
+		); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("index/sqlite: record migration %s: %w", mig, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("index/sqlite: commit migration %s: %w", mig, err)
+		}
+	}
+	return nil
+}
+
+func applySQLiteMigration0003(ctx context.Context, db *sql.DB, version, appliedAt string) error {
+	existingCols, err := sqliteTableColumns(ctx, db, "runs")
+	if err != nil {
+		return fmt.Errorf("index/sqlite: inspect runs columns for %s: %w", version, err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("index/sqlite: begin migration %s: %w", version, err)
+	}
+	for _, col := range []struct {
+		name string
+		ddl  string
+	}{
+		{"origin", "ALTER TABLE runs ADD COLUMN origin TEXT NOT NULL DEFAULT 'factory';"},
+		{"last_evaluated_head_sha", "ALTER TABLE runs ADD COLUMN last_evaluated_head_sha TEXT NOT NULL DEFAULT '';"},
+		{"reevaluate_after", "ALTER TABLE runs ADD COLUMN reevaluate_after TEXT;"},
+	} {
+		if existingCols[col.name] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, col.ddl); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("index/sqlite: apply migration %s column %s: %w", version, col.name, err)
+		}
+	}
+	for _, idxDDL := range []string{
+		"CREATE INDEX IF NOT EXISTS idx_runs_repo_change ON runs (repo_path, change_id, updated_at DESC);",
+		"CREATE INDEX IF NOT EXISTS idx_runs_origin_state ON runs (origin, state, updated_at DESC);",
+		"CREATE INDEX IF NOT EXISTS idx_runs_reevaluate ON runs (reevaluate_after) WHERE reevaluate_after IS NOT NULL;",
+	} {
+		if _, err := tx.ExecContext(ctx, idxDDL); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("index/sqlite: apply migration %s index: %w", version, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+		version, appliedAt,
+	); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("index/sqlite: record migration %s: %w", version, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("index/sqlite: commit migration %s: %w", version, err)
+	}
+	return nil
+}
+
+func sqliteTableColumns(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			return nil, err
+		}
+		cols[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	return cols, rows.Err()
 }
 
 // Close closes the underlying SQLite connection.

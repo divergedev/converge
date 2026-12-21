@@ -1086,3 +1086,92 @@ func TestPolicyEngine_LiveControlPauseAndTier3SteerGuardrails(t *testing.T) {
 		t.Fatalf("expected WEB_INTERACTIVE Tier 3 task:promote_cell allowed, got %+v err=%v", d, err)
 	}
 }
+
+func TestDefaultPolicy_ExternalAdoptionRBAC(t *testing.T) {
+	eng, err := NewPolicyEngine(DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	for _, ch := range []CallerChannel{ChannelWebInteractive, ChannelService} {
+		lead := Principal{
+			ID:          "lead@example.com",
+			Kind:        PrincipalHuman,
+			Channel:     ch,
+			ScopedRoles: map[string]string{"team:platform": "lead"},
+		}
+		if ch == ChannelService {
+			lead.Kind = PrincipalService
+		}
+		if d, err := eng.Authorize(ctx, AuthzRequest{
+			Principal: lead,
+			Action:    ActionChangeAdopt,
+			Team:      "platform",
+		}); err != nil || !d.Allowed {
+			t.Fatalf("expected lead on channel %s allowed change:adopt, got %+v err=%v", ch, d, err)
+		}
+		if d, err := eng.Authorize(ctx, AuthzRequest{
+			Principal: lead,
+			Action:    ActionExternalTriage,
+			Team:      "platform",
+		}); err != nil || d.Allowed {
+			t.Fatalf("expected lead on channel %s denied external:triage, got %+v err=%v", ch, d, err)
+		}
+
+		op := Principal{
+			ID:          "op@example.com",
+			Kind:        PrincipalHuman,
+			Channel:     ch,
+			GlobalRoles: []string{"factory-operator"},
+		}
+		if ch == ChannelService {
+			op.Kind = PrincipalService
+		}
+		for _, act := range []Action{ActionChangeAdopt, ActionExternalTriage} {
+			if d, err := eng.Authorize(ctx, AuthzRequest{
+				Principal: op,
+				Action:    act,
+				Team:      "platform",
+			}); err != nil || !d.Allowed {
+				t.Fatalf("expected factory-operator on channel %s allowed %s, got %+v err=%v", ch, act, d, err)
+			}
+		}
+	}
+
+	// AGENT_OBO must be denied both actions even with lead or factory-operator role.
+	for _, tc := range []struct {
+		name      string
+		principal Principal
+	}{
+		{
+			name: "lead_obo",
+			principal: Principal{
+				ID:          "lead@example.com",
+				Kind:        PrincipalHuman,
+				Channel:     ChannelAgentOBO,
+				ScopedRoles: map[string]string{"team:platform": "lead"},
+			},
+		},
+		{
+			name: "factory_operator_obo",
+			principal: Principal{
+				ID:          "op@example.com",
+				Kind:        PrincipalHuman,
+				Channel:     ChannelAgentOBO,
+				GlobalRoles: []string{"factory-operator"},
+			},
+		},
+	} {
+		for _, act := range []Action{ActionChangeAdopt, ActionExternalTriage} {
+			d, err := eng.Authorize(ctx, AuthzRequest{
+				Principal: tc.principal,
+				Action:    act,
+				Team:      "platform",
+			})
+			if err != nil || d.Allowed || d.Code != "AGENT_OBO_DENIED" {
+				t.Fatalf("%s %s: expected AGENT_OBO_DENIED, got %+v err=%v", tc.name, act, d, err)
+			}
+		}
+	}
+}
