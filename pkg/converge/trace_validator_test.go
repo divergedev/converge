@@ -174,3 +174,43 @@ func TestValidateControlPlaneTrace_PauseResumePreemptAndTimeout(t *testing.T) {
 		t.Fatalf("expected valid pause timeout trace, got %v", err)
 	}
 }
+
+func TestValidateControlPlaneTrace_AttemptArchiveActions(t *testing.T) {
+	seq := []converge.TraceEvent{
+		{Action: "StartBuild", State: "BUILDING", Attempt: 1},
+		{Action: "DispatchCandidateCell", State: "BUILDING", Attempt: 1},
+		{Action: "PauseRunArchive", State: "PAUSED", Attempt: 1},
+		{Action: "ResumeRunArchive", State: "BUILDING", Attempt: 1},
+		{Action: "DispatchCandidateCell", State: "BUILDING", Attempt: 1},
+		{Action: "RecordInfraFailure", State: "BUILDING", Attempt: 1},
+		{Action: "FinishCandidateCell", State: "BUILDING", Attempt: 1},
+		{Action: "PromoteWinningCell", State: "VERIFYING", Attempt: 1},
+		{Action: "BeginPublishMR", State: "PUBLISHING", Epoch: 1},
+		{Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 1},
+		{Action: "RecordReview", State: "PUBLISHED"},
+		{Action: "BeginPromoteCellReplace", State: "PUBLISHING", Epoch: 2},
+		{Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 2},
+		{Action: "RecordPostCI", State: "PUBLISHED"},
+		{Action: "RecordReview", State: "PUBLISHED"},
+		{Action: "BeginAutoMerge", State: "MERGING", Epoch: 3},
+		{Action: "CommitAutoMerge", State: "MERGED", Epoch: 3},
+	}
+	if err := converge.ValidateControlPlaneTrace(seq); err != nil {
+		t.Fatalf("expected valid archive trace, got %v", err)
+	}
+
+	// BeginPromoteCellReplace resets reviewRecorded so BeginAutoMerge without fresh RecordReview must fail.
+	missingReview := []converge.TraceEvent{
+		{Action: "StartBuild", State: "BUILDING", Attempt: 1},
+		{Action: "PromoteWinningCell", State: "VERIFYING", Attempt: 1},
+		{Action: "BeginPublishMR", State: "PUBLISHING", Epoch: 1},
+		{Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 1},
+		{Action: "RecordReview", State: "PUBLISHED"},
+		{Action: "BeginPromoteCellReplace", State: "PUBLISHING", Epoch: 2},
+		{Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 2},
+		{Action: "BeginAutoMerge", State: "MERGING", Epoch: 3},
+	}
+	if err := converge.ValidateControlPlaneTrace(missingReview); err == nil || !strings.Contains(err.Error(), "RecordReview") {
+		t.Fatalf("expected RecordReview error after BeginPromoteCellReplace, got %v", err)
+	}
+}

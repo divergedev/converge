@@ -60,6 +60,14 @@ var controlPlaneRules = map[string]transitionRule{
 	"CancelRun":               {from: []string{"INIT", "BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED", "PAUSED", "MERGING", "ZOMBIE_MERGING"}, to: "CANCELLED"},
 	"CancelBlockedDownstream": {from: []string{"INIT"}, to: "CANCELLED"},
 	"HumanMergeEscalated":     {from: []string{"ESCALATED"}, to: "MERGED"},
+	"DispatchCandidateCell":   {from: []string{"BUILDING"}, to: "BUILDING"},
+	"FinishCandidateCell":     {from: []string{"BUILDING"}, to: "BUILDING"},
+	"RecordInfraFailure":      {from: []string{"BUILDING"}, to: "BUILDING"},
+	"PauseRunArchive":         {from: []string{"BUILDING"}, to: "PAUSED"},
+	"ResumeRunArchive":        {from: []string{"PAUSED"}, to: ""},
+	"PromoteWinningCell":      {from: []string{"BUILDING"}, to: "VERIFYING"},
+	"BeginPromoteCellReplace": {from: []string{"PUBLISHED"}, to: "PUBLISHING"},
+	"RecordPostCI":            {from: []string{"PUBLISHED"}, to: "PUBLISHED"},
 }
 
 // ValidateControlPlaneTrace validates a sequence of TraceEvents against the
@@ -88,9 +96,9 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 			return fmt.Errorf("event %d (%s): illegal transition from %s (allowed: %s)", i, ev.Action, state, strings.Join(rule.from, ", "))
 		}
 		wantState := rule.to
-		if ev.Action == "ResumeRun" {
+		if ev.Action == "ResumeRun" || ev.Action == "ResumeRunArchive" {
 			if pausedFrom == "" {
-				return fmt.Errorf("event %d (%s): ResumeRun without prior PauseRun", i, ev.Action)
+				return fmt.Errorf("event %d (%s): %s without prior PauseRun", i, ev.Action, ev.Action)
 			}
 			wantState = pausedFrom
 		}
@@ -99,12 +107,12 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 		}
 
 		switch ev.Action {
-		case "PauseRun":
+		case "PauseRun", "PauseRunArchive":
 			if ev.Epoch != 0 {
 				return fmt.Errorf("event %d (%s): cannot pause while holding lease epoch %d", i, ev.Action, ev.Epoch)
 			}
 			pausedFrom = state
-		case "ResumeRun":
+		case "ResumeRun", "ResumeRunArchive":
 			pausedFrom = ""
 		case "PauseTimeoutCancel":
 			pausedFrom = ""
@@ -117,7 +125,7 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 			if ev.Epoch == 0 || ev.Epoch != publishEpoch {
 				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, publishEpoch)
 			}
-		case "BeginCleanRebase":
+		case "BeginCleanRebase", "BeginPromoteCellReplace":
 			if ev.Epoch == 0 {
 				return fmt.Errorf("event %d (%s): lease epoch must be > 0", i, ev.Action)
 			}

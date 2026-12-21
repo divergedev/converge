@@ -1471,3 +1471,248 @@ func TestRepoTaskWorkflow_PropagatesGraphProvenanceToAudit(t *testing.T) {
 		t.Fatalf("expected graph provenance on AuditRecord, got %+v", gotAudit)
 	}
 }
+
+func stubArchiveTestActivities(env *testsuite.TestWorkflowEnvironment, acts *activities.Activities) {
+	env.RegisterActivity(acts)
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:       "team-a/payments-api",
+		AllowAutoMerge: true,
+		MinConfidence:  5,
+	}, nil)
+	env.OnActivity(acts.CreateTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.RefreshTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.DeleteTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.RecordTraceEvent, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.UpsertRunSnapshot, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.AppendRunEvent, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.CollectCIProofs, mock.Anything, mock.Anything).Return([]converge.CriterionProof{}, nil).Maybe()
+	env.OnActivity(acts.UpdateChangeBody, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{}, nil).Maybe()
+}
+
+func TestRepoTaskWorkflow_AttemptArchiveInfraFailureDoesNotPoisonDeadEnds(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(RepoTaskWorkflow)
+	acts := &activities.Activities{}
+	stubArchiveTestActivities(env, acts)
+
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+		MainBaseSHA:    "base-1",
+		BaseSHA:        "base-1",
+		TarballURL:     "https://storage.example/src.tar.gz",
+		UploadPatchURL: "https://storage.example/patch",
+		UploadMetaURL:  "https://storage.example/meta",
+	}, nil)
+
+	calls := 0
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(func(_ context.Context, _ converge.SandboxRequest) (converge.SandboxResult, error) {
+		calls++
+		if calls <= 2 {
+			return converge.SandboxResult{}, errors.New("gvisor evicted")
+		}
+		return converge.SandboxResult{
+			ExitCode:    0,
+			PatchURI:    "https://storage.example/patch-3",
+			PatchSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			MetaURI:     "https://storage.example/meta-3",
+		}, nil
+	})
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(activities.DiffInspectAndPushResult{
+		HeadSHA:           "head-3",
+		ChangedFilesCount: 1,
+	}, nil)
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{ChangeID: "77"}, nil)
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "head-3",
+		CISourceSHA:     "head-3",
+		LiveMainHeadSHA: "base-1",
+	}, nil)
+	env.OnActivity(acts.AtomicMerge, mock.Anything, mock.Anything).Return(nil)
+	wireLeaseGrantCallbacks(env)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{HeadSHA: "head-3", SourceSHA: "head-3", Passed: true})
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head-3",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "reviewer-bot",
+				MergeConfidence: 5,
+			},
+		})
+	}, 2*time.Second)
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, baseTier0Order())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("expected workflow success after transient infra failures, got %v", err)
+	}
+	qVal, err := env.QueryWorkflow(QueryTaskState)
+	if err != nil {
+		t.Fatalf("QueryTaskState failed: %v", err)
+	}
+	var snap TaskStateSnapshot
+	if err := qVal.Get(&snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.ArchiveCells) == 0 {
+		t.Fatal("expected populated ArchiveCells in TaskStateSnapshot")
+	}
+	foundPublished := false
+	for _, c := range snap.ArchiveCells {
+		if c.Status == "DEAD_END" {
+			t.Fatalf("infra failures must never produce DEAD_END cells: %+v", snap.ArchiveCells)
+		}
+		if c.Status == "PUBLISHED" && c.PostCIStatus == "PASSED" {
+			foundPublished = true
+		}
+	}
+	if !foundPublished {
+		t.Fatalf("expected a PUBLISHED/PASSED cell, got %+v", snap.ArchiveCells)
+	}
+}
+
+func TestRepoTaskWorkflow_AttemptArchiveDuplicateAliasAndForkFromCell(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(RepoTaskWorkflow)
+	acts := &activities.Activities{}
+	stubArchiveTestActivities(env, acts)
+
+	const sameDigest = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	var prepReqs []activities.PrepareWorkspaceRequest
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(func(_ context.Context, req activities.PrepareWorkspaceRequest) (activities.PrepareWorkspaceResult, error) {
+		prepReqs = append(prepReqs, req)
+		return activities.PrepareWorkspaceResult{
+			MainBaseSHA:    "base-1",
+			BaseSHA:        "base-1",
+			TarballURL:     "https://storage.example/src.tar.gz",
+			UploadPatchURL: "https://storage.example/patch",
+			UploadMetaURL:  "https://storage.example/meta",
+		}, nil
+	})
+
+	sbCalls := 0
+	var sbReqs []converge.SandboxRequest
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(func(_ context.Context, req converge.SandboxRequest) (converge.SandboxResult, error) {
+		sbCalls++
+		sbReqs = append(sbReqs, req)
+		return converge.SandboxResult{
+			ExitCode:    0,
+			PatchURI:    "https://storage.example/patch-" + string(rune('0'+sbCalls)),
+			PatchSHA256: sameDigest,
+			MetaURI:     "https://storage.example/meta",
+		}, nil
+	})
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(activities.DiffInspectAndPushResult{
+		HeadSHA:           "head-1",
+		ChangedFilesCount: 1,
+	}, nil)
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{ChangeID: "88"}, nil)
+	env.OnActivity(acts.MarkChangeReady, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "head-1",
+		CISourceSHA:     "head-1",
+		LiveMainHeadSHA: "base-1",
+	}, nil).Maybe()
+	env.OnActivity(acts.AtomicMerge, mock.Anything, mock.Anything).Return(nil).Maybe()
+	wireLeaseGrantCallbacks(env)
+
+	var (
+		firstCellID string
+		unknownErr  error
+	)
+	env.RegisterDelayedCallback(func() {
+		// Attempt 1 fails CI -> marks cell DEAD_END.
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{
+			HeadSHA:       "head-1",
+			SourceSHA:     "head-1",
+			Passed:        false,
+			Diagnostic:    "lint failed on foo.go",
+			FailureDigest: "fp-lint-1",
+		})
+	}, 500*time.Millisecond)
+
+	env.RegisterDelayedCallback(func() {
+		qVal, err := env.QueryWorkflow(QueryTaskState)
+		if err == nil {
+			var snap TaskStateSnapshot
+			if qVal.Get(&snap) == nil && len(snap.ArchiveCells) > 0 {
+				firstCellID = snap.ArchiveCells[0].CellID
+			}
+		}
+		// Unknown fork_from_cell must fail synchronously with CELL_NOT_FOUND.
+		env.UpdateWorkflow(UpdateTaskControl, "upd-unknown", &testsuite.TestUpdateCallback{
+			OnAccept: func() {},
+			OnReject: func(err error) { unknownErr = err },
+			OnComplete: func(any, error) {},
+		}, TaskControlUpdateRequest{
+			Action:       "steer",
+			Instructions: "try again",
+			ForkFromCell: "nonexistent00000",
+		})
+		// Fork from first archived cell on attempt 2.
+		if firstCellID != "" {
+			env.SignalWorkflow(SignalTaskSteer, TaskSteerSignal{
+				Instructions: "fix lint only",
+				ForkFromCell: firstCellID,
+			})
+		}
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{HeadSHA: "head-1", SourceSHA: "head-1", Passed: true})
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head-1",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "reviewer-bot",
+				MergeConfidence: 5,
+			},
+		})
+	}, 1500*time.Millisecond)
+
+	order := baseTier0Order()
+	order.Order.MaxRepairAttempts = 2
+	env.ExecuteWorkflow(RepoTaskWorkflow, order)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("workflow failed: %v", err)
+	}
+	var appErr *temporal.ApplicationError
+	if unknownErr == nil || !errors.As(unknownErr, &appErr) || appErr.Type() != UpdateErrCellNotFound {
+		t.Fatalf("expected UpdateErrCellNotFound for unknown fork_from_cell, got %v", unknownErr)
+	}
+	qVal, err := env.QueryWorkflow(QueryTaskState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap TaskStateSnapshot
+	if err := qVal.Get(&snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.ArchiveCells) < 2 {
+		t.Fatalf("expected >= 2 ArchiveCells, got %+v", snap.ArchiveCells)
+	}
+	if snap.ArchiveCells[1].AliasOf != snap.ArchiveCells[0].CellID {
+		t.Fatalf("expected second identical-digest cell to alias %q, got %+v", snap.ArchiveCells[0].CellID, snap.ArchiveCells[1])
+	}
+	_ = prepReqs
+	_ = sbReqs
+}
+
+func TestBuildAttemptCommandWithArchive_FreezesPrefixAndHandlesRootFork(t *testing.T) {
+	in := RepoTaskInput{
+		Command:            "Base objective",
+		FixInstructions:    "Keep changes scoped",
+		ExtraPromptContext: "Context doc",
+	}
+	baseCmd := buildAttemptCommandWithArchive(in, "", 1, nil, "root", "minimal_fix", true)
+	forkCmd := buildAttemptCommandWithArchive(in, "lint err", 2, []string{"fix lint"}, "abcd1234abcd1234", "test_first", true)
+	if !strings.HasPrefix(forkCmd, "Base objective\n# Additional context:\nContext doc\n# Parent cell baseline:\nabcd1234abcd1234\n# Strategy:\ntest_first") {
+		t.Fatalf("expected frozen prefix with tail-only parent/strategy blocks, got:\n%s", forkCmd)
+	}
+	if strings.Contains(baseCmd, "# Parent cell baseline:") || strings.Contains(baseCmd, "# Strategy:") {
+		t.Fatalf("expected default root/minimal_fix command unchanged, got:\n%s", baseCmd)
+	}
+}

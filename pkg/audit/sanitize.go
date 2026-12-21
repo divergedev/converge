@@ -52,6 +52,7 @@ func NormalizeAuditReason(reason string) string {
 		"operator_pause",
 		"operator_resume",
 		"operator_steer",
+		"archive_fork_steer",
 		"preempt_steer",
 		"pause_timeout",
 		"rollout_paused",

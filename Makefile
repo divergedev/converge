@@ -36,7 +36,9 @@ tla:
 		tlc -workers auto -metadir "$$tmpdir" -config "$$cfg" $(TLA_SPEC); \
 	done; \
 	echo "=== TLC: $(TLA_DIR)/MissionGovernance.cfg ==="; \
-	tlc -workers auto -metadir "$$tmpdir" -config $(TLA_DIR)/MissionGovernance.cfg $(TLA_DIR)/MissionGovernance.tla
+	tlc -workers auto -metadir "$$tmpdir" -config $(TLA_DIR)/MissionGovernance.cfg $(TLA_DIR)/MissionGovernance.tla; \
+	echo "=== TLC: $(TLA_DIR)/FactoryControlPlaneArchive.cfg ==="; \
+	tlc -workers auto -metadir "$$tmpdir" -config $(TLA_DIR)/FactoryControlPlaneArchive.cfg $(TLA_DIR)/FactoryControlPlaneArchive.tla
 
 check: vet lint build test proto-lint tla
 

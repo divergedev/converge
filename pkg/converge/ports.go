@@ -82,6 +82,17 @@ type ObjectStore interface {
 	MintArtifactUploadURLs(ctx context.Context, runID string) (patchURL, metaURL string, err error)
 }
 
+// ParentPatchStager is an optional extension to ObjectStore that prepares a baseline
+// workspace tarball at baseSHA with a verified, cumulative parent patch pre-applied
+// (re-verifying SHA-256 and PatchInspector guards before staging) without advancing HEAD.
+type ParentPatchStager interface {
+	MintPatchedTarballDownloadURL(
+		ctx context.Context,
+		runID, repoPath, baseSHA string,
+		parentPatchURI, parentPatchSHA256 string,
+	) (tarballURL string, err error)
+}
+
 // BudgetManager provisions and cleans up per-run LLM spend budgets and egress nonces.
 type BudgetManager interface {
 	CreateTaskBudget(ctx context.Context, runID string, cents int) error

@@ -741,3 +741,57 @@ func TestActivities_PrepareWorkspaceGraphProvenance(t *testing.T) {
 		t.Fatalf("unexpected fail-open result: %+v", res)
 	}
 }
+
+type fakeParentPatchStore struct {
+	fakeStore
+	gotURI    string
+	gotDigest string
+	gotBase   string
+}
+
+func (f *fakeParentPatchStore) MintPatchedTarballDownloadURL(_ context.Context, runID, _, baseSHA, uri, digest string) (string, error) {
+	f.gotURI = uri
+	f.gotDigest = digest
+	f.gotBase = baseSHA
+	return "https://store.example/patched/" + runID + "/" + baseSHA, nil
+}
+
+func TestActivities_PrepareWorkspaceParentPatchStager(t *testing.T) {
+	ctx := t.Context()
+
+	// Store without ParentPatchStager fails closed with ERR_UNSUPPORTED.
+	actsUnsupported := &Activities{
+		VCS:   &fakeVCS{mainSHA: "main-1"},
+		Store: fakeStore{},
+	}
+	_, err := actsUnsupported.PrepareWorkspace(ctx, PrepareWorkspaceRequest{
+		RunID:             "r1",
+		RepoPath:          "team/app",
+		ParentPatchURI:    "gs://bkt/r1/patch.diff",
+		ParentPatchSHA256: strings.Repeat("a", 64),
+	})
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != "ERR_UNSUPPORTED" || !appErr.NonRetryable() {
+		t.Fatalf("expected non-retryable ERR_UNSUPPORTED, got %v", err)
+	}
+
+	// Store implementing ParentPatchStager mints patched tarball URL.
+	ps := &fakeParentPatchStore{}
+	acts := &Activities{
+		VCS:   &fakeVCS{mainSHA: "main-1"},
+		Store: ps,
+	}
+	res, err := acts.PrepareWorkspace(ctx, PrepareWorkspaceRequest{
+		RunID:             "r1",
+		RepoPath:          "team/app",
+		BaseSHA:           "base-1",
+		ParentPatchURI:    "gs://bkt/r1/patch.diff",
+		ParentPatchSHA256: strings.Repeat("a", 64),
+	})
+	if err != nil {
+		t.Fatalf("PrepareWorkspace with ParentPatchStager failed: %v", err)
+	}
+	if res.TarballURL != "https://store.example/patched/r1/base-1" || ps.gotBase != "base-1" || ps.gotURI != "gs://bkt/r1/patch.diff" {
+		t.Fatalf("unexpected patched workspace result: res=%+v ps=%+v", res, ps)
+	}
+}

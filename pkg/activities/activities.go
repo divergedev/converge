@@ -240,11 +240,13 @@ func (a *Activities) CountOpenHumanReviews(ctx context.Context, req CountOpenHum
 
 // PrepareWorkspaceRequest prepares signed URLs and baseline default-branch SHA before sandbox execution.
 type PrepareWorkspaceRequest struct {
-	RunID       string `json:"runId"`
-	Attempt     int    `json:"attempt,omitempty"`
-	DispatchSeq int    `json:"dispatchSeq,omitempty"`
-	RepoPath    string `json:"repoPath"`
-	BaseSHA     string `json:"baseSha,omitempty"`
+	RunID             string `json:"runId"`
+	Attempt           int    `json:"attempt,omitempty"`
+	DispatchSeq       int    `json:"dispatchSeq,omitempty"`
+	RepoPath          string `json:"repoPath"`
+	BaseSHA           string `json:"baseSha,omitempty"`
+	ParentPatchURI    string `json:"parentPatchUri,omitempty"`
+	ParentPatchSHA256 string `json:"parentPatchSha256,omitempty"`
 }
 
 // PrepareWorkspaceResult returns short-lived signed object URLs and live main HEAD SHA.
@@ -272,7 +274,16 @@ func (a *Activities) PrepareWorkspace(ctx context.Context, req PrepareWorkspaceR
 	if baseSHA == "" {
 		baseSHA = mainSHA
 	}
-	tarballURL, err := a.Store.MintTarballDownloadURL(ctx, req.RunID, req.RepoPath, baseSHA)
+	var tarballURL string
+	if parentURI := strings.TrimSpace(req.ParentPatchURI); parentURI != "" {
+		stager, ok := a.Store.(converge.ParentPatchStager)
+		if !ok {
+			return PrepareWorkspaceResult{}, temporal.NewNonRetryableApplicationError("object store does not implement ParentPatchStager", "ERR_UNSUPPORTED", nil)
+		}
+		tarballURL, err = stager.MintPatchedTarballDownloadURL(ctx, req.RunID, req.RepoPath, baseSHA, parentURI, req.ParentPatchSHA256)
+	} else {
+		tarballURL, err = a.Store.MintTarballDownloadURL(ctx, req.RunID, req.RepoPath, baseSHA)
+	}
 	if err != nil {
 		return PrepareWorkspaceResult{}, err
 	}
