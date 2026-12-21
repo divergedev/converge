@@ -681,12 +681,13 @@ func BuildSnapshot(gg GlobalGraph, manifest Manifest, dag *RepoDAG, sourceKey, s
 			if snap.Tables[dst] == nil {
 				snap.Tables[dst] = &TableLineage{ID: dst, Name: strings.TrimPrefix(dst, "table:")}
 			}
-			if rel == "writes_table" {
+			switch rel {
+			case "writes_table":
 				if tableWriters[dst] == nil {
 					tableWriters[dst] = make(map[string]bool)
 				}
 				tableWriters[dst][srcRepo] = true
-			} else if rel == "reads_table" {
+			case "reads_table":
 				if tableReaders[dst] == nil {
 					tableReaders[dst] = make(map[string]bool)
 				}
@@ -818,9 +819,7 @@ func (g *JSONStoreGraph) Query(ctx context.Context, q converge.GraphQuery) (conv
 	}
 	res.Provenance = snap.metadata(now, g.staleThreshold).ToMap()
 	if q.Kind == converge.GraphQuerySummary || q.Kind == "" || q.Kind == converge.GraphQueryImpact {
-		for _, w := range snap.warningsForRepo(q.Repo) {
-			res.Warnings = append(res.Warnings, w)
-		}
+		res.Warnings = append(res.Warnings, snap.warningsForRepo(q.Repo)...)
 		if q.Repo != "" && q.Kind == converge.GraphQuerySummary {
 			if rich := BuildSummaryMarkdown(snap, q.Repo, "", now, g.staleThreshold, q.Clamp().MaxBytes); rich != "" {
 				res.SummaryMarkdown = rich
