@@ -53,6 +53,8 @@ type ConvergeServiceMCPHandler interface {
 	RevokeConnectedOAuth(ctx context.Context, req *RevokeConnectedOAuthRequest) (*RevokeConnectedOAuthResponse, error)
 	CommentOnChange(ctx context.Context, req *CommentOnChangeRequest) (*CommentOnChangeResponse, error)
 	PromoteCell(ctx context.Context, req *PromoteCellRequest) (*PromoteCellResponse, error)
+	RegisterPushDevice(ctx context.Context, req *RegisterPushDeviceRequest) (*RegisterPushDeviceResponse, error)
+	UnregisterPushDevice(ctx context.Context, req *UnregisterPushDeviceRequest) (*UnregisterPushDeviceResponse, error)
 }
 
 const ConvergeService_SubmitWorkOrderName = "ConvergeService_SubmitWorkOrder"
@@ -274,6 +276,16 @@ const ConvergeService_PromoteCellName = "ConvergeService_PromoteCell"
 const ConvergeService_PromoteCellDescription = ""
 
 var ConvergeService_PromoteCellSchema = []byte("{\"type\":\"object\",\"properties\":{\"cellId\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_RegisterPushDeviceName = "ConvergeService_RegisterPushDevice"
+const ConvergeService_RegisterPushDeviceDescription = ""
+
+var ConvergeService_RegisterPushDeviceSchema = []byte("{\"type\":\"object\",\"properties\":{\"appVersion\":{\"type\":\"string\"},\"deviceId\":{\"type\":\"string\"},\"platform\":{\"enum\":[\"PUSH_PLATFORM_UNSPECIFIED\",\"PUSH_PLATFORM_IOS\",\"PUSH_PLATFORM_ANDROID\"],\"type\":\"string\"},\"pushToken\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_UnregisterPushDeviceName = "ConvergeService_UnregisterPushDevice"
+const ConvergeService_UnregisterPushDeviceDescription = ""
+
+var ConvergeService_UnregisterPushDeviceSchema = []byte("{\"type\":\"object\",\"properties\":{\"deviceId\":{\"type\":\"string\"},\"pushToken\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeServiceMCPHandler, opts ...mcpruntime.Option) {
 	if tr, ok := registry.(*mcpruntime.ToolRegistry); ok {
@@ -936,6 +948,36 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.PromoteCell(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_RegisterPushDeviceDescription,
+		InputSchema: json.RawMessage(ConvergeService_RegisterPushDeviceSchema),
+		Name:        ConvergeService_RegisterPushDeviceName,
+	}, cfg.WrapHandler(ConvergeService_RegisterPushDeviceName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input RegisterPushDeviceRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.RegisterPushDevice(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_UnregisterPushDeviceDescription,
+		InputSchema: json.RawMessage(ConvergeService_UnregisterPushDeviceSchema),
+		Name:        ConvergeService_UnregisterPushDeviceName,
+	}, cfg.WrapHandler(ConvergeService_UnregisterPushDeviceName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input UnregisterPushDeviceRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.UnregisterPushDevice(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}

@@ -299,3 +299,32 @@ message CommentOnChangeResponse {
   string change_url = 3;
   string message = 4;
 }
+
+enum PushPlatform {
+  PUSH_PLATFORM_UNSPECIFIED = 0;
+  PUSH_PLATFORM_IOS = 1;
+  PUSH_PLATFORM_ANDROID = 2;
+}
+
+message RegisterPushDeviceRequest {
+  string device_id = 1;
+  PushPlatform platform = 2;
+  string push_token = 3;
+  string app_version = 4;
+}
+
+message RegisterPushDeviceResponse {
+  bool registered = 1;
+  string device_id = 2;
+  string data_region = 3;
+  google.protobuf.Timestamp updated_at = 4;
+}
+
+message UnregisterPushDeviceRequest {
+  string device_id = 1;
+  string push_token = 2;
+}
+
+message UnregisterPushDeviceResponse {
+  bool unregistered = 1;
+}

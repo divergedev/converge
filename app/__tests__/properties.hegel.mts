@@ -5,6 +5,7 @@ import * as gs from '@hegeldev/hegel/generators';
 import { encode } from 'uqr';
 import { resolveOriginFirstDeepLink } from '../src/api/deeplink.ts';
 import { parsePairingInput } from '../src/api/pairing.ts';
+import { parseZeroPiiPushPayload, resolvePushTargetRoute } from '../src/notifications/routing.ts';
 import { clampPercent, formatAnchorRef, mapTapToContainedImagePercent } from '../src/utils/coordinates.ts';
 
 const PAIRED_CELL = {
@@ -102,5 +103,33 @@ test('Hegel property: uqr encodes arbitrary zero-secret pairing JSON without thr
       assert.equal(mat.data.length, mat.size);
     },
     { testCases: 25 },
+  );
+});
+
+test('Hegel property: parseZeroPiiPushPayload rejects invalid target IDs and yields safe routes', () => {
+  hegel.test(
+    (tc) => {
+      const target = tc.draw(gs.fromRegex('[a-zA-Z0-9_-]{1,20}'));
+      const kind = tc.draw(
+        gs.sampledFrom(['plan_approval', 'clarification', 'escalation', 'run_merged', 'run_converged']),
+      );
+      const badFrag = tc.draw(gs.sampledFrom(['..', '/', '\\', '?', '#', ' ', '%2e%2e']));
+      assert.equal(
+        parseZeroPiiPushPayload({ cell_id: 'us', kind, target_id: `${target}${badFrag}x` }),
+        null,
+      );
+
+      const parsed = parseZeroPiiPushPayload({ cell_id: 'US', kind, target_id: target });
+      assert.ok(parsed !== null);
+      assert.equal(parsed.cell_id, 'us');
+      const routed = resolvePushTargetRoute(parsed, [PAIRED_CELL]);
+      assert.equal(routed.ok, true);
+      if (routed.ok) {
+        const expectedPrefix = kind === 'plan_approval' || kind === 'clarification' ? '/missions/' : '/runs/';
+        assert.ok(routed.targetPath.startsWith(expectedPrefix), `unexpected route ${routed.targetPath}`);
+        assert.ok(!routed.targetPath.includes('..'));
+      }
+    },
+    { testCases: 100 },
   );
 });

@@ -23,6 +23,55 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type PushPlatform int32
+
+const (
+	PushPlatform_PUSH_PLATFORM_UNSPECIFIED PushPlatform = 0
+	PushPlatform_PUSH_PLATFORM_IOS         PushPlatform = 1
+	PushPlatform_PUSH_PLATFORM_ANDROID     PushPlatform = 2
+)
+
+// Enum value maps for PushPlatform.
+var (
+	PushPlatform_name = map[int32]string{
+		0: "PUSH_PLATFORM_UNSPECIFIED",
+		1: "PUSH_PLATFORM_IOS",
+		2: "PUSH_PLATFORM_ANDROID",
+	}
+	PushPlatform_value = map[string]int32{
+		"PUSH_PLATFORM_UNSPECIFIED": 0,
+		"PUSH_PLATFORM_IOS":         1,
+		"PUSH_PLATFORM_ANDROID":     2,
+	}
+)
+
+func (x PushPlatform) Enum() *PushPlatform {
+	p := new(PushPlatform)
+	*p = x
+	return p
+}
+
+func (x PushPlatform) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PushPlatform) Descriptor() protoreflect.EnumDescriptor {
+	return file_converge_v1_studio_proto_enumTypes[0].Descriptor()
+}
+
+func (PushPlatform) Type() protoreflect.EnumType {
+	return &file_converge_v1_studio_proto_enumTypes[0]
+}
+
+func (x PushPlatform) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PushPlatform.Descriptor instead.
+func (PushPlatform) EnumDescriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{0}
+}
+
 type MergeGateCheck struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -2835,6 +2884,238 @@ func (x *CommentOnChangeResponse) GetMessage() string {
 	return ""
 }
 
+type RegisterPushDeviceRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DeviceId      string                 `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	Platform      PushPlatform           `protobuf:"varint,2,opt,name=platform,proto3,enum=converge.v1.PushPlatform" json:"platform,omitempty"`
+	PushToken     string                 `protobuf:"bytes,3,opt,name=push_token,json=pushToken,proto3" json:"push_token,omitempty"`
+	AppVersion    string                 `protobuf:"bytes,4,opt,name=app_version,json=appVersion,proto3" json:"app_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegisterPushDeviceRequest) Reset() {
+	*x = RegisterPushDeviceRequest{}
+	mi := &file_converge_v1_studio_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterPushDeviceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterPushDeviceRequest) ProtoMessage() {}
+
+func (x *RegisterPushDeviceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterPushDeviceRequest.ProtoReflect.Descriptor instead.
+func (*RegisterPushDeviceRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *RegisterPushDeviceRequest) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *RegisterPushDeviceRequest) GetPlatform() PushPlatform {
+	if x != nil {
+		return x.Platform
+	}
+	return PushPlatform_PUSH_PLATFORM_UNSPECIFIED
+}
+
+func (x *RegisterPushDeviceRequest) GetPushToken() string {
+	if x != nil {
+		return x.PushToken
+	}
+	return ""
+}
+
+func (x *RegisterPushDeviceRequest) GetAppVersion() string {
+	if x != nil {
+		return x.AppVersion
+	}
+	return ""
+}
+
+type RegisterPushDeviceResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Registered    bool                   `protobuf:"varint,1,opt,name=registered,proto3" json:"registered,omitempty"`
+	DeviceId      string                 `protobuf:"bytes,2,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	DataRegion    string                 `protobuf:"bytes,3,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
+	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegisterPushDeviceResponse) Reset() {
+	*x = RegisterPushDeviceResponse{}
+	mi := &file_converge_v1_studio_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterPushDeviceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterPushDeviceResponse) ProtoMessage() {}
+
+func (x *RegisterPushDeviceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterPushDeviceResponse.ProtoReflect.Descriptor instead.
+func (*RegisterPushDeviceResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *RegisterPushDeviceResponse) GetRegistered() bool {
+	if x != nil {
+		return x.Registered
+	}
+	return false
+}
+
+func (x *RegisterPushDeviceResponse) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *RegisterPushDeviceResponse) GetDataRegion() string {
+	if x != nil {
+		return x.DataRegion
+	}
+	return ""
+}
+
+func (x *RegisterPushDeviceResponse) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+type UnregisterPushDeviceRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DeviceId      string                 `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	PushToken     string                 `protobuf:"bytes,2,opt,name=push_token,json=pushToken,proto3" json:"push_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnregisterPushDeviceRequest) Reset() {
+	*x = UnregisterPushDeviceRequest{}
+	mi := &file_converge_v1_studio_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnregisterPushDeviceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnregisterPushDeviceRequest) ProtoMessage() {}
+
+func (x *UnregisterPushDeviceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnregisterPushDeviceRequest.ProtoReflect.Descriptor instead.
+func (*UnregisterPushDeviceRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *UnregisterPushDeviceRequest) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *UnregisterPushDeviceRequest) GetPushToken() string {
+	if x != nil {
+		return x.PushToken
+	}
+	return ""
+}
+
+type UnregisterPushDeviceResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Unregistered  bool                   `protobuf:"varint,1,opt,name=unregistered,proto3" json:"unregistered,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnregisterPushDeviceResponse) Reset() {
+	*x = UnregisterPushDeviceResponse{}
+	mi := &file_converge_v1_studio_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnregisterPushDeviceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnregisterPushDeviceResponse) ProtoMessage() {}
+
+func (x *UnregisterPushDeviceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnregisterPushDeviceResponse.ProtoReflect.Descriptor instead.
+func (*UnregisterPushDeviceResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *UnregisterPushDeviceResponse) GetUnregistered() bool {
+	if x != nil {
+		return x.Unregistered
+	}
+	return false
+}
+
 var File_converge_v1_studio_proto protoreflect.FileDescriptor
 
 const file_converge_v1_studio_proto_rawDesc = "" +
@@ -3112,7 +3393,33 @@ const file_converge_v1_studio_proto_rawDesc = "" +
 	"\rposted_to_vcs\x18\x02 \x01(\bR\vpostedToVcs\x12\x1d\n" +
 	"\n" +
 	"change_url\x18\x03 \x01(\tR\tchangeUrl\x12\x18\n" +
-	"\amessage\x18\x04 \x01(\tR\amessageB;Z9github.com/divergedev/converge/gen/converge/v1;convergev1b\x06proto3"
+	"\amessage\x18\x04 \x01(\tR\amessage\"\xaf\x01\n" +
+	"\x19RegisterPushDeviceRequest\x12\x1b\n" +
+	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x125\n" +
+	"\bplatform\x18\x02 \x01(\x0e2\x19.converge.v1.PushPlatformR\bplatform\x12\x1d\n" +
+	"\n" +
+	"push_token\x18\x03 \x01(\tR\tpushToken\x12\x1f\n" +
+	"\vapp_version\x18\x04 \x01(\tR\n" +
+	"appVersion\"\xb5\x01\n" +
+	"\x1aRegisterPushDeviceResponse\x12\x1e\n" +
+	"\n" +
+	"registered\x18\x01 \x01(\bR\n" +
+	"registered\x12\x1b\n" +
+	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\x12\x1f\n" +
+	"\vdata_region\x18\x03 \x01(\tR\n" +
+	"dataRegion\x129\n" +
+	"\n" +
+	"updated_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"Y\n" +
+	"\x1bUnregisterPushDeviceRequest\x12\x1b\n" +
+	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x1d\n" +
+	"\n" +
+	"push_token\x18\x02 \x01(\tR\tpushToken\"B\n" +
+	"\x1cUnregisterPushDeviceResponse\x12\"\n" +
+	"\funregistered\x18\x01 \x01(\bR\funregistered*_\n" +
+	"\fPushPlatform\x12\x1d\n" +
+	"\x19PUSH_PLATFORM_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11PUSH_PLATFORM_IOS\x10\x01\x12\x19\n" +
+	"\x15PUSH_PLATFORM_ANDROID\x10\x02B;Z9github.com/divergedev/converge/gen/converge/v1;convergev1b\x06proto3"
 
 var (
 	file_converge_v1_studio_proto_rawDescOnce sync.Once
@@ -3126,90 +3433,98 @@ func file_converge_v1_studio_proto_rawDescGZIP() []byte {
 	return file_converge_v1_studio_proto_rawDescData
 }
 
-var file_converge_v1_studio_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
+var file_converge_v1_studio_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_converge_v1_studio_proto_msgTypes = make([]protoimpl.MessageInfo, 43)
 var file_converge_v1_studio_proto_goTypes = []any{
-	(*MergeGateCheck)(nil),               // 0: converge.v1.MergeGateCheck
-	(*RunEvent)(nil),                     // 1: converge.v1.RunEvent
-	(*RunSummary)(nil),                   // 2: converge.v1.RunSummary
-	(*RunDetail)(nil),                    // 3: converge.v1.RunDetail
-	(*ActionInboxItem)(nil),              // 4: converge.v1.ActionInboxItem
-	(*LeaseInfo)(nil),                    // 5: converge.v1.LeaseInfo
-	(*CatalogRepo)(nil),                  // 6: converge.v1.CatalogRepo
-	(*FactorySummary)(nil),               // 7: converge.v1.FactorySummary
-	(*DiffFile)(nil),                     // 8: converge.v1.DiffFile
-	(*RunDiff)(nil),                      // 9: converge.v1.RunDiff
-	(*RunArtifact)(nil),                  // 10: converge.v1.RunArtifact
-	(*ListRunsRequest)(nil),              // 11: converge.v1.ListRunsRequest
-	(*ListRunsResponse)(nil),             // 12: converge.v1.ListRunsResponse
-	(*GetRunDetailRequest)(nil),          // 13: converge.v1.GetRunDetailRequest
-	(*GetRunDetailResponse)(nil),         // 14: converge.v1.GetRunDetailResponse
-	(*ListActionInboxRequest)(nil),       // 15: converge.v1.ListActionInboxRequest
-	(*ListActionInboxResponse)(nil),      // 16: converge.v1.ListActionInboxResponse
-	(*ListLeasesRequest)(nil),            // 17: converge.v1.ListLeasesRequest
-	(*ListLeasesResponse)(nil),           // 18: converge.v1.ListLeasesResponse
-	(*ListCatalogReposRequest)(nil),      // 19: converge.v1.ListCatalogReposRequest
-	(*ListCatalogReposResponse)(nil),     // 20: converge.v1.ListCatalogReposResponse
-	(*GetFactorySummaryRequest)(nil),     // 21: converge.v1.GetFactorySummaryRequest
-	(*GetFactorySummaryResponse)(nil),    // 22: converge.v1.GetFactorySummaryResponse
-	(*GetRunDiffRequest)(nil),            // 23: converge.v1.GetRunDiffRequest
-	(*GetRunDiffResponse)(nil),           // 24: converge.v1.GetRunDiffResponse
-	(*GetRunArtifactRequest)(nil),        // 25: converge.v1.GetRunArtifactRequest
-	(*GetRunArtifactResponse)(nil),       // 26: converge.v1.GetRunArtifactResponse
-	(*WatchRunEventsRequest)(nil),        // 27: converge.v1.WatchRunEventsRequest
-	(*WatchRunEventsResponse)(nil),       // 28: converge.v1.WatchRunEventsResponse
-	(*SetControlFlagsRequest)(nil),       // 29: converge.v1.SetControlFlagsRequest
-	(*SetControlFlagsResponse)(nil),      // 30: converge.v1.SetControlFlagsResponse
-	(*ResetCanaryCircuitRequest)(nil),    // 31: converge.v1.ResetCanaryCircuitRequest
-	(*ResetCanaryCircuitResponse)(nil),   // 32: converge.v1.ResetCanaryCircuitResponse
-	(*VerifyAuditChainRequest)(nil),      // 33: converge.v1.VerifyAuditChainRequest
-	(*VerifyAuditChainResponse)(nil),     // 34: converge.v1.VerifyAuditChainResponse
-	(*RedactMissionContentRequest)(nil),  // 35: converge.v1.RedactMissionContentRequest
-	(*RedactMissionContentResponse)(nil), // 36: converge.v1.RedactMissionContentResponse
-	(*CommentOnChangeRequest)(nil),       // 37: converge.v1.CommentOnChangeRequest
-	(*CommentOnChangeResponse)(nil),      // 38: converge.v1.CommentOnChangeResponse
-	(*timestamppb.Timestamp)(nil),        // 39: google.protobuf.Timestamp
-	(*TaskStateSnapshot)(nil),            // 40: converge.v1.TaskStateSnapshot
-	(*ProofBundle)(nil),                  // 41: converge.v1.ProofBundle
-	(*ControlFlags)(nil),                 // 42: converge.v1.ControlFlags
-	(*durationpb.Duration)(nil),          // 43: google.protobuf.Duration
+	(PushPlatform)(0),                    // 0: converge.v1.PushPlatform
+	(*MergeGateCheck)(nil),               // 1: converge.v1.MergeGateCheck
+	(*RunEvent)(nil),                     // 2: converge.v1.RunEvent
+	(*RunSummary)(nil),                   // 3: converge.v1.RunSummary
+	(*RunDetail)(nil),                    // 4: converge.v1.RunDetail
+	(*ActionInboxItem)(nil),              // 5: converge.v1.ActionInboxItem
+	(*LeaseInfo)(nil),                    // 6: converge.v1.LeaseInfo
+	(*CatalogRepo)(nil),                  // 7: converge.v1.CatalogRepo
+	(*FactorySummary)(nil),               // 8: converge.v1.FactorySummary
+	(*DiffFile)(nil),                     // 9: converge.v1.DiffFile
+	(*RunDiff)(nil),                      // 10: converge.v1.RunDiff
+	(*RunArtifact)(nil),                  // 11: converge.v1.RunArtifact
+	(*ListRunsRequest)(nil),              // 12: converge.v1.ListRunsRequest
+	(*ListRunsResponse)(nil),             // 13: converge.v1.ListRunsResponse
+	(*GetRunDetailRequest)(nil),          // 14: converge.v1.GetRunDetailRequest
+	(*GetRunDetailResponse)(nil),         // 15: converge.v1.GetRunDetailResponse
+	(*ListActionInboxRequest)(nil),       // 16: converge.v1.ListActionInboxRequest
+	(*ListActionInboxResponse)(nil),      // 17: converge.v1.ListActionInboxResponse
+	(*ListLeasesRequest)(nil),            // 18: converge.v1.ListLeasesRequest
+	(*ListLeasesResponse)(nil),           // 19: converge.v1.ListLeasesResponse
+	(*ListCatalogReposRequest)(nil),      // 20: converge.v1.ListCatalogReposRequest
+	(*ListCatalogReposResponse)(nil),     // 21: converge.v1.ListCatalogReposResponse
+	(*GetFactorySummaryRequest)(nil),     // 22: converge.v1.GetFactorySummaryRequest
+	(*GetFactorySummaryResponse)(nil),    // 23: converge.v1.GetFactorySummaryResponse
+	(*GetRunDiffRequest)(nil),            // 24: converge.v1.GetRunDiffRequest
+	(*GetRunDiffResponse)(nil),           // 25: converge.v1.GetRunDiffResponse
+	(*GetRunArtifactRequest)(nil),        // 26: converge.v1.GetRunArtifactRequest
+	(*GetRunArtifactResponse)(nil),       // 27: converge.v1.GetRunArtifactResponse
+	(*WatchRunEventsRequest)(nil),        // 28: converge.v1.WatchRunEventsRequest
+	(*WatchRunEventsResponse)(nil),       // 29: converge.v1.WatchRunEventsResponse
+	(*SetControlFlagsRequest)(nil),       // 30: converge.v1.SetControlFlagsRequest
+	(*SetControlFlagsResponse)(nil),      // 31: converge.v1.SetControlFlagsResponse
+	(*ResetCanaryCircuitRequest)(nil),    // 32: converge.v1.ResetCanaryCircuitRequest
+	(*ResetCanaryCircuitResponse)(nil),   // 33: converge.v1.ResetCanaryCircuitResponse
+	(*VerifyAuditChainRequest)(nil),      // 34: converge.v1.VerifyAuditChainRequest
+	(*VerifyAuditChainResponse)(nil),     // 35: converge.v1.VerifyAuditChainResponse
+	(*RedactMissionContentRequest)(nil),  // 36: converge.v1.RedactMissionContentRequest
+	(*RedactMissionContentResponse)(nil), // 37: converge.v1.RedactMissionContentResponse
+	(*CommentOnChangeRequest)(nil),       // 38: converge.v1.CommentOnChangeRequest
+	(*CommentOnChangeResponse)(nil),      // 39: converge.v1.CommentOnChangeResponse
+	(*RegisterPushDeviceRequest)(nil),    // 40: converge.v1.RegisterPushDeviceRequest
+	(*RegisterPushDeviceResponse)(nil),   // 41: converge.v1.RegisterPushDeviceResponse
+	(*UnregisterPushDeviceRequest)(nil),  // 42: converge.v1.UnregisterPushDeviceRequest
+	(*UnregisterPushDeviceResponse)(nil), // 43: converge.v1.UnregisterPushDeviceResponse
+	(*timestamppb.Timestamp)(nil),        // 44: google.protobuf.Timestamp
+	(*TaskStateSnapshot)(nil),            // 45: converge.v1.TaskStateSnapshot
+	(*ProofBundle)(nil),                  // 46: converge.v1.ProofBundle
+	(*ControlFlags)(nil),                 // 47: converge.v1.ControlFlags
+	(*durationpb.Duration)(nil),          // 48: google.protobuf.Duration
 }
 var file_converge_v1_studio_proto_depIdxs = []int32{
-	39, // 0: converge.v1.RunEvent.created_at:type_name -> google.protobuf.Timestamp
-	39, // 1: converge.v1.RunSummary.created_at:type_name -> google.protobuf.Timestamp
-	39, // 2: converge.v1.RunSummary.updated_at:type_name -> google.protobuf.Timestamp
-	2,  // 3: converge.v1.RunDetail.summary:type_name -> converge.v1.RunSummary
-	0,  // 4: converge.v1.RunDetail.merge_gates:type_name -> converge.v1.MergeGateCheck
-	40, // 5: converge.v1.RunDetail.snapshot:type_name -> converge.v1.TaskStateSnapshot
-	41, // 6: converge.v1.RunDetail.proof:type_name -> converge.v1.ProofBundle
-	1,  // 7: converge.v1.RunDetail.recent_events:type_name -> converge.v1.RunEvent
-	2,  // 8: converge.v1.ActionInboxItem.run:type_name -> converge.v1.RunSummary
-	39, // 9: converge.v1.ActionInboxItem.since:type_name -> google.protobuf.Timestamp
-	39, // 10: converge.v1.LeaseInfo.acquired_at:type_name -> google.protobuf.Timestamp
-	39, // 11: converge.v1.LeaseInfo.expires_at:type_name -> google.protobuf.Timestamp
-	42, // 12: converge.v1.FactorySummary.control_flags:type_name -> converge.v1.ControlFlags
-	39, // 13: converge.v1.FactorySummary.window_start:type_name -> google.protobuf.Timestamp
-	39, // 14: converge.v1.FactorySummary.window_end:type_name -> google.protobuf.Timestamp
-	8,  // 15: converge.v1.RunDiff.files:type_name -> converge.v1.DiffFile
-	39, // 16: converge.v1.RunArtifact.created_at:type_name -> google.protobuf.Timestamp
-	2,  // 17: converge.v1.ListRunsResponse.runs:type_name -> converge.v1.RunSummary
-	3,  // 18: converge.v1.GetRunDetailResponse.detail:type_name -> converge.v1.RunDetail
-	4,  // 19: converge.v1.ListActionInboxResponse.items:type_name -> converge.v1.ActionInboxItem
-	5,  // 20: converge.v1.ListLeasesResponse.leases:type_name -> converge.v1.LeaseInfo
-	6,  // 21: converge.v1.ListCatalogReposResponse.repos:type_name -> converge.v1.CatalogRepo
-	43, // 22: converge.v1.GetFactorySummaryRequest.window:type_name -> google.protobuf.Duration
-	7,  // 23: converge.v1.GetFactorySummaryResponse.summary:type_name -> converge.v1.FactorySummary
-	9,  // 24: converge.v1.GetRunDiffResponse.diff:type_name -> converge.v1.RunDiff
-	10, // 25: converge.v1.GetRunArtifactResponse.artifact:type_name -> converge.v1.RunArtifact
-	1,  // 26: converge.v1.WatchRunEventsResponse.event:type_name -> converge.v1.RunEvent
-	42, // 27: converge.v1.SetControlFlagsResponse.flags:type_name -> converge.v1.ControlFlags
-	39, // 28: converge.v1.SetControlFlagsResponse.updated_at:type_name -> google.protobuf.Timestamp
-	39, // 29: converge.v1.ResetCanaryCircuitResponse.reset_at:type_name -> google.protobuf.Timestamp
-	39, // 30: converge.v1.RedactMissionContentResponse.redacted_at:type_name -> google.protobuf.Timestamp
-	31, // [31:31] is the sub-list for method output_type
-	31, // [31:31] is the sub-list for method input_type
-	31, // [31:31] is the sub-list for extension type_name
-	31, // [31:31] is the sub-list for extension extendee
-	0,  // [0:31] is the sub-list for field type_name
+	44, // 0: converge.v1.RunEvent.created_at:type_name -> google.protobuf.Timestamp
+	44, // 1: converge.v1.RunSummary.created_at:type_name -> google.protobuf.Timestamp
+	44, // 2: converge.v1.RunSummary.updated_at:type_name -> google.protobuf.Timestamp
+	3,  // 3: converge.v1.RunDetail.summary:type_name -> converge.v1.RunSummary
+	1,  // 4: converge.v1.RunDetail.merge_gates:type_name -> converge.v1.MergeGateCheck
+	45, // 5: converge.v1.RunDetail.snapshot:type_name -> converge.v1.TaskStateSnapshot
+	46, // 6: converge.v1.RunDetail.proof:type_name -> converge.v1.ProofBundle
+	2,  // 7: converge.v1.RunDetail.recent_events:type_name -> converge.v1.RunEvent
+	3,  // 8: converge.v1.ActionInboxItem.run:type_name -> converge.v1.RunSummary
+	44, // 9: converge.v1.ActionInboxItem.since:type_name -> google.protobuf.Timestamp
+	44, // 10: converge.v1.LeaseInfo.acquired_at:type_name -> google.protobuf.Timestamp
+	44, // 11: converge.v1.LeaseInfo.expires_at:type_name -> google.protobuf.Timestamp
+	47, // 12: converge.v1.FactorySummary.control_flags:type_name -> converge.v1.ControlFlags
+	44, // 13: converge.v1.FactorySummary.window_start:type_name -> google.protobuf.Timestamp
+	44, // 14: converge.v1.FactorySummary.window_end:type_name -> google.protobuf.Timestamp
+	9,  // 15: converge.v1.RunDiff.files:type_name -> converge.v1.DiffFile
+	44, // 16: converge.v1.RunArtifact.created_at:type_name -> google.protobuf.Timestamp
+	3,  // 17: converge.v1.ListRunsResponse.runs:type_name -> converge.v1.RunSummary
+	4,  // 18: converge.v1.GetRunDetailResponse.detail:type_name -> converge.v1.RunDetail
+	5,  // 19: converge.v1.ListActionInboxResponse.items:type_name -> converge.v1.ActionInboxItem
+	6,  // 20: converge.v1.ListLeasesResponse.leases:type_name -> converge.v1.LeaseInfo
+	7,  // 21: converge.v1.ListCatalogReposResponse.repos:type_name -> converge.v1.CatalogRepo
+	48, // 22: converge.v1.GetFactorySummaryRequest.window:type_name -> google.protobuf.Duration
+	8,  // 23: converge.v1.GetFactorySummaryResponse.summary:type_name -> converge.v1.FactorySummary
+	10, // 24: converge.v1.GetRunDiffResponse.diff:type_name -> converge.v1.RunDiff
+	11, // 25: converge.v1.GetRunArtifactResponse.artifact:type_name -> converge.v1.RunArtifact
+	2,  // 26: converge.v1.WatchRunEventsResponse.event:type_name -> converge.v1.RunEvent
+	47, // 27: converge.v1.SetControlFlagsResponse.flags:type_name -> converge.v1.ControlFlags
+	44, // 28: converge.v1.SetControlFlagsResponse.updated_at:type_name -> google.protobuf.Timestamp
+	44, // 29: converge.v1.ResetCanaryCircuitResponse.reset_at:type_name -> google.protobuf.Timestamp
+	44, // 30: converge.v1.RedactMissionContentResponse.redacted_at:type_name -> google.protobuf.Timestamp
+	0,  // 31: converge.v1.RegisterPushDeviceRequest.platform:type_name -> converge.v1.PushPlatform
+	44, // 32: converge.v1.RegisterPushDeviceResponse.updated_at:type_name -> google.protobuf.Timestamp
+	33, // [33:33] is the sub-list for method output_type
+	33, // [33:33] is the sub-list for method input_type
+	33, // [33:33] is the sub-list for extension type_name
+	33, // [33:33] is the sub-list for extension extendee
+	0,  // [0:33] is the sub-list for field type_name
 }
 
 func init() { file_converge_v1_studio_proto_init() }
@@ -3223,13 +3538,14 @@ func file_converge_v1_studio_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_converge_v1_studio_proto_rawDesc), len(file_converge_v1_studio_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   39,
+			NumEnums:      1,
+			NumMessages:   43,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_converge_v1_studio_proto_goTypes,
 		DependencyIndexes: file_converge_v1_studio_proto_depIdxs,
+		EnumInfos:         file_converge_v1_studio_proto_enumTypes,
 		MessageInfos:      file_converge_v1_studio_proto_msgTypes,
 	}.Build()
 	File_converge_v1_studio_proto = out.File

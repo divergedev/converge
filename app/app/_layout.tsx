@@ -8,8 +8,14 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { resolveOriginFirstDeepLink } from '@/src/api/deeplink';
 import { createConvergeQueryClient } from '@/src/api/query-client';
 import { PrivacyVeil } from '@/src/components/PrivacyVeil';
+import { usePushNotifications } from '@/src/notifications/use-push-notifications';
 import { useSessionStore } from '@/src/stores/session-store';
 import { useTheme } from '@/src/theme/tokens';
+
+function PushNotificationBridge() {
+  usePushNotifications();
+  return null;
+}
 
 export default function RootLayout() {
   const router = useRouter();
@@ -89,6 +95,7 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
+        <PushNotificationBridge />
         <StatusBar style={theme.isDark ? 'light' : 'dark'} />
         <View key={sessionKey} style={[styles.root, { backgroundColor: theme.bg }]}>
           <Stack

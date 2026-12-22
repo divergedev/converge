@@ -13,6 +13,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { authAdapter } from '@/src/api/auth';
 import { discoverCellConfig, isLoopbackHost, parsePairingInput } from '@/src/api/pairing';
 import { QrScannerPanel } from '@/src/components/QrScannerPanel';
+import { unregisterPushDeviceForCell } from '@/src/notifications/use-push-notifications';
 import { useSessionStore } from '@/src/stores/session-store';
 import { regionBadgeColors, useTheme } from '@/src/theme/tokens';
 import type { CellConfig } from '@/src/types/cell';
@@ -287,6 +288,7 @@ export default function PairScreen() {
                   accessibilityRole="button"
                   accessibilityLabel={`Remove ${cell.displayName}`}
                   onPress={async () => {
+                    await unregisterPushDeviceForCell(cell).catch(() => {});
                     await authAdapter.signOut(cell);
                     removeCell(cell.apiBaseUrl, qc);
                   }}

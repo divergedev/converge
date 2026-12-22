@@ -25,6 +25,7 @@ type MemoryStore struct {
 	reviewThreads  map[string]map[string]ReviewThreadRecord
 	templates      map[string]MissionTemplateRecord
 	tokenBlobs     map[string]auth.TokenBlobRecord
+	pushDevices    map[string]PushDeviceRecord
 	now            func() time.Time
 }
 
@@ -40,6 +41,7 @@ func NewMemoryStore() *MemoryStore {
 		reviewThreads:  make(map[string]map[string]ReviewThreadRecord),
 		templates:      make(map[string]MissionTemplateRecord),
 		tokenBlobs:     make(map[string]auth.TokenBlobRecord),
+		pushDevices:    make(map[string]PushDeviceRecord),
 		now:            func() time.Time { return time.Now().UTC() },
 	}
 }

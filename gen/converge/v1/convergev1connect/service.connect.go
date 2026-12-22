@@ -171,6 +171,12 @@ const (
 	// ConvergeServicePromoteCellProcedure is the fully-qualified name of the ConvergeService's
 	// PromoteCell RPC.
 	ConvergeServicePromoteCellProcedure = "/converge.v1.ConvergeService/PromoteCell"
+	// ConvergeServiceRegisterPushDeviceProcedure is the fully-qualified name of the ConvergeService's
+	// RegisterPushDevice RPC.
+	ConvergeServiceRegisterPushDeviceProcedure = "/converge.v1.ConvergeService/RegisterPushDevice"
+	// ConvergeServiceUnregisterPushDeviceProcedure is the fully-qualified name of the ConvergeService's
+	// UnregisterPushDevice RPC.
+	ConvergeServiceUnregisterPushDeviceProcedure = "/converge.v1.ConvergeService/UnregisterPushDevice"
 )
 
 // ConvergeServiceClient is a client for the converge.v1.ConvergeService service.
@@ -221,6 +227,8 @@ type ConvergeServiceClient interface {
 	RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error)
 	CommentOnChange(context.Context, *connect.Request[v1.CommentOnChangeRequest]) (*connect.Response[v1.CommentOnChangeResponse], error)
 	PromoteCell(context.Context, *connect.Request[v1.PromoteCellRequest]) (*connect.Response[v1.PromoteCellResponse], error)
+	RegisterPushDevice(context.Context, *connect.Request[v1.RegisterPushDeviceRequest]) (*connect.Response[v1.RegisterPushDeviceResponse], error)
+	UnregisterPushDevice(context.Context, *connect.Request[v1.UnregisterPushDeviceRequest]) (*connect.Response[v1.UnregisterPushDeviceResponse], error)
 }
 
 // NewConvergeServiceClient constructs a client for the converge.v1.ConvergeService service. By
@@ -510,6 +518,18 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("PromoteCell")),
 			connect.WithClientOptions(opts...),
 		),
+		registerPushDevice: connect.NewClient[v1.RegisterPushDeviceRequest, v1.RegisterPushDeviceResponse](
+			httpClient,
+			baseURL+ConvergeServiceRegisterPushDeviceProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("RegisterPushDevice")),
+			connect.WithClientOptions(opts...),
+		),
+		unregisterPushDevice: connect.NewClient[v1.UnregisterPushDeviceRequest, v1.UnregisterPushDeviceResponse](
+			httpClient,
+			baseURL+ConvergeServiceUnregisterPushDeviceProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("UnregisterPushDevice")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -561,6 +581,8 @@ type convergeServiceClient struct {
 	revokeConnectedOAuth *connect.Client[v1.RevokeConnectedOAuthRequest, v1.RevokeConnectedOAuthResponse]
 	commentOnChange      *connect.Client[v1.CommentOnChangeRequest, v1.CommentOnChangeResponse]
 	promoteCell          *connect.Client[v1.PromoteCellRequest, v1.PromoteCellResponse]
+	registerPushDevice   *connect.Client[v1.RegisterPushDeviceRequest, v1.RegisterPushDeviceResponse]
+	unregisterPushDevice *connect.Client[v1.UnregisterPushDeviceRequest, v1.UnregisterPushDeviceResponse]
 }
 
 // SubmitWorkOrder calls converge.v1.ConvergeService.SubmitWorkOrder.
@@ -793,6 +815,16 @@ func (c *convergeServiceClient) PromoteCell(ctx context.Context, req *connect.Re
 	return c.promoteCell.CallUnary(ctx, req)
 }
 
+// RegisterPushDevice calls converge.v1.ConvergeService.RegisterPushDevice.
+func (c *convergeServiceClient) RegisterPushDevice(ctx context.Context, req *connect.Request[v1.RegisterPushDeviceRequest]) (*connect.Response[v1.RegisterPushDeviceResponse], error) {
+	return c.registerPushDevice.CallUnary(ctx, req)
+}
+
+// UnregisterPushDevice calls converge.v1.ConvergeService.UnregisterPushDevice.
+func (c *convergeServiceClient) UnregisterPushDevice(ctx context.Context, req *connect.Request[v1.UnregisterPushDeviceRequest]) (*connect.Response[v1.UnregisterPushDeviceResponse], error) {
+	return c.unregisterPushDevice.CallUnary(ctx, req)
+}
+
 // ConvergeServiceHandler is an implementation of the converge.v1.ConvergeService service.
 type ConvergeServiceHandler interface {
 	SubmitWorkOrder(context.Context, *connect.Request[v1.SubmitWorkOrderRequest]) (*connect.Response[v1.SubmitWorkOrderResponse], error)
@@ -841,6 +873,8 @@ type ConvergeServiceHandler interface {
 	RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error)
 	CommentOnChange(context.Context, *connect.Request[v1.CommentOnChangeRequest]) (*connect.Response[v1.CommentOnChangeResponse], error)
 	PromoteCell(context.Context, *connect.Request[v1.PromoteCellRequest]) (*connect.Response[v1.PromoteCellResponse], error)
+	RegisterPushDevice(context.Context, *connect.Request[v1.RegisterPushDeviceRequest]) (*connect.Response[v1.RegisterPushDeviceResponse], error)
+	UnregisterPushDevice(context.Context, *connect.Request[v1.UnregisterPushDeviceRequest]) (*connect.Response[v1.UnregisterPushDeviceResponse], error)
 }
 
 // NewConvergeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1126,6 +1160,18 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("PromoteCell")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceRegisterPushDeviceHandler := connect.NewUnaryHandler(
+		ConvergeServiceRegisterPushDeviceProcedure,
+		svc.RegisterPushDevice,
+		connect.WithSchema(convergeServiceMethods.ByName("RegisterPushDevice")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceUnregisterPushDeviceHandler := connect.NewUnaryHandler(
+		ConvergeServiceUnregisterPushDeviceProcedure,
+		svc.UnregisterPushDevice,
+		connect.WithSchema(convergeServiceMethods.ByName("UnregisterPushDevice")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/converge.v1.ConvergeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConvergeServiceSubmitWorkOrderProcedure:
@@ -1220,6 +1266,10 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceCommentOnChangeHandler.ServeHTTP(w, r)
 		case ConvergeServicePromoteCellProcedure:
 			convergeServicePromoteCellHandler.ServeHTTP(w, r)
+		case ConvergeServiceRegisterPushDeviceProcedure:
+			convergeServiceRegisterPushDeviceHandler.ServeHTTP(w, r)
+		case ConvergeServiceUnregisterPushDeviceProcedure:
+			convergeServiceUnregisterPushDeviceHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1411,4 +1461,12 @@ func (UnimplementedConvergeServiceHandler) CommentOnChange(context.Context, *con
 
 func (UnimplementedConvergeServiceHandler) PromoteCell(context.Context, *connect.Request[v1.PromoteCellRequest]) (*connect.Response[v1.PromoteCellResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.PromoteCell is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) RegisterPushDevice(context.Context, *connect.Request[v1.RegisterPushDeviceRequest]) (*connect.Response[v1.RegisterPushDeviceResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.RegisterPushDevice is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) UnregisterPushDevice(context.Context, *connect.Request[v1.UnregisterPushDeviceRequest]) (*connect.Response[v1.UnregisterPushDeviceResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.UnregisterPushDevice is not implemented"))
 }

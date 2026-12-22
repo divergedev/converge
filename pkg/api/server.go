@@ -156,6 +156,7 @@ type Config struct {
 	ControlFlagsWriter  ControlFlagsWriter
 	CanaryResetter      CanaryResetter
 	AuditVerifier       AuditVerifier
+	PushDevices         index.PushDeviceStore
 	DiffReader          DiffReader
 	ArtifactReader      ArtifactReader
 	LeaseLister         LeaseLister
@@ -209,6 +210,11 @@ type httpRequestContextKey struct{}
 func NewServer(cfg Config) *Server {
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = defaultMaxBodyBytes
+	}
+	if cfg.PushDevices == nil && cfg.RunIndex != nil {
+		if ps, ok := cfg.RunIndex.(index.PushDeviceStore); ok {
+			cfg.PushDevices = ps
+		}
 	}
 	if cfg.Authenticator == nil && strings.TrimSpace(cfg.AuthToken) != "" {
 		cfg.Authenticator = auth.NewStaticTokenAuthenticator(cfg.AuthToken)

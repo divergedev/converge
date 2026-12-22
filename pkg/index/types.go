@@ -253,3 +253,15 @@ type MissionTemplateRecord struct {
 	CreatedBy      string    `json:"createdBy,omitempty"`
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
+
+// PushDeviceRecord registers a single mobile device token scoped by (PrincipalID, DataRegion, DeviceID).
+type PushDeviceRecord struct {
+	PrincipalID string    `json:"principalId"`
+	DataRegion  string    `json:"dataRegion"`
+	DeviceID    string    `json:"deviceId"`
+	Platform    string    `json:"platform"` // ios | android
+	PushToken   string    `json:"-"`        // never serialize push tokens into JSON logs/snapshots
+	AppVersion  string    `json:"appVersion,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}

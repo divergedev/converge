@@ -113,4 +113,6 @@ service ConvergeService {
   rpc RevokeConnectedOAuth(RevokeConnectedOAuthRequest) returns (RevokeConnectedOAuthResponse);
   rpc CommentOnChange(CommentOnChangeRequest) returns (CommentOnChangeResponse);
   rpc PromoteCell(PromoteCellRequest) returns (PromoteCellResponse);
+  rpc RegisterPushDevice(RegisterPushDeviceRequest) returns (RegisterPushDeviceResponse);
+  rpc UnregisterPushDevice(UnregisterPushDeviceRequest) returns (UnregisterPushDeviceResponse);
 }

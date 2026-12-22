@@ -50,3 +50,11 @@ type MissionStreamBroker interface {
 	PublishMission(ctx context.Context, missionID string, msg MissionMessageRecord) error
 	SubscribeMission(ctx context.Context, missionID string, afterSeq int64) (<-chan MissionMessageRecord, func(), error)
 }
+
+// PushDeviceStore persists residency-scoped mobile push notification tokens for zero-PII alerts.
+type PushDeviceStore interface {
+	UpsertPushDevice(ctx context.Context, rec PushDeviceRecord) error
+	DeletePushDevice(ctx context.Context, principalID, dataRegion, deviceID string) (bool, error)
+	DeletePushDeviceByToken(ctx context.Context, principalID, dataRegion, pushToken string) (bool, error)
+	ListPushDevices(ctx context.Context, principalID, dataRegion string) ([]PushDeviceRecord, error)
+}
