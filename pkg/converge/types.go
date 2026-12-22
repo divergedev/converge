@@ -225,7 +225,10 @@ func EvaluateAutoMerge(in AutoMergeInput) MergeDecision {
 	if in.Policy.HighAssuranceExcluded {
 		return MergeDecision{Reason: "high_assurance_excluded"}
 	}
-	if !in.Order.AllowAutoMerge || !in.Policy.AllowAutoMerge {
+	if !in.Order.AllowAutoMerge {
+		return MergeDecision{Reason: "auto_merge_disabled_by_policy"}
+	}
+	if in.Proof.Origin != OriginExternal && !in.Policy.AllowAutoMerge {
 		return MergeDecision{Reason: "auto_merge_disabled_by_policy"}
 	}
 	if in.Policy.MinConfidence <= 0 {

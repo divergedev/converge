@@ -71,4 +71,53 @@ func TestVerifier_Verify(t *testing.T) {
 			t.Fatalf("expected FAILED regressed, got %+v err=%v", res, err)
 		}
 	})
+
+	t.Run("ignore base checks skips exact and wildcard base-only jobs", func(t *testing.T) {
+		v := &Verifier{
+			IgnoreBaseChecks: []string{"release-job", "deploy-*", "static-deploy*", "docker-build*"},
+			Provider: &stubProvider{checks: map[string][]CheckStatus{
+				"base": {
+					{Name: "unit", Status: "success"},
+					{Name: "RELEASE-JOB", Status: "success"},
+					{Name: "deploy-prod", Status: "success"},
+					{Name: "static-deploy-edge", Status: "success"},
+					{Name: "docker-build: [amd64]", Status: "success"},
+				},
+				"head": {{Name: "unit", Status: "success"}},
+			}},
+		}
+		res, err := v.Verify(t.Context(), vc)
+		if err != nil || len(res) != 1 || res[0].Status != converge.ProofProven {
+			t.Fatalf("expected PROVEN when only ignored base checks are missing, got %+v err=%v", res, err)
+		}
+	})
+
+	t.Run("non-ignored missing base check still fails", func(t *testing.T) {
+		v := &Verifier{
+			IgnoreBaseChecks: []string{"deploy-*"},
+			Provider: &stubProvider{checks: map[string][]CheckStatus{
+				"base": {{Name: "unit", Status: "success"}, {Name: "deploy-prod", Status: "success"}, {Name: "security-scan", Status: "success"}},
+				"head": {{Name: "unit", Status: "success"}},
+			}},
+		}
+		res, err := v.Verify(t.Context(), vc)
+		if err != nil || len(res) != 1 || res[0].Status != converge.ProofFailed || !strings.Contains(res[0].Summary, "missing=security-scan") {
+			t.Fatalf("expected FAILED missing=security-scan, got %+v err=%v", res, err)
+		}
+	})
+
+	t.Run("required check is never bypassed by IgnoreBaseChecks", func(t *testing.T) {
+		v := &Verifier{
+			RequiredChecks:   []string{"deploy-gate"},
+			IgnoreBaseChecks: []string{"deploy-*"},
+			Provider: &stubProvider{checks: map[string][]CheckStatus{
+				"base": {{Name: "unit", Status: "success"}, {Name: "deploy-gate", Status: "success"}},
+				"head": {{Name: "unit", Status: "success"}},
+			}},
+		}
+		res, err := v.Verify(t.Context(), vc)
+		if err != nil || len(res) != 1 || res[0].Status != converge.ProofFailed || !strings.Contains(res[0].Summary, "missing=deploy-gate") {
+			t.Fatalf("expected FAILED missing=deploy-gate even when matching IgnoreBaseChecks, got %+v err=%v", res, err)
+		}
+	})
 }

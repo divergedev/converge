@@ -282,6 +282,27 @@ func TestEvaluateAutoMerge_ExternalAndRequiredCriteria(t *testing.T) {
 		}
 	})
 
+	t.Run("allows external auto-merge when general AllowAutoMerge is false", func(t *testing.T) {
+		in := validExternalAutoMergeInput()
+		in.Policy.AllowAutoMerge = false
+		got := EvaluateAutoMerge(in)
+		if !got.Allowed {
+			t.Fatalf("expected allowed for external origin with AllowExternalAutoMerge=true and AllowAutoMerge=false, got %+v", got)
+		}
+	})
+
+	t.Run("factory origin still blocked when general AllowAutoMerge is false even if AllowExternalAutoMerge is true", func(t *testing.T) {
+		in := validExternalAutoMergeInput()
+		in.Proof.Origin = OriginFactory
+		in.Proof.CodemodOnly = true
+		in.Policy.AllowAutoMerge = false
+		in.Policy.AllowExternalAutoMerge = true
+		got := EvaluateAutoMerge(in)
+		if got.Allowed || got.Reason != "auto_merge_disabled_by_policy" {
+			t.Fatalf("expected auto_merge_disabled_by_policy for factory origin, got %+v", got)
+		}
+	})
+
 	t.Run("author match is case-insensitive", func(t *testing.T) {
 		in := validExternalAutoMergeInput()
 		in.Proof.CommitAuthors = []string{"DEP-BOT"}

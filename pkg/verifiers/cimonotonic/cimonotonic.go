@@ -29,6 +29,10 @@ type Verifier struct {
 	Provider       Provider
 	CriterionID    string
 	RequiredChecks []string
+	// IgnoreBaseChecks lists case-insensitive exact names or `*` wildcard patterns for
+	// base-branch-only jobs (such as deploy or release jobs) that do not run on PR/MR
+	// pipelines. Never bypasses RequiredChecks.
+	IgnoreBaseChecks []string
 }
 
 var _ converge.ProofVerifier = (*Verifier)(nil)
@@ -111,6 +115,9 @@ func (v *Verifier) Verify(ctx context.Context, vc converge.VerificationContext) 
 		if name == "" {
 			continue
 		}
+		if matchesAnyCheckPattern(name, v.IgnoreBaseChecks) {
+			continue
+		}
 		key := strings.ToLower(name)
 		if _, dup := seen[key]; dup {
 			continue
@@ -163,4 +170,57 @@ func isPassingStatus(status string) bool {
 	default:
 		return false
 	}
+}
+
+func matchesAnyCheckPattern(name string, patterns []string) bool {
+	if len(patterns) == 0 {
+		return false
+	}
+	lowerName := strings.ToLower(name)
+	for _, raw := range patterns {
+		pat := strings.ToLower(strings.TrimSpace(raw))
+		if pat == "" {
+			continue
+		}
+		if matchesCheckPattern(lowerName, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchesCheckPattern matches lowercased name against lowercased pattern supporting `*`
+// wildcards without treating `[` / `]` as character classes (unlike path.Match).
+func matchesCheckPattern(name, pattern string) bool {
+	if !strings.Contains(pattern, "*") {
+		return name == pattern
+	}
+	parts := strings.Split(pattern, "*")
+	if !strings.HasPrefix(pattern, "*") {
+		if !strings.HasPrefix(name, parts[0]) {
+			return false
+		}
+		name = name[len(parts[0]):]
+		parts = parts[1:]
+	}
+	hasTrailingStar := strings.HasSuffix(pattern, "*")
+	if !hasTrailingStar {
+		last := parts[len(parts)-1]
+		if !strings.HasSuffix(name, last) {
+			return false
+		}
+		name = name[:len(name)-len(last)]
+		parts = parts[:len(parts)-1]
+	}
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		idx := strings.Index(name, part)
+		if idx < 0 {
+			return false
+		}
+		name = name[idx+len(part):]
+	}
+	return true
 }
