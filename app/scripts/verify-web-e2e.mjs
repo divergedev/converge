@@ -12,7 +12,6 @@ function resolvePlaywrightModules() {
   const candidates = [
     process.env.PLAYWRIGHT_NODE_MODULES,
     path.resolve(scriptDir, '..', 'node_modules'),
-    path.resolve(repoRoot, 'web', 'node_modules'),
   ].filter(Boolean);
 
   for (const dir of candidates) {

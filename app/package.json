@@ -42,8 +42,10 @@
     "zustand": "^5.0.14"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.10.2",
     "@bufbuild/protoc-gen-es": "^2.13.0",
     "@hegeldev/hegel": "^0.4.3",
+    "@playwright/test": "1.62.1",
     "@react-native/jest-preset": "^0.86.0",
     "@testing-library/react-native": "^14.0.1",
     "@types/jest": "^29.5.14",
