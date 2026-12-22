@@ -467,6 +467,7 @@ type CallerIdentity struct {
 	Capabilities             *Capabilities          `protobuf:"bytes,14,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
 	CellDisplayName          string                 `protobuf:"bytes,15,opt,name=cell_display_name,json=cellDisplayName,proto3" json:"cell_display_name,omitempty"`
 	AvailableCells           []*StudioCellInfo      `protobuf:"bytes,16,rep,name=available_cells,json=availableCells,proto3" json:"available_cells,omitempty"`
+	DiagnosticEnclaveUrl     string                 `protobuf:"bytes,17,opt,name=diagnostic_enclave_url,json=diagnosticEnclaveUrl,proto3" json:"diagnostic_enclave_url,omitempty"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -611,6 +612,13 @@ func (x *CallerIdentity) GetAvailableCells() []*StudioCellInfo {
 		return x.AvailableCells
 	}
 	return nil
+}
+
+func (x *CallerIdentity) GetDiagnosticEnclaveUrl() string {
+	if x != nil {
+		return x.DiagnosticEnclaveUrl
+	}
+	return ""
 }
 
 type GetCallerIdentityRequest struct {
@@ -1439,7 +1447,7 @@ const file_converge_v1_auth_proto_rawDesc = "" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x1d\n" +
 	"\n" +
 	"studio_url\x18\x03 \x01(\tR\tstudioUrl\x12\x18\n" +
-	"\acurrent\x18\x04 \x01(\bR\acurrent\"\x98\x06\n" +
+	"\acurrent\x18\x04 \x01(\bR\acurrent\"\xce\x06\n" +
 	"\x0eCallerIdentity\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05email\x18\x02 \x01(\tR\x05email\x12\x12\n" +
@@ -1458,7 +1466,8 @@ const file_converge_v1_auth_proto_rawDesc = "" +
 	"\x1aconnected_oauth_connectors\x18\r \x03(\tR\x18connectedOauthConnectors\x12=\n" +
 	"\fcapabilities\x18\x0e \x01(\v2\x19.converge.v1.CapabilitiesR\fcapabilities\x12*\n" +
 	"\x11cell_display_name\x18\x0f \x01(\tR\x0fcellDisplayName\x12D\n" +
-	"\x0favailable_cells\x18\x10 \x03(\v2\x1b.converge.v1.StudioCellInfoR\x0eavailableCells\x1a>\n" +
+	"\x0favailable_cells\x18\x10 \x03(\v2\x1b.converge.v1.StudioCellInfoR\x0eavailableCells\x124\n" +
+	"\x16diagnostic_enclave_url\x18\x11 \x01(\tR\x14diagnosticEnclaveUrl\x1a>\n" +
 	"\x10ScopedRolesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x1a\n" +

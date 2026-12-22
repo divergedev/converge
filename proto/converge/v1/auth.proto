@@ -75,6 +75,7 @@ message CallerIdentity {
   Capabilities capabilities = 14;
   string cell_display_name = 15;
   repeated StudioCellInfo available_cells = 16;
+  string diagnostic_enclave_url = 17;
 }
 
 message GetCallerIdentityRequest {}

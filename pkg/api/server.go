@@ -567,6 +567,11 @@ func (s *Server) GetCallerIdentity(ctx context.Context, req *connect.Request[con
 				Current:     false,
 			})
 		}
+		if rawDiagURL := strings.TrimSpace(s.cfg.Residency.DiagnosticEnclaveURL); rawDiagURL != "" {
+			if u, uErr := url.Parse(rawDiagURL); uErr == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+				identity.DiagnosticEnclaveUrl = rawDiagURL
+			}
+		}
 	}
 	if s.cfg.TokenVault != nil && strings.TrimSpace(p.ID) != "" {
 		if vr, vrErr := s.vaultRegion(); vrErr == nil {

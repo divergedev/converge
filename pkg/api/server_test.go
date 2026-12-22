@@ -1258,3 +1258,41 @@ repos:
 		t.Fatalf("expected authorized GetTaskStatus to succeed, got resp=%+v err=%v", resp, err)
 	}
 }
+
+func TestGetCallerIdentity_DiagnosticEnclaveURL(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"valid https", "https://diag-enclave.regional.example.internal", "https://diag-enclave.regional.example.internal"},
+		{"invalid scheme", "javascript:alert(1)", ""},
+		{"empty", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(Config{
+				AuthToken: "tok",
+				Residency: &residency.Config{
+					Mode:                 residency.ModeSovereignCell,
+					CellRegion:           "us",
+					DiagnosticEnclaveURL: tc.raw,
+				},
+			})
+			mux := http.NewServeMux()
+			srv.Register(mux)
+			ts := httptest.NewServer(mux)
+			defer ts.Close()
+			client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+			req := connect.NewRequest(&convergev1.GetCallerIdentityRequest{})
+			req.Header().Set("Authorization", "Bearer tok")
+			resp, err := client.GetCallerIdentity(ctx, req)
+			if err != nil {
+				t.Fatalf("GetCallerIdentity failed: %v", err)
+			}
+			if got := resp.Msg.GetIdentity().GetDiagnosticEnclaveUrl(); got != tc.want {
+				t.Fatalf("diagnostic_enclave_url = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

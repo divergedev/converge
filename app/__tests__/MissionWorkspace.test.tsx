@@ -6,6 +6,7 @@ import { MissionState } from '@/src/gen/converge/v1/mission_pb';
 const mockRefetch = jest.fn(async () => ({}));
 const mockClearLiveSummary = jest.fn();
 const mockApproveMutateAsync = jest.fn(async () => ({}));
+const mockAttachMutateAsync = jest.fn(async () => ({}));
 
 const mockUseMissionDetail = jest.fn();
 const mockUseMissionStream = jest.fn();
@@ -22,6 +23,7 @@ jest.mock('@/src/api/queries', () => ({
   useCallerIdentity: () => ({
     data: {
       id: 'user-1',
+      diagnosticEnclaveUrl: 'https://diag-enclave.regional.example.internal',
       capabilities: {
         canApprovePlan: true,
         canSteerTask: true,
@@ -37,7 +39,7 @@ jest.mock('@/src/api/queries', () => ({
   useApprovePlan: () => ({ mutateAsync: mockApproveMutateAsync, isPending: false }),
   useSendMissionChat: noopMutation,
   useAnswerClarification: noopMutation,
-  useAttachMissionSource: noopMutation,
+  useAttachMissionSource: () => ({ mutateAsync: mockAttachMutateAsync, isPending: false }),
   useMarkMissionReady: noopMutation,
   usePreviewWorkOrder: noopMutation,
   useRevisePlan: noopMutation,
@@ -141,5 +143,29 @@ describe('MissionWorkspace plan approval SHA binding & drift guards', () => {
 
     await fireEvent.press(getByLabelText('Approve: Approve Plan & Execute'));
     expect(mockApproveMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('shows regional diagnostic enclave link and attaches signed brief by brief_id', async () => {
+    mockUseMissionDetail.mockReturnValue(makeDetail(MissionState.CLARIFYING, 'sha-v1-aaaa11112222'));
+    const { getByText, getByLabelText, queryByLabelText } = await render(<MissionWorkspaceScreen />);
+
+    await fireEvent.press(getByText('Sources'));
+    expect(getByText('Open Regional Diagnostic Enclave')).toBeTruthy();
+
+    await fireEvent.press(getByText('Diagnostic Brief'));
+    expect(queryByLabelText('Source inline content')).toBeNull();
+
+    await fireEvent.changeText(getByLabelText('Signed brief ID or URL'), 'diag-brief-01');
+    await fireEvent.press(getByText('Attach Signed Brief'));
+
+    await waitFor(() => {
+      expect(mockAttachMutateAsync).toHaveBeenCalledWith({
+        missionId: 'mission-1',
+        kind: 'diagnostic_brief',
+        url: 'https://diag-enclave.regional.example.internal/v1/briefs/diag-brief-01/export',
+        title: 'Diagnostic Brief diag-brief-01',
+        content: '',
+      });
+    });
   });
 });
