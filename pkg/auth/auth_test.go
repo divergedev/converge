@@ -1320,6 +1320,20 @@ func TestDefaultPolicy_DiagnosticBreakGlassGuardrails(t *testing.T) {
 		AuthTime:    fresh,
 		GlobalRoles: []string{"diag-approver", "diag-signer"},
 	}
+	// Missing or whitespace-only requester identity must fail closed with SEPARATION_OF_DUTIES.
+	for _, act := range []Action{ActionDiagnosticApprove, ActionDiagnosticSignOff} {
+		for _, emptyReq := range []string{"", "   "} {
+			if d, err := eng.Authorize(ctx, AuthzRequest{
+				Principal:      bob,
+				Action:         act,
+				RequesterActor: emptyReq,
+				ProposerActor:  emptyReq,
+				Now:            now,
+			}); err != nil || d.Allowed || d.Code != "SEPARATION_OF_DUTIES" {
+				t.Fatalf("expected SEPARATION_OF_DUTIES for missing requester (%q) on %s, got %+v err=%v", emptyReq, act, d, err)
+			}
+		}
+	}
 	for _, act := range []Action{ActionDiagnosticApprove, ActionDiagnosticSignOff} {
 		if d, err := eng.Authorize(ctx, AuthzRequest{
 			Principal:      bob,

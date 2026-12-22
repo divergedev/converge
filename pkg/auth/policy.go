@@ -537,23 +537,41 @@ func (e *PolicyEngine) Explain(_ context.Context, req AuthzRequest) (ExplainResu
 			})
 		}
 	}
-	diagRequester := req.RequesterActor
+	diagRequester := strings.TrimSpace(req.RequesterActor)
 	if diagRequester == "" {
-		diagRequester = req.ProposerActor
+		diagRequester = strings.TrimSpace(req.ProposerActor)
 	}
-	if g.SeparationOfDuties.NoSelfDiagnosticApproval && req.Action == ActionDiagnosticApprove && p.MatchesActor(diagRequester) {
-		return deny(Decision{
-			Code:        "SEPARATION_OF_DUTIES",
-			Reason:      "requester cannot self-approve their own diagnostic break-glass session",
-			RuleMatched: "guardrails.separation_of_duties.no_self_diagnostic_approval",
-		})
+	if g.SeparationOfDuties.NoSelfDiagnosticApproval && req.Action == ActionDiagnosticApprove {
+		if diagRequester == "" {
+			return deny(Decision{
+				Code:        "SEPARATION_OF_DUTIES",
+				Reason:      "requester identity is required to verify diagnostic break-glass approval separation of duties",
+				RuleMatched: "guardrails.separation_of_duties.no_self_diagnostic_approval",
+			})
+		}
+		if p.MatchesActor(diagRequester) {
+			return deny(Decision{
+				Code:        "SEPARATION_OF_DUTIES",
+				Reason:      "requester cannot self-approve their own diagnostic break-glass session",
+				RuleMatched: "guardrails.separation_of_duties.no_self_diagnostic_approval",
+			})
+		}
 	}
-	if g.SeparationOfDuties.NoSelfDiagnosticSignOff && req.Action == ActionDiagnosticSignOff && p.MatchesActor(diagRequester) {
-		return deny(Decision{
-			Code:        "SEPARATION_OF_DUTIES",
-			Reason:      "requester cannot self-sign-off their own diagnostic brief",
-			RuleMatched: "guardrails.separation_of_duties.no_self_diagnostic_sign_off",
-		})
+	if g.SeparationOfDuties.NoSelfDiagnosticSignOff && req.Action == ActionDiagnosticSignOff {
+		if diagRequester == "" {
+			return deny(Decision{
+				Code:        "SEPARATION_OF_DUTIES",
+				Reason:      "requester identity is required to verify diagnostic brief sign-off separation of duties",
+				RuleMatched: "guardrails.separation_of_duties.no_self_diagnostic_sign_off",
+			})
+		}
+		if p.MatchesActor(diagRequester) {
+			return deny(Decision{
+				Code:        "SEPARATION_OF_DUTIES",
+				Reason:      "requester cannot self-sign-off their own diagnostic brief",
+				RuleMatched: "guardrails.separation_of_duties.no_self_diagnostic_sign_off",
+			})
+		}
 	}
 
 	isRead := isReadAction(req.Action)
