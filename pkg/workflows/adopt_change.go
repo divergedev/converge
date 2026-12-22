@@ -16,6 +16,7 @@ import (
 const (
 	defaultAdoptPollInterval     = 2 * time.Minute
 	defaultAdoptMaxWait          = 24 * time.Hour
+	defaultAdoptMaxWaitV2        = time.Hour
 	defaultAdoptMaxRebases       = 3
 	defaultAdoptMergeableTimeout = 30 * time.Second
 	defaultExternalManagedLabel  = "converge-managed"
@@ -99,9 +100,14 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 	if pollInterval <= 0 {
 		pollInterval = defaultAdoptPollInterval
 	}
+	explicitWaitTimeout := workflow.GetVersion(ctx, "adopt-explicit-wait-timeout", workflow.DefaultVersion, 1) == 1
 	maxWait := in.MaxWait
 	if maxWait <= 0 {
-		maxWait = defaultAdoptMaxWait
+		if explicitWaitTimeout {
+			maxWait = defaultAdoptMaxWaitV2
+		} else {
+			maxWait = defaultAdoptMaxWait
+		}
 	}
 	maxRebases := in.MaxRebases
 	if maxRebases <= 0 {
@@ -634,6 +640,28 @@ adoptLoop:
 		if headAdvCh.ReceiveAsync(&queuedHead) && !strings.EqualFold(strings.TrimSpace(queuedHead.NewHeadSHA), headSHA) {
 			invalidateForNewHead(queuedHead.NewHeadSHA, queuedHead.NewBaseSHA)
 			continue adoptLoop
+		}
+
+		if explicitWaitTimeout && ((!ciPassed && !ciFailed) || !hasReview) && !ciFailed {
+			reason := "review_timeout"
+			if !ciPassed {
+				reason = "ci_timeout"
+			}
+			emitTrace("EscalateDraft", "ESCALATED", 0)
+			postReceipt("ESCALATED", reason, proof.Results)
+			upsertIndex("ESCALATED", "ESCALATED", reason, verRes.ReevaluateAfter)
+			archiveAudit("ESCALATED", reason, proof)
+			return AdoptChangeResult{
+				RunID:           runID,
+				RepoPath:        in.RepoPath,
+				ChangeID:        in.ChangeID,
+				Outcome:         "ESCALATED",
+				HeadSHA:         headSHA,
+				Reason:          reason,
+				Rebases:         rebases,
+				ReevaluateAfter: verRes.ReevaluateAfter,
+				Proof:           proof,
+			}, nil
 		}
 
 		if ciFailed {

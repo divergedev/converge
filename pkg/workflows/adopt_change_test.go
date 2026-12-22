@@ -536,3 +536,58 @@ func TestAdoptChangeWorkflow_RunsVerifiersAfterCIPasses(t *testing.T) {
 		t.Fatalf("unexpected shadow result: %+v", res)
 	}
 }
+
+func TestAdoptChangeWorkflow_ExplicitWaitTimeoutEscalates(t *testing.T) {
+	cases := []struct {
+		name       string
+		poll       activities.ChangeStatusResult
+		wantReason string
+	}{
+		{
+			name: "ci_timeout when CI never finishes",
+			poll: activities.ChangeStatusResult{
+				CIFinished:     false,
+				LiveMergeState: converge.MergeState{ChangeHeadSHA: "head-1", LiveMainHeadSHA: "main-1"},
+			},
+			wantReason: "ci_timeout",
+		},
+		{
+			name: "review_timeout when CI passes but review never arrives",
+			poll: activities.ChangeStatusResult{
+				CIFinished:        true,
+				CIGreen:           true,
+				HasReviewDecision: false,
+				LiveMergeState:    converge.MergeState{ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1"},
+			},
+			wantReason: "review_timeout",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var suite testsuite.WorkflowTestSuite
+			env := suite.NewTestWorkflowEnvironment()
+			var actRef *activities.Activities
+			registerAdoptNoOpSideEffects(env, actRef)
+
+			env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(baseAdoptPolicy(true), nil)
+			env.OnActivity(actRef.PollChangeStatus, mock.Anything, mock.Anything).Return(tc.poll, nil)
+
+			in := baseAdoptInput()
+			in.PollInterval = 5 * time.Second
+			in.MaxWait = 10 * time.Second
+			env.ExecuteWorkflow(AdoptChangeWorkflow, in)
+
+			if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+				t.Fatalf("workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+			}
+			var res AdoptChangeResult
+			if err := env.GetWorkflowResult(&res); err != nil {
+				t.Fatal(err)
+			}
+			if res.Outcome != "ESCALATED" || res.Reason != tc.wantReason {
+				t.Fatalf("expected ESCALATED/%s, got %+v", tc.wantReason, res)
+			}
+		})
+	}
+}

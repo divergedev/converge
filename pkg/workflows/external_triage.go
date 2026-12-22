@@ -3,6 +3,7 @@ package workflows
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,6 +68,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 		cooldown = defaultDeferredReevaluate
 	}
 	now := workflow.Now(ctx).UTC()
+	shadowNoHOL := workflow.GetVersion(ctx, "triage-shadow-no-hol-block", workflow.DefaultVersion, 1) == 1
 
 	var actRef *activities.Activities
 	shortCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
@@ -112,7 +114,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 			if pi != pj {
 				return pi < pj
 			}
-			return items[i].change.ChangeID < items[j].change.ChangeID
+			return compareChangeID(items[i].change.ChangeID, items[j].change.ChangeID)
 		})
 
 		var policy converge.RepoPolicy
@@ -143,6 +145,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 			continue
 		}
 
+		serializeRepo := !shadowNoHOL || !policy.ExternalShadowMode
 		higherActive := false
 		for _, item := range items {
 			ch := item.change
@@ -157,7 +160,9 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 			}
 
 			if isActiveAdoptionState(dedup.State) {
-				higherActive = true
+				if serializeRepo {
+					higherActive = true
+				}
 				if dedup.LastEvaluatedHeadSHA != "" && !strings.EqualFold(dedup.LastEvaluatedHeadSHA, ch.HeadSHA) {
 					_ = workflow.SignalExternalWorkflow(ctx, wfID, "", SignalHeadAdvanced, HeadAdvancedSignal{
 						NewHeadSHA: ch.HeadSHA,
@@ -238,7 +243,9 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 				continue
 			}
 
-			higherActive = true
+			if serializeRepo {
+				higherActive = true
+			}
 			childCtx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
 				WorkflowID:            wfID,
 				ParentClosePolicy:     enumspb.PARENT_CLOSE_POLICY_ABANDON,
@@ -318,6 +325,15 @@ func classifyExternalChange(ch converge.ExternalChange) intake.Proposal {
 		UpdateType: "unknown",
 		Priority:   converge.PriorityP2Product,
 	}
+}
+
+func compareChangeID(a, b string) bool {
+	ai, errA := strconv.Atoi(strings.TrimSpace(a))
+	bi, errB := strconv.Atoi(strings.TrimSpace(b))
+	if errA == nil && errB == nil {
+		return ai < bi
+	}
+	return a < b
 }
 
 func isActiveAdoptionState(state string) bool {

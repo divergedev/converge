@@ -165,3 +165,61 @@ func TestExternalTriageWorkflow_PolicyGatesAndShadowReconciliation(t *testing.T)
 		}
 	}
 }
+
+func TestExternalTriageWorkflow_ShadowModeDoesNotHeadOfLineBlock(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(AdoptChangeWorkflow)
+
+	var actRef *activities.Activities
+	env.OnActivity(actRef.ListOpenExternalChanges, mock.Anything, mock.Anything).Return([]converge.ExternalChange{
+		{RepoPath: "org/shadow", ChangeID: "10", Title: "Update dependency b to 1.0.1", SourceBranch: "renovate/b", HeadSHA: "sha-10", BaseSHA: "m1", Author: "renovate-bot"},
+		{RepoPath: "org/shadow", ChangeID: "2", Title: "Update dependency a to 1.0.1", SourceBranch: "renovate/a", HeadSHA: "sha-2", BaseSHA: "m1", Author: "renovate-bot"},
+		{RepoPath: "org/shadow", ChangeID: "21", Title: "Update dependency c to 1.0.1", SourceBranch: "renovate/c", HeadSHA: "sha-21", BaseSHA: "m1", Author: "renovate-bot"},
+	}, nil)
+	env.OnActivity(actRef.LookupExternalDedupState, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, req activities.LookupExternalDedupStateRequest) (activities.ExternalDedupState, error) {
+			if req.ChangeID == "2" {
+				return activities.ExternalDedupState{
+					Exists:               true,
+					WorkflowID:           AdoptChangeWorkflowID(req.RepoPath, req.ChangeID),
+					State:                "PUBLISHED",
+					LastEvaluatedHeadSHA: "sha-2",
+				}, nil
+			}
+			return activities.ExternalDedupState{}, nil
+		})
+	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:               "org/shadow",
+		AllowExternalAutoMerge: true,
+		ExternalShadowMode:     true,
+	}, nil)
+	env.OnWorkflow(AdoptChangeWorkflow, mock.Anything, mock.Anything).Return(AdoptChangeResult{Outcome: "SHADOW_EVALUATED"}, nil)
+
+	env.ExecuteWorkflow(ExternalTriageWorkflow, ExternalTriageInput{
+		Groups:      []string{"org"},
+		Authors:     []string{"renovate-bot"},
+		Team:        "platform",
+		DataRegion:  "us",
+		DefaultTier: converge.AutonomyTier0Automated,
+	})
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("triage workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res ExternalTriageResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Scanned != 3 || res.SkippedDedup != 1 || res.Started != 2 || res.Deferred != 0 {
+		t.Fatalf("expected shadow mode to avoid HOL blocking, got %+v", res)
+	}
+	if len(res.Items) != 3 || res.Items[0].ChangeID != "2" || res.Items[1].ChangeID != "10" || res.Items[2].ChangeID != "21" {
+		t.Fatalf("expected numeric ChangeID ordering [2, 10, 21], got %+v", res.Items)
+	}
+	if res.Items[0].Action != "SKIPPED_DEDUP" || res.Items[0].Reason != "already_active" {
+		t.Fatalf("expected MR 2 skipped as already_active, got %+v", res.Items[0])
+	}
+	if res.Items[1].Action != "STARTED" || res.Items[2].Action != "STARTED" {
+		t.Fatalf("expected sibling MRs 10 and 21 started concurrently in shadow mode, got %+v", res.Items)
+	}
+}
