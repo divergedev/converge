@@ -2,6 +2,7 @@ node_modules/
 .expo/
 dist-web/
 dist-ios/
+dist-android/
 ios/
 android/
 expo-env.d.ts

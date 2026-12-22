@@ -12,7 +12,8 @@
     "test": "jest",
     "test:properties": "node --test __tests__/properties.hegel.mts",
     "build:web": "EXPO_NO_BUNDLE_SPLITTING=1 expo export --platform web --output-dir dist-web && node scripts/post-export-web.mjs dist-web",
-    "build:ios": "expo export --platform ios --output-dir dist-ios"
+    "build:ios": "expo export --platform ios --output-dir dist-ios",
+    "build:android": "expo export --platform android --output-dir dist-android"
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.12.1",
@@ -68,6 +69,7 @@
       "/node_modules/",
       "/dist-web/",
       "/dist-ios/",
+      "/dist-android/",
       "\\.hegel\\.mts$"
     ],
     "testTimeout": 30000

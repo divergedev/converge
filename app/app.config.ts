@@ -42,6 +42,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   android: {
     package: androidPackage,
+    allowBackup: false,
     ...(intentFilters ? { intentFilters } : {}),
   },
   web: {
@@ -50,12 +51,13 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   plugins: [
     'expo-router',
-    'expo-secure-store',
+    ['expo-secure-store', { configureAndroidBackup: false }],
     [
       'expo-camera',
       {
         cameraPermission: 'Scan a Converge cell pairing QR code from Studio.',
         microphonePermission: false,
+        recordAudioAndroid: false,
       },
     ],
   ],

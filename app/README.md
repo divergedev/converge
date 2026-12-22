@@ -45,6 +45,17 @@ cd app/ios && LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 pod install
 #   -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
 #   CODE_SIGNING_ALLOWED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES SWIFT_VERSION=5.0 build
 
+# Native Android prebuild & Gradle APK build (requires JDK 17 + Android SDK)
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export PATH="$ANDROID_HOME/platform-tools:$JAVA_HOME/bin:$PATH"
+CONVERGE_ASSOCIATED_DOMAIN=events.example.com \
+  CONVERGE_ANDROID_PACKAGE=com.example.converge \
+  npx --prefix app expo prebuild --platform android --clean
+(cd app/android && ./gradlew assembleRelease)   # or assembleDebug
+# Extract signing certificate SHA-256 fingerprint for /.well-known/assetlinks.json:
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app/android/app/build/outputs/apk/release/app-release.apk
+
 # Local signed/internal binary build (no cloud OTA)
 npx eas-cli build --local --profile preview --platform ios
 npx eas-cli build --local --profile preview --platform android

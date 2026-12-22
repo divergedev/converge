@@ -1,4 +1,4 @@
-.PHONY: vet lint build test proto-lint proto-breaking proto-gen tla check web-gen web-build web-test web-e2e app-gen app-typecheck app-test app-test-properties app-build-web app-build-ios app-embed-web app-web-e2e
+.PHONY: vet lint build test proto-lint proto-breaking proto-gen tla check web-gen web-build web-test web-e2e app-gen app-typecheck app-test app-test-properties app-build-web app-build-ios app-build-android app-embed-web app-web-e2e
 
 TLA_DIR := specs/tla
 TLA_SPEC := $(TLA_DIR)/FactoryControlPlane.tla
@@ -74,6 +74,9 @@ app-build-web:
 
 app-build-ios:
 	npm --prefix app run build:ios
+
+app-build-android:
+	npm --prefix app run build:android
 
 app-embed-web:
 	npm --prefix app run build:web
