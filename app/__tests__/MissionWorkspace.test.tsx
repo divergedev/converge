@@ -7,6 +7,7 @@ const mockRefetch = jest.fn(async () => ({}));
 const mockClearLiveSummary = jest.fn();
 const mockApproveMutateAsync = jest.fn(async () => ({}));
 const mockAttachMutateAsync = jest.fn(async () => ({}));
+const mockUseCallerIdentity = jest.fn();
 
 const mockUseMissionDetail = jest.fn();
 const mockUseMissionStream = jest.fn();
@@ -20,20 +21,7 @@ jest.mock('expo-router', () => ({
 
 jest.mock('@/src/api/queries', () => ({
   formatTimestamp: () => '2026-12-20T00:00:00Z',
-  useCallerIdentity: () => ({
-    data: {
-      id: 'user-1',
-      diagnosticEnclaveUrl: 'https://diag-enclave.regional.example.internal',
-      capabilities: {
-        canApprovePlan: true,
-        canSteerTask: true,
-        canFleetRollout: true,
-        canMergeChange: true,
-        canProposeRule: true,
-        elevationHints: {},
-      },
-    },
-  }),
+  useCallerIdentity: () => mockUseCallerIdentity(),
   useMissionDetail: (...args: unknown[]) => mockUseMissionDetail(...args),
   useMissionStream: (...args: unknown[]) => mockUseMissionStream(...args),
   useApprovePlan: () => ({ mutateAsync: mockApproveMutateAsync, isPending: false }),
@@ -79,6 +67,20 @@ function makeDetail(state: MissionState, sha: string) {
 describe('MissionWorkspace plan approval SHA binding & drift guards', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockUseCallerIdentity.mockReturnValue({
+      data: {
+        id: 'user-1',
+        diagnosticEnclaveUrl: 'https://diag-enclave.regional.example.internal',
+        capabilities: {
+          canApprovePlan: true,
+          canSteerTask: true,
+          canFleetRollout: true,
+          canMergeChange: true,
+          canProposeRule: true,
+          elevationHints: {},
+        },
+      },
+    });
     mockUseMissionStream.mockReturnValue({
       liveMessages: [],
       liveSummary: null,
@@ -167,5 +169,28 @@ describe('MissionWorkspace plan approval SHA binding & drift guards', () => {
         content: '',
       });
     });
+  });
+
+  it('hides diagnostic enclave link and Diagnostic Brief option when diagnosticEnclaveUrl is absent', async () => {
+    mockUseCallerIdentity.mockReturnValue({
+      data: {
+        id: 'user-1',
+        diagnosticEnclaveUrl: '',
+        capabilities: {
+          canApprovePlan: true,
+          canSteerTask: true,
+          canFleetRollout: true,
+          canMergeChange: true,
+          canProposeRule: true,
+          elevationHints: {},
+        },
+      },
+    });
+    mockUseMissionDetail.mockReturnValue(makeDetail(MissionState.CLARIFYING, 'sha-v1-aaaa11112222'));
+    const { getByText, queryByText } = await render(<MissionWorkspaceScreen />);
+
+    await fireEvent.press(getByText('Sources'));
+    expect(queryByText('Open Regional Diagnostic Enclave')).toBeNull();
+    expect(queryByText('Diagnostic Brief')).toBeNull();
   });
 });
