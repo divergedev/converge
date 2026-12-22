@@ -70,6 +70,7 @@ func registerAdoptNoOpSideEffects(env *testsuite.TestWorkflowEnvironment, actRef
 	env.OnActivity(actRef.AddChangeLabels, mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity(actRef.UpsertStickyReceipt, mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity(actRef.RecordShadowDecision, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.HydrateExternalChange, mock.Anything, mock.Anything).Return(converge.ExternalChangeDetails{}, nil)
 }
 
 func TestAdoptChangeWorkflowID(t *testing.T) {
@@ -89,6 +90,7 @@ func TestAdoptChangeWorkflow_ShadowMode(t *testing.T) {
 	env.OnActivity(actRef.RecordAudit, mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity(actRef.UpsertStickyReceipt, mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity(actRef.RecordShadowDecision, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.HydrateExternalChange, mock.Anything, mock.Anything).Return(converge.ExternalChangeDetails{}, nil)
 
 	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(baseAdoptPolicy(true), nil)
 	env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Return(provenExternalVerifiers(), nil)
@@ -165,6 +167,7 @@ func TestAdoptChangeWorkflow_LiveAutoMergeHappyPath(t *testing.T) {
 	env.OnActivity(actRef.RecordAudit, mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity(actRef.UpsertStickyReceipt, mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity(actRef.RecordShadowDecision, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.HydrateExternalChange, mock.Anything, mock.Anything).Return(converge.ExternalChangeDetails{}, nil)
 	env.OnActivity(actRef.AddChangeLabels, mock.Anything, activities.AddChangeLabelsRequest{
 		RepoPath: "org/svc",
 		ChangeID: "42",
@@ -414,4 +417,65 @@ func TestAdoptChangeWorkflow_EscalationAndControlFlagDrain(t *testing.T) {
 			t.Fatalf("expected auto_merge_paused escalation, got %+v", res)
 		}
 	})
+}
+
+func TestAdoptChangeWorkflow_HydratesMetadataAndChangedFiles(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	var actRef *activities.Activities
+	env.OnActivity(actRef.ValidateRepoRegion, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordTraceEvent, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.UpsertRunSnapshot, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.AddChangeLabels, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.UpsertStickyReceipt, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordShadowDecision, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.EnsureRepoLease, mock.Anything, mock.Anything).Return(nil)
+	wireAdoptLeaseGrantCallbacks(env)
+
+	pol := baseAdoptPolicy(false)
+	pol.AllowedExternalAuthors = []converge.ExternalAuthorRule{
+		{Username: "group_123_bot", CommitEmails: []string{"dep-bot@example.com"}, DeterministicBot: true},
+	}
+	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(pol, nil)
+	env.OnActivity(actRef.HydrateExternalChange, mock.Anything, mock.Anything).Return(converge.ExternalChangeDetails{
+		HeadSHA:       "head-1",
+		BaseSHA:       "hydrated-main-1",
+		CommitAuthors: []string{"dep-bot@example.com"},
+		ChangedFiles:  []string{"go.mod", "go.sum"},
+	}, nil)
+
+	var seenVC converge.VerificationContext
+	env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		seenVC = args.Get(1).(activities.RunExternalVerifiersRequest).VC
+	}).Return(provenExternalVerifiers(), nil)
+	env.OnActivity(actRef.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(actRef.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{
+		CIFinished: true, CIGreen: true, HasReviewDecision: true,
+		LiveMergeState: converge.MergeState{ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "hydrated-main-1"},
+		Review:         converge.ReviewDecision{Verdict: converge.VerdictApproved, ApprovedSHA: "head-1", AuthorActor: "group_123_bot", ApproverActor: "reviewer-bot", MergeConfidence: 5},
+	}, nil)
+	env.OnActivity(actRef.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "hydrated-main-1",
+	}, nil)
+	env.OnActivity(actRef.ApproveExternalChange, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.WaitChangeMergeable, mock.Anything, mock.Anything).Return(activities.WaitChangeMergeableResult{Ready: true, Status: "mergeable"}, nil)
+	env.OnActivity(actRef.AtomicMerge, mock.Anything, mock.Anything).Return(nil)
+
+	in := baseAdoptInput()
+	in.BaseSHA = ""
+	in.CommitAuthors = nil
+	in.ChangedFiles = nil
+	env.ExecuteWorkflow(AdoptChangeWorkflow, in)
+
+	var res AdoptChangeResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "MERGED" {
+		t.Fatalf("expected MERGED after hydration + commit_emails match, got %+v", res)
+	}
+	if seenVC.BaseSHA != "hydrated-main-1" || len(seenVC.ChangedFiles) != 2 || len(seenVC.CommitAuthors) != 1 || seenVC.CommitAuthors[0] != "dep-bot@example.com" {
+		t.Fatalf("unexpected VerificationContext passed to verifiers: %+v", seenVC)
+	}
 }

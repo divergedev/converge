@@ -291,6 +291,21 @@ func TestEvaluateAutoMerge_ExternalAndRequiredCriteria(t *testing.T) {
 		}
 	})
 
+	t.Run("matches commit_emails case-insensitively and rejects unknown emails", func(t *testing.T) {
+		in := validExternalAutoMergeInput()
+		in.Policy.AllowedExternalAuthors = []ExternalAuthorRule{
+			{Username: "group_123_bot_abc", CommitEmails: []string{"dep-bot@example.com"}, DeterministicBot: true},
+		}
+		in.Proof.CommitAuthors = []string{"Dep-Bot@Example.com"}
+		if got := EvaluateAutoMerge(in); !got.Allowed {
+			t.Fatalf("expected allowed via commit_emails match, got %+v", got)
+		}
+		in.Proof.CommitAuthors = []string{"stranger@example.com"}
+		if got := EvaluateAutoMerge(in); got.Allowed || got.Reason != "disallowed_external_author" {
+			t.Fatalf("expected disallowed_external_author, got %+v", got)
+		}
+	})
+
 	t.Run("allows non-deterministic external agent when AllowLLMAutoMerge enabled", func(t *testing.T) {
 		in := validExternalAutoMergeInput()
 		in.Proof.CommitAuthors = []string{"coding-agent"}

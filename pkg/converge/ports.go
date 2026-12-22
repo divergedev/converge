@@ -235,3 +235,16 @@ type ExternalChange struct {
 type ExternalChangeEnumerator interface {
 	ListOpenExternalChanges(ctx context.Context, groups []string, authors []string) ([]ExternalChange, error)
 }
+
+// ExternalChangeDetails carries hydrated metadata for a single external PR/MR without raw diff bytes.
+type ExternalChangeDetails struct {
+	HeadSHA       string   `json:"headSha,omitempty"`
+	BaseSHA       string   `json:"baseSha,omitempty"`
+	CommitAuthors []string `json:"commitAuthors,omitempty"`
+	ChangedFiles  []string `json:"changedFiles,omitempty"`
+}
+
+// ExternalChangeHydrator fetches SHAs, commit authors, and changed file paths for one external PR/MR.
+type ExternalChangeHydrator interface {
+	HydrateExternalChange(ctx context.Context, repoPath, changeID string) (ExternalChangeDetails, error)
+}

@@ -429,14 +429,16 @@ func TestGitLabOps_AsyncRebaseRevertNormalizerAndExtensions(t *testing.T) {
 	}
 
 	ext, err := gl.ListOpenExternalChanges(t.Context(), []string{"org"}, []string{"dep-bot"})
-	if err != nil || len(ext) != 1 || ext[0].BaseSHA != "base-1" || len(ext[0].CommitAuthors) != 1 || ext[0].CommitAuthors[0] != "dep-bot@example.com" {
+	if err != nil || len(ext) != 1 || ext[0].ChangeID != "12" || ext[0].HeadSHA != "head-old" || len(ext[0].CommitAuthors) != 0 {
 		t.Fatalf("unexpected ListOpenExternalChanges: %+v err=%v", ext, err)
 	}
 }
 
 func TestGitLabListOpenExternalChanges_Pagination(t *testing.T) {
-	t.Run("follows X-Next-Page and deduplicates", func(t *testing.T) {
+	t.Run("follows X-Next-Page, deduplicates, avoids N+1 calls, and truncates description", func(t *testing.T) {
 		var requestedPages []string
+		var detailOrCommitCalls int
+		bigDesc := strings.Repeat("é", 3000) // 6000 UTF-8 bytes
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/groups/org/merge_requests":
@@ -452,6 +454,7 @@ func TestGitLabListOpenExternalChanges_Pagination(t *testing.T) {
 						{
 							"iid":           1,
 							"title":         "mr-1",
+							"description":   bigDesc,
 							"source_branch": "deps/1",
 							"target_branch": "main",
 							"sha":           "sha-1",
@@ -498,11 +501,9 @@ func TestGitLabListOpenExternalChanges_Pagination(t *testing.T) {
 					t.Errorf("unexpected page %q", page)
 					http.NotFound(w, r)
 				}
-			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/commits"):
-				_ = json.NewEncoder(w).Encode([]map[string]string{
-					{"author_email": "dep-bot@example.com"},
-				})
 			default:
+				detailOrCommitCalls++
+				t.Errorf("unexpected per-MR API call: %s %s", r.Method, r.URL.Path)
 				http.NotFound(w, r)
 			}
 		}))
@@ -516,11 +517,17 @@ func TestGitLabListOpenExternalChanges_Pagination(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ListOpenExternalChanges failed: %v", err)
 		}
+		if detailOrCommitCalls != 0 {
+			t.Fatalf("expected 0 per-MR calls, got %d", detailOrCommitCalls)
+		}
 		if len(requestedPages) != 2 || requestedPages[0] != "1" || requestedPages[1] != "2" {
 			t.Fatalf("expected pages [1 2], got %v", requestedPages)
 		}
 		if len(got) != 3 || got[0].ChangeID != "1" || got[1].ChangeID != "2" || got[2].ChangeID != "3" {
 			t.Fatalf("expected deduplicated MRs [1 2 3], got %+v", got)
+		}
+		if len(got[0].Description) > maxExternalDescriptionBytes {
+			t.Fatalf("expected truncated description <= %d bytes, got %d", maxExternalDescriptionBytes, len(got[0].Description))
 		}
 	})
 
@@ -548,4 +555,89 @@ func TestGitLabListOpenExternalChanges_Pagination(t *testing.T) {
 			t.Fatalf("expected pagination cap at 10 pages, got %d", pages)
 		}
 	})
+}
+
+func TestGitLabHydrateExternalChange(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/merge_requests/12/changes"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"sha":       "head-12",
+				"diff_refs": map[string]string{"base_sha": "base-12"},
+				"changes": []map[string]string{
+					{"old_path": "go.mod", "new_path": "go.mod", "diff": "huge diff"},
+					{"old_path": "old.sum", "new_path": ""},
+					{"old_path": "go.mod", "new_path": "go.mod"},
+				},
+			})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/merge_requests/12/commits"):
+			_ = json.NewEncoder(w).Encode([]map[string]string{
+				{"author_email": "dep-bot@example.com"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	gl, err := NewGitLabProvider(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := gl.HydrateExternalChange(t.Context(), "org/svc", "12")
+	if err != nil {
+		t.Fatalf("HydrateExternalChange failed: %v", err)
+	}
+	if details.HeadSHA != "head-12" || details.BaseSHA != "base-12" {
+		t.Fatalf("unexpected SHAs: %+v", details)
+	}
+	if len(details.ChangedFiles) != 2 || details.ChangedFiles[0] != "go.mod" || details.ChangedFiles[1] != "old.sum" {
+		t.Fatalf("unexpected ChangedFiles: %v", details.ChangedFiles)
+	}
+	if len(details.CommitAuthors) != 1 || details.CommitAuthors[0] != "dep-bot@example.com" {
+		t.Fatalf("unexpected CommitAuthors: %v", details.CommitAuthors)
+	}
+}
+
+func TestGitHubHydrateExternalChange(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/pulls/7":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"head": map[string]string{"sha": "gh-head-7"},
+				"base": map[string]string{"sha": "gh-base-7"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/pulls/7/files":
+			_ = json.NewEncoder(w).Encode([]map[string]string{
+				{"filename": "package.json"},
+				{"filename": "pnpm-lock.yaml"},
+				{"filename": "package.json"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/pulls/7/commits":
+			_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+				{"author": map[string]string{"login": "dependabot[bot]"}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	gh, err := NewGitHubProvider(GitHubConfig{BaseURL: srv.URL, Token: "gh-tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := gh.HydrateExternalChange(t.Context(), "org/svc", "7")
+	if err != nil {
+		t.Fatalf("GitHub HydrateExternalChange failed: %v", err)
+	}
+	if details.HeadSHA != "gh-head-7" || details.BaseSHA != "gh-base-7" {
+		t.Fatalf("unexpected SHAs: %+v", details)
+	}
+	if len(details.ChangedFiles) != 2 || details.ChangedFiles[0] != "package.json" || details.ChangedFiles[1] != "pnpm-lock.yaml" {
+		t.Fatalf("unexpected ChangedFiles: %v", details.ChangedFiles)
+	}
+	if len(details.CommitAuthors) != 1 || details.CommitAuthors[0] != "dependabot[bot]" {
+		t.Fatalf("unexpected CommitAuthors: %v", details.CommitAuthors)
+	}
 }

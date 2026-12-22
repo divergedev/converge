@@ -85,6 +85,11 @@ func (s *spyDualVCS) ListOpenExternalChanges(_ context.Context, _, _ []string) (
 	return nil, nil
 }
 
+func (s *spyDualVCS) HydrateExternalChange(_ context.Context, _, _ string) (ExternalChangeDetails, error) {
+	s.calls = append(s.calls, "HydrateExternalChange")
+	return ExternalChangeDetails{HeadSHA: "h1", BaseSHA: "b1"}, nil
+}
+
 func TestDualIdentityProvider_SeparatesPublisherAndMergerIdentities(t *testing.T) {
 	if _, err := NewDualIdentityProvider(DualIdentityConfig{Merger: &spyDualVCS{}}); err == nil {
 		t.Fatal("expected error for nil publisher")
@@ -162,11 +167,14 @@ func TestDualIdentityProvider_SeparatesPublisherAndMergerIdentities(t *testing.T
 	if _, err := p.ListOpenExternalChanges(ctx, []string{"org"}, []string{"dep-bot"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := p.HydrateExternalChange(ctx, "repo", "1"); err != nil {
+		t.Fatal(err)
+	}
 
 	if len(mrg.calls) != 2 || mrg.calls[1] != "ApproveChange" {
 		t.Fatalf("expected ApproveChange routed strictly to merger, got %v", mrg.calls)
 	}
-	if len(pub.calls) != 11 {
-		t.Fatalf("expected 11 calls routed to publisher, got %v", pub.calls)
+	if len(pub.calls) != 12 {
+		t.Fatalf("expected 12 calls routed to publisher, got %v", pub.calls)
 	}
 }

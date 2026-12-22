@@ -84,6 +84,7 @@ var (
 	_ BlobReader             = (*GitLabProvider)(nil)
 	_ RevertCreator          = (*GitLabProvider)(nil)
 	_ ExternalChangeLister   = (*GitLabProvider)(nil)
+	_ ExternalChangeHydrator = (*GitLabProvider)(nil)
 )
 
 const (

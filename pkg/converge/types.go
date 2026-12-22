@@ -55,8 +55,9 @@ const (
 // ExternalAuthorRule classifies an allowed external automation author and whether
 // its edits are treated as deterministic (vs. requiring Policy.AllowLLMAutoMerge).
 type ExternalAuthorRule struct {
-	Username         string `json:"username"`
-	DeterministicBot bool   `json:"deterministicBot"`
+	Username         string   `json:"username"`
+	CommitEmails     []string `json:"commitEmails,omitempty" yaml:"commit_emails,omitempty"`
+	DeterministicBot bool     `json:"deterministicBot"`
 }
 
 // RepoPolicy defines per-repository automation and merge thresholds resolved via PolicyLoader.
@@ -309,6 +310,12 @@ func matchExternalAuthor(author string, rules []ExternalAuthorRule) (ExternalAut
 		u := strings.TrimSpace(rule.Username)
 		if u != "" && strings.EqualFold(u, author) {
 			return rule, true
+		}
+		for _, rawEmail := range rule.CommitEmails {
+			email := strings.TrimSpace(rawEmail)
+			if email != "" && strings.EqualFold(email, author) {
+				return rule, true
+			}
 		}
 	}
 	return ExternalAuthorRule{}, false

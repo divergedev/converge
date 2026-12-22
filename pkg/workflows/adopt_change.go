@@ -141,6 +141,8 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 
 	headSHA := strings.TrimSpace(in.HeadSHA)
 	baseSHA := strings.TrimSpace(in.BaseSHA)
+	commitAuthors := append([]string(nil), in.CommitAuthors...)
+	changedFiles := append([]string(nil), in.ChangedFiles...)
 
 	var (
 		stateVersion   int64
@@ -394,6 +396,28 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 
 adoptLoop:
 	for {
+		if workflow.GetVersion(ctx, "adopt-hydrate-external-change", workflow.DefaultVersion, 1) == 1 {
+			var details converge.ExternalChangeDetails
+			if err := workflow.ExecuteActivity(vcsCtx, actRef.HydrateExternalChange, activities.HydrateExternalChangeRequest{
+				RepoPath: in.RepoPath,
+				ChangeID: in.ChangeID,
+			}).Get(ctx, &details); err != nil {
+				return AdoptChangeResult{}, err
+			}
+			if headSHA == "" && strings.TrimSpace(details.HeadSHA) != "" {
+				headSHA = strings.TrimSpace(details.HeadSHA)
+			}
+			if strings.TrimSpace(details.BaseSHA) != "" {
+				baseSHA = strings.TrimSpace(details.BaseSHA)
+			}
+			if len(details.CommitAuthors) > 0 {
+				commitAuthors = details.CommitAuthors
+			}
+			if len(details.ChangedFiles) > 0 {
+				changedFiles = details.ChangedFiles
+			}
+		}
+
 		// 2. Build ProofBundle strictly using the MR's merge base (in.BaseSHA / rebase result).
 		proof := converge.ProofBundle{
 			RepoPath:      in.RepoPath,
@@ -402,7 +426,7 @@ adoptLoop:
 			MainBaseSHA:   baseSHA,
 			HeadSHA:       headSHA,
 			CISourceSHA:   ciSourceSHA,
-			CommitAuthors: in.CommitAuthors,
+			CommitAuthors: commitAuthors,
 			DataRegion:    in.Order.DataRegion,
 		}
 
@@ -417,8 +441,8 @@ adoptLoop:
 				HeadSHA:       headSHA,
 				TargetBranch:  in.TargetBranch,
 				Author:        in.Author,
-				CommitAuthors: in.CommitAuthors,
-				ChangedFiles:  in.ChangedFiles,
+				CommitAuthors: commitAuthors,
+				ChangedFiles:  changedFiles,
 				Labels:        in.Labels,
 				Metadata:      in.Metadata,
 			},

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.temporal.io/sdk/temporal"
 
@@ -256,13 +257,59 @@ type ListOpenExternalChangesRequest struct {
 	Authors []string `json:"authors"`
 }
 
-// ListOpenExternalChanges lists open external changes when ExternalChangeEnumerator is implemented.
+const maxExternalChangeDescriptionBytes = 4096
+
+// ListOpenExternalChanges lists open external changes when ExternalChangeEnumerator is implemented,
+// filtering to policy-eligible repos (when Policy is configured) and capping description sizes.
 func (a *Activities) ListOpenExternalChanges(ctx context.Context, req ListOpenExternalChangesRequest) ([]converge.ExternalChange, error) {
 	en, ok := a.VCS.(converge.ExternalChangeEnumerator)
 	if !ok {
 		return nil, temporal.NewNonRetryableApplicationError("vcs provider does not implement ExternalChangeEnumerator", "ERR_CONFIG", nil)
 	}
-	return en.ListOpenExternalChanges(ctx, req.Groups, req.Authors)
+	changes, err := en.ListOpenExternalChanges(ctx, req.Groups, req.Authors)
+	if err != nil {
+		return nil, err
+	}
+	policyCache := make(map[string]bool)
+	out := make([]converge.ExternalChange, 0, len(changes))
+	for _, ch := range changes {
+		if a.Policy != nil {
+			repo := strings.TrimSpace(ch.RepoPath)
+			allowed, cached := policyCache[repo]
+			if !cached {
+				pol, pErr := a.Policy.ResolveRepoPolicy(ctx, repo)
+				allowed = pErr == nil && !pol.HighAssuranceExcluded && pol.AllowExternalAutoMerge
+				policyCache[repo] = allowed
+			}
+			if !allowed {
+				continue
+			}
+		}
+		if len(ch.Description) > maxExternalChangeDescriptionBytes {
+			end := maxExternalChangeDescriptionBytes
+			for end > 0 && !utf8.RuneStart(ch.Description[end]) {
+				end--
+			}
+			ch.Description = ch.Description[:end]
+		}
+		out = append(out, ch)
+	}
+	return out, nil
+}
+
+// HydrateExternalChangeRequest identifies a single external PR/MR to hydrate.
+type HydrateExternalChangeRequest struct {
+	RepoPath string `json:"repoPath"`
+	ChangeID string `json:"changeId"`
+}
+
+// HydrateExternalChange fetches SHAs, commit authors, and changed file paths when ExternalChangeHydrator is implemented.
+func (a *Activities) HydrateExternalChange(ctx context.Context, req HydrateExternalChangeRequest) (converge.ExternalChangeDetails, error) {
+	h, ok := a.VCS.(converge.ExternalChangeHydrator)
+	if !ok {
+		return converge.ExternalChangeDetails{}, nil
+	}
+	return h.HydrateExternalChange(ctx, req.RepoPath, req.ChangeID)
 }
 
 // RecordShadowDecisionRequest records a shadow evaluation metric outcome.

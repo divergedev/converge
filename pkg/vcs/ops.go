@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
@@ -19,9 +20,10 @@ import (
 const DefaultReceiptMarker = "<!-- converge-receipt -->"
 
 const (
-	defaultMaxBlobReadBytes    int64 = 4 << 20
-	defaultWaitMergeableWindow       = 60 * time.Second
-	defaultWaitMergeablePoll         = 2 * time.Second
+	defaultMaxBlobReadBytes     int64 = 4 << 20
+	defaultWaitMergeableWindow        = 60 * time.Second
+	defaultWaitMergeablePoll          = 2 * time.Second
+	maxExternalDescriptionBytes       = 4096
 )
 
 // ChangeCommenter posts a review comment onto a pull/merge request on a VCS forge.
@@ -55,6 +57,12 @@ type ExternalChange = converge.ExternalChange
 
 // ExternalChangeLister discovers open external pull/merge requests authored by allowed accounts.
 type ExternalChangeLister = converge.ExternalChangeEnumerator
+
+// ExternalChangeDetails carries hydrated metadata for a single external PR/MR without raw diff bytes.
+type ExternalChangeDetails = converge.ExternalChangeDetails
+
+// ExternalChangeHydrator fetches SHAs, commit authors, and changed file paths for one external PR/MR.
+type ExternalChangeHydrator = converge.ExternalChangeHydrator
 
 // PostChangeComment posts a review note on a GitLab merge request.
 func (g *GitLabProvider) PostChangeComment(ctx context.Context, repoPath, changeID, body string) error {
@@ -457,8 +465,8 @@ func (g *GitLabProvider) GetChangeCommits(ctx context.Context, repoPath, changeI
 
 const maxGitLabExternalChangesPages = 10
 
-// ListOpenExternalChanges lists open GitLab merge requests authored by authors across groups,
-// enriching each change with canonical CommitAuthors and DiffRefs.BaseSHA.
+// ListOpenExternalChanges lists open GitLab merge requests authored by authors across groups
+// without per-MR detail or commit API calls, capping descriptions to avoid Temporal payload overflow.
 func (g *GitLabProvider) ListOpenExternalChanges(ctx context.Context, groups []string, authors []string) ([]ExternalChange, error) {
 	cleanAuthors := cleanLabels(authors)
 	if len(cleanAuthors) == 0 {
@@ -499,38 +507,21 @@ func (g *GitLabProvider) ListOpenExternalChanges(ctx context.Context, groups []s
 						baseSHA = strings.TrimSpace(mr.DiffRefs.BaseSHA)
 					}
 					headSHA := strings.TrimSpace(mr.SHA)
-					if baseSHA == "" || headSHA == "" {
-						detailURL := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
-						var detail gitlabMRResp
-						if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, detailURL, g.headers(), nil, &detail); err == nil {
-							if headSHA == "" {
-								headSHA = strings.TrimSpace(detail.SHA)
-							}
-							if baseSHA == "" && detail.DiffRefs != nil {
-								baseSHA = strings.TrimSpace(detail.DiffRefs.BaseSHA)
-							}
-						}
-					}
-					commitAuthors, err := g.GetChangeCommits(ctx, repoPath, changeID)
-					if err != nil {
-						return out, err
-					}
 					isDraft := mr.Draft || strings.HasPrefix(strings.TrimSpace(mr.Title), "Draft:") || strings.HasPrefix(strings.TrimSpace(mr.Title), "WIP:")
 					out = append(out, ExternalChange{
-						RepoPath:      repoPath,
-						ChangeID:      changeID,
-						Title:         mr.Title,
-						Description:   mr.Description,
-						SourceBranch:  mr.SourceBranch,
-						TargetBranch:  mr.TargetBranch,
-						HeadSHA:       headSHA,
-						BaseSHA:       baseSHA,
-						Author:        mr.Author.Username,
-						CommitAuthors: commitAuthors,
-						Labels:        mr.Labels,
-						WebURL:        mr.WebURL,
-						Draft:         isDraft,
-						UpdatedAt:     mr.UpdatedAt,
+						RepoPath:     repoPath,
+						ChangeID:     changeID,
+						Title:        mr.Title,
+						Description:  truncateUTF8(mr.Description, maxExternalDescriptionBytes),
+						SourceBranch: mr.SourceBranch,
+						TargetBranch: mr.TargetBranch,
+						HeadSHA:      headSHA,
+						BaseSHA:      baseSHA,
+						Author:       mr.Author.Username,
+						Labels:       mr.Labels,
+						WebURL:       mr.WebURL,
+						Draft:        isDraft,
+						UpdatedAt:    mr.UpdatedAt,
 					})
 				}
 				nextPage := strings.TrimSpace(respHeaders.Get("X-Next-Page"))
@@ -540,6 +531,57 @@ func (g *GitLabProvider) ListOpenExternalChanges(ctx context.Context, groups []s
 			}
 		}
 	}
+	return out, nil
+}
+
+// HydrateExternalChange fetches SHAs, changed file paths (without raw diffs), and commit authors
+// for a single GitLab merge request.
+func (g *GitLabProvider) HydrateExternalChange(ctx context.Context, repoPath, changeID string) (ExternalChangeDetails, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return ExternalChangeDetails{}, err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return ExternalChangeDetails{}, err
+	}
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/changes")
+	var resp struct {
+		SHA      string `json:"sha"`
+		DiffRefs *struct {
+			BaseSHA string `json:"base_sha"`
+		} `json:"diff_refs"`
+		Changes []struct {
+			OldPath string `json:"old_path"`
+			NewPath string `json:"new_path"`
+		} `json:"changes"`
+	}
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &resp); err != nil {
+		return ExternalChangeDetails{}, err
+	}
+	var out ExternalChangeDetails
+	out.HeadSHA = strings.TrimSpace(resp.SHA)
+	if resp.DiffRefs != nil {
+		out.BaseSHA = strings.TrimSpace(resp.DiffRefs.BaseSHA)
+	}
+	seenFiles := make(map[string]struct{}, len(resp.Changes))
+	for _, ch := range resp.Changes {
+		p := strings.TrimSpace(ch.NewPath)
+		if p == "" {
+			p = strings.TrimSpace(ch.OldPath)
+		}
+		if p == "" {
+			continue
+		}
+		if _, dup := seenFiles[p]; dup {
+			continue
+		}
+		seenFiles[p] = struct{}{}
+		out.ChangedFiles = append(out.ChangedFiles, p)
+	}
+	authors, err := g.GetChangeCommits(ctx, repoPath, changeID)
+	if err != nil {
+		return ExternalChangeDetails{}, err
+	}
+	out.CommitAuthors = authors
 	return out, nil
 }
 
@@ -1057,6 +1099,66 @@ func (g *GitHubProvider) ListOpenExternalChanges(ctx context.Context, groups []s
 		}
 	}
 	return out, nil
+}
+
+// HydrateExternalChange fetches SHAs, changed file paths, and commit authors for a single GitHub PR.
+func (g *GitHubProvider) HydrateExternalChange(ctx context.Context, repoPath, changeID string) (ExternalChangeDetails, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return ExternalChangeDetails{}, err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return ExternalChangeDetails{}, err
+	}
+	var detail struct {
+		Head struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+		Base struct {
+			SHA string `json:"sha"`
+		} `json:"base"`
+	}
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)), g.headers(), nil, &detail); err != nil {
+		return ExternalChangeDetails{}, err
+	}
+	var files []struct {
+		Filename string `json:"filename"`
+	}
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)+"/files?per_page=100"), g.headers(), nil, &files); err != nil {
+		return ExternalChangeDetails{}, err
+	}
+	authors, err := g.GetChangeCommits(ctx, repoPath, changeID)
+	if err != nil {
+		return ExternalChangeDetails{}, err
+	}
+	out := ExternalChangeDetails{
+		HeadSHA:       strings.TrimSpace(detail.Head.SHA),
+		BaseSHA:       strings.TrimSpace(detail.Base.SHA),
+		CommitAuthors: authors,
+	}
+	seenFiles := make(map[string]struct{}, len(files))
+	for _, f := range files {
+		name := strings.TrimSpace(f.Filename)
+		if name == "" {
+			continue
+		}
+		if _, dup := seenFiles[name]; dup {
+			continue
+		}
+		seenFiles[name] = struct{}{}
+		out.ChangedFiles = append(out.ChangedFiles, name)
+	}
+	return out, nil
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }
 
 func cleanLabels(items []string) []string {

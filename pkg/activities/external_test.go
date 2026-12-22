@@ -43,6 +43,8 @@ type stubExternalVCS struct {
 	stickyCalled bool
 	labels       []string
 	approvedSHA  string
+	listed       []converge.ExternalChange
+	hydrated     converge.ExternalChangeDetails
 }
 
 func (s *stubExternalVCS) GetMainHeadSHA(_ context.Context, _ string) (string, error) {
@@ -77,7 +79,13 @@ func (s *stubExternalVCS) RebaseChangeWithCAS(_ context.Context, _, _, _ string)
 	return converge.RebaseResult{Rebased: true, NewHeadSHA: "head2", NewMainSHA: "main2"}, nil
 }
 func (s *stubExternalVCS) ListOpenExternalChanges(_ context.Context, _, _ []string) ([]converge.ExternalChange, error) {
+	if len(s.listed) > 0 {
+		return s.listed, nil
+	}
 	return []converge.ExternalChange{{RepoPath: "org/app", ChangeID: "12", HeadSHA: "head1"}}, nil
+}
+func (s *stubExternalVCS) HydrateExternalChange(_ context.Context, _, _ string) (converge.ExternalChangeDetails, error) {
+	return s.hydrated, nil
 }
 
 func TestRunExternalVerifiers_ScopeExceptionsCooldownAndErrors(t *testing.T) {
@@ -220,5 +228,66 @@ func TestExternalActivities_VCSExtensionsAndShadowCalibration(t *testing.T) {
 	receipt := FormatExternalReceipt("r1", "ESCALATED", "abc", "bad", []converge.CriterionProof{{CriterionID: "c1", ProofKind: "sbom", Status: converge.ProofFailed, Summary: "downgrade"}})
 	if !strings.Contains(receipt, DefaultReceiptMarker) || !strings.Contains(receipt, "downgrade") {
 		t.Fatalf("unexpected receipt:\n%s", receipt)
+	}
+}
+
+type stubPolicyMap map[string]converge.RepoPolicy
+
+func (m stubPolicyMap) ResolveRepoPolicy(_ context.Context, repoPath string) (converge.RepoPolicy, error) {
+	pol, ok := m[repoPath]
+	if !ok {
+		return converge.RepoPolicy{}, errors.New("unknown repo")
+	}
+	return pol, nil
+}
+
+func (m stubPolicyMap) ListTargetRepos(_ context.Context, _ string) ([]string, error) {
+	return nil, nil
+}
+
+func TestListOpenExternalChanges_FiltersByPolicyAndHydrates(t *testing.T) {
+	vcsStub := &stubExternalVCS{
+		listed: []converge.ExternalChange{
+			{RepoPath: "org/shadow", ChangeID: "1", Description: strings.Repeat("x", maxExternalChangeDescriptionBytes+500)},
+			{RepoPath: "org/off", ChangeID: "2"},
+			{RepoPath: "org/ha", ChangeID: "3"},
+			{RepoPath: "org/unknown", ChangeID: "4"},
+		},
+		hydrated: converge.ExternalChangeDetails{
+			HeadSHA:       "h1",
+			BaseSHA:       "b1",
+			CommitAuthors: []string{"dep-bot@example.com"},
+			ChangedFiles:  []string{"go.mod", "go.sum"},
+		},
+	}
+	a := &Activities{
+		VCS: vcsStub,
+		Policy: stubPolicyMap{
+			"org/shadow": {RepoPath: "org/shadow", AllowExternalAutoMerge: true, ExternalShadowMode: true},
+			"org/off":    {RepoPath: "org/off", AllowExternalAutoMerge: false},
+			"org/ha":     {RepoPath: "org/ha", AllowExternalAutoMerge: true, HighAssuranceExcluded: true},
+		},
+	}
+
+	got, err := a.ListOpenExternalChanges(t.Context(), ListOpenExternalChangesRequest{Authors: []string{"dep-bot"}})
+	if err != nil {
+		t.Fatalf("ListOpenExternalChanges failed: %v", err)
+	}
+	if len(got) != 1 || got[0].RepoPath != "org/shadow" {
+		t.Fatalf("expected only org/shadow retained, got %+v", got)
+	}
+	if len(got[0].Description) != maxExternalChangeDescriptionBytes {
+		t.Fatalf("expected description capped to %d bytes, got %d", maxExternalChangeDescriptionBytes, len(got[0].Description))
+	}
+
+	det, err := a.HydrateExternalChange(t.Context(), HydrateExternalChangeRequest{RepoPath: "org/shadow", ChangeID: "1"})
+	if err != nil || det.BaseSHA != "b1" || len(det.ChangedFiles) != 2 {
+		t.Fatalf("unexpected hydrated details: %+v err=%v", det, err)
+	}
+
+	// Non-hydrating VCS returns zero struct without error.
+	zero, err := (&Activities{}).HydrateExternalChange(t.Context(), HydrateExternalChangeRequest{RepoPath: "org/shadow", ChangeID: "1"})
+	if err != nil || zero.HeadSHA != "" || len(zero.ChangedFiles) != 0 {
+		t.Fatalf("expected zero details when VCS does not implement hydrator, got %+v err=%v", zero, err)
 	}
 }

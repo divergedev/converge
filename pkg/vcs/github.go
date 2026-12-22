@@ -56,6 +56,7 @@ var (
 	_ BlobReader                    = (*GitHubProvider)(nil)
 	_ RevertCreator                 = (*GitHubProvider)(nil)
 	_ ExternalChangeLister          = (*GitHubProvider)(nil)
+	_ ExternalChangeHydrator        = (*GitHubProvider)(nil)
 )
 
 // NewGitHubProvider constructs a validated GitHubProvider.

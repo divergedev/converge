@@ -122,7 +122,8 @@ var (
 	_ CASRebaser           = (*RateLimitedVCSProvider)(nil)
 	_ BlobReader           = (*RateLimitedVCSProvider)(nil)
 	_ RevertCreator        = (*RateLimitedVCSProvider)(nil)
-	_ ExternalChangeLister = (*RateLimitedVCSProvider)(nil)
+	_ ExternalChangeLister   = (*RateLimitedVCSProvider)(nil)
+	_ ExternalChangeHydrator = (*RateLimitedVCSProvider)(nil)
 )
 
 // NewRateLimitedVCSProvider wraps next with a shared TokenBucket and retry configuration.
@@ -356,6 +357,21 @@ func (p *RateLimitedVCSProvider) ListOpenExternalChanges(ctx context.Context, gr
 	err := p.do(ctx, func() error {
 		var callErr error
 		out, callErr = l.ListOpenExternalChanges(ctx, groups, authors)
+		return callErr
+	})
+	return out, err
+}
+
+// HydrateExternalChange fetches commit authors, SHAs, and changed file paths with pacing and retries.
+func (p *RateLimitedVCSProvider) HydrateExternalChange(ctx context.Context, repoPath, changeID string) (ExternalChangeDetails, error) {
+	h, ok := p.next.(ExternalChangeHydrator)
+	if !ok {
+		return ExternalChangeDetails{}, errors.New("vcs/ratelimit: underlying provider does not implement ExternalChangeHydrator")
+	}
+	var out ExternalChangeDetails
+	err := p.do(ctx, func() error {
+		var callErr error
+		out, callErr = h.HydrateExternalChange(ctx, repoPath, changeID)
 		return callErr
 	})
 	return out, err

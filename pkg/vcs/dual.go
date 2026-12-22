@@ -34,7 +34,8 @@ var (
 	_ CASRebaser           = (*DualIdentityProvider)(nil)
 	_ BlobReader           = (*DualIdentityProvider)(nil)
 	_ RevertCreator        = (*DualIdentityProvider)(nil)
-	_ ExternalChangeLister = (*DualIdentityProvider)(nil)
+	_ ExternalChangeLister   = (*DualIdentityProvider)(nil)
+	_ ExternalChangeHydrator = (*DualIdentityProvider)(nil)
 )
 
 // NewDualIdentityProvider validates both identities and constructs a DualIdentityProvider.
@@ -160,4 +161,13 @@ func (p *DualIdentityProvider) ListOpenExternalChanges(ctx context.Context, grou
 		return nil, errors.New("vcs/dual: publisher provider does not implement ExternalChangeLister")
 	}
 	return l.ListOpenExternalChanges(ctx, groups, authors)
+}
+
+// HydrateExternalChange delegates external change metadata hydration strictly to the publisher identity.
+func (p *DualIdentityProvider) HydrateExternalChange(ctx context.Context, repoPath, changeID string) (ExternalChangeDetails, error) {
+	h, ok := p.publisher.(ExternalChangeHydrator)
+	if !ok {
+		return ExternalChangeDetails{}, errors.New("vcs/dual: publisher provider does not implement ExternalChangeHydrator")
+	}
+	return h.HydrateExternalChange(ctx, repoPath, changeID)
 }
