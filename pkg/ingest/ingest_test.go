@@ -571,3 +571,97 @@ func TestReadBrokerTier1TelemetryKinds(t *testing.T) {
 		})
 	}
 }
+
+func TestReadBroker_DiagnosticBriefGuardrails(t *testing.T) {
+	ctx := context.Background()
+	conn := &stubTelemetryConnector{id: "diag-brief", kind: SourceDiagnosticBrief}
+	scope := auth.ReadScope{
+		ReadableTeams:   []string{"platform"},
+		ReadableTenants: []string{"tenant-a"},
+		AllowedRegions:  []string{"us"},
+	}
+	baseReq := FetchRequest{
+		MissionID:      "m-diag",
+		Kind:           SourceDiagnosticBrief,
+		URL:            "https://diag-enclave.us.internal/v1/briefs/b-1/export",
+		Team:           "platform",
+		TenantID:       "tenant-a",
+		DataRegion:     "us",
+		Classification: Tier2PreDeIDStaging,
+		Content:        "hypothesis_code=DATE_FORMAT_DRIFT field=OBX-14 mask=US_DATE",
+		Principal:      auth.Principal{ID: "operator@example.org"},
+		ReadScope:      scope,
+	}
+
+	roRule := AllowlistRule{
+		ID:             "ro-diag",
+		ConnectorID:    "diag-brief",
+		Kind:           SourceDiagnosticBrief,
+		Host:           "diag-enclave.us.internal",
+		AllowedTeams:   []string{"platform"},
+		AllowedTenants: []string{"tenant-a"},
+		AllowedRegions: []string{"us"},
+		ReadOnly:       true,
+	}
+	resCfg := &residency.Config{
+		Mode:                residency.ModeSovereignCell,
+		CellRegion:          "us",
+		AllowedCloudRegions: []string{"us-central1"},
+		Repos: residency.ReposResidencyConfig{
+			AllowedDataRegions: []string{"us"},
+		},
+		Connectors: residency.ConnectorsResidencyConfig{
+			DiagnosticBrief: residency.ConnectorEgressPolicy{
+				AllowedBaseURLs:   []string{"https://diag-enclave.us.internal/v1/briefs"},
+				ReadOnly:          true,
+				EgressWritePolicy: "disabled",
+			},
+		},
+	}
+
+	broker := NewReadBroker([]AllowlistRule{roRule}, conn).WithResidency(resCfg)
+
+	// Allowed for Tier2PreDeIDStaging with read_only=true and matching regional URL.
+	snap, err := broker.Fetch(ctx, baseReq)
+	if err != nil {
+		t.Fatalf("expected diagnostic brief fetch to succeed, got %v", err)
+	}
+	if len(snap.ContentSHA256) != 64 {
+		t.Fatalf("expected 64-hex ContentSHA256, got %q", snap.ContentSHA256)
+	}
+	if !strings.HasPrefix(snap.RawFramedText, "<untrusted_external_context ") || !strings.HasSuffix(snap.RawFramedText, "</untrusted_external_context>") {
+		t.Fatalf("expected untrusted_external_context framing, got %q", snap.RawFramedText)
+	}
+
+	// Permanent ErrRawPHIDisallowed invariant must still hold for SourceDiagnosticBrief.
+	phiReq := baseReq
+	phiReq.Classification = Tier3RawPHI
+	if _, err := broker.Fetch(ctx, phiReq); !errors.Is(err, ErrRawPHIDisallowed) {
+		t.Fatalf("expected ErrRawPHIDisallowed for Tier3RawPHI, got %v", err)
+	}
+
+	// DLP must reject PHI embedded in diagnostic brief content.
+	dlpReq := baseReq
+	dlpReq.Content = "PID|1||99887766^^^HOSP^MR||DOE^JANE||19800101|F"
+	if _, err := broker.Fetch(ctx, dlpReq); !errors.Is(err, ErrDLPViolation) {
+		t.Fatalf("expected ErrDLPViolation for PHI content, got %v", err)
+	}
+
+	// read_only=false must be rejected.
+	rwRule := roRule
+	rwRule.ReadOnly = false
+	rwBroker := NewReadBroker([]AllowlistRule{rwRule}, conn).WithResidency(resCfg)
+	if _, err := rwBroker.Fetch(ctx, baseReq); !errors.Is(err, ErrAllowlistDenied) {
+		t.Fatalf("expected ErrAllowlistDenied when read_only=false, got %v", err)
+	}
+
+	// Cross-region or unlisted URL must be rejected in sovereign cell mode.
+	crossRule := roRule
+	crossRule.Host = "diag-enclave.eu.internal"
+	crossReq := baseReq
+	crossReq.URL = "https://diag-enclave.eu.internal/v1/briefs/b-1/export"
+	crossBroker := NewReadBroker([]AllowlistRule{crossRule}, conn).WithResidency(resCfg)
+	if _, err := crossBroker.Fetch(ctx, crossReq); !errors.Is(err, ErrAllowlistDenied) {
+		t.Fatalf("expected ErrAllowlistDenied for URL outside diagnostic_brief allowed_base_urls, got %v", err)
+	}
+}

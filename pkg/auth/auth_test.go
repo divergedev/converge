@@ -1175,3 +1175,159 @@ func TestDefaultPolicy_ExternalAdoptionRBAC(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultPolicy_DiagnosticBreakGlassGuardrails(t *testing.T) {
+	pol := DefaultPolicy()
+	pol.Guardrails.AllowMobileInteractiveForGates = true
+	eng, err := NewPolicyEngine(pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	fresh := now.Add(-5 * time.Minute)
+	stale := now.Add(-20 * time.Minute)
+
+	// platform-admin wildcard "*" MUST NOT implicitly grant diagnostic:* actions.
+	admin := Principal{
+		ID:          "admin@example.org",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		AMR:         []string{"hwk"},
+		AuthTime:    fresh,
+		GlobalRoles: []string{"platform-admin"},
+	}
+	for _, act := range []Action{ActionDiagnosticRequest, ActionDiagnosticApprove, ActionDiagnosticSignOff, ActionDiagnosticRevoke, ActionDiagnosticReadAudit} {
+		d, err := eng.Authorize(ctx, AuthzRequest{
+			Principal:      admin,
+			Action:         act,
+			RequesterActor: "alice@example.org",
+			Now:            now,
+		})
+		if err != nil || d.Allowed {
+			t.Fatalf("expected platform-admin wildcard denied for %s, got %+v err=%v", act, d, err)
+		}
+	}
+
+	// Explicit diag-requester with fresh WEB_INTERACTIVE + MFA allowed.
+	alice := Principal{
+		ID:          "alice-sub",
+		Email:       "alice@example.org",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		AMR:         []string{"mfa"},
+		AuthTime:    fresh,
+		GlobalRoles: []string{"diag-requester"},
+		ExternalIDs: map[string]string{"alias": "alice-alias"},
+	}
+	if d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal: alice,
+		Action:    ActionDiagnosticRequest,
+		Now:       now,
+	}); err != nil || !d.Allowed {
+		t.Fatalf("expected explicit diag-requester allowed, got %+v err=%v", d, err)
+	}
+
+	// Password-only WEB_INTERACTIVE (no MFA AMR) must fail closed with MFA_REQUIRED.
+	noMFA := alice
+	noMFA.AMR = []string{"pwd"}
+	if d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal: noMFA,
+		Action:    ActionDiagnosticRequest,
+		Now:       now,
+	}); err != nil || d.Allowed || d.Code != "MFA_REQUIRED" {
+		t.Fatalf("expected MFA_REQUIRED without MFA amr, got %+v err=%v", d, err)
+	}
+
+	// Stale auth_time (>15m) must fail closed with FRESH_AUTH_REQUIRED.
+	staleAlice := alice
+	staleAlice.AuthTime = stale
+	if d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal: staleAlice,
+		Action:    ActionDiagnosticRequest,
+		Now:       now,
+	}); err != nil || d.Allowed || d.Code != "FRESH_AUTH_REQUIRED" {
+		t.Fatalf("expected FRESH_AUTH_REQUIRED for stale auth_time, got %+v err=%v", d, err)
+	}
+
+	// AGENT_OBO must be denied on all diagnostic:* actions even with explicit roles.
+	obo := Principal{
+		ID:          "bob-sub",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelAgentOBO,
+		AMR:         []string{"hwk"},
+		AuthTime:    fresh,
+		GlobalRoles: []string{"diag-requester", "diag-approver", "diag-signer", "security-auditor"},
+	}
+	for _, act := range []Action{ActionDiagnosticRequest, ActionDiagnosticApprove, ActionDiagnosticSignOff, ActionDiagnosticRevoke, ActionDiagnosticReadAudit} {
+		if d, err := eng.Authorize(ctx, AuthzRequest{
+			Principal:      obo,
+			Action:         act,
+			RequesterActor: "alice-sub",
+			Now:            now,
+		}); err != nil || d.Allowed || d.Code != "HUMAN_CONFIRMATION_REQUIRED" {
+			t.Fatalf("expected HUMAN_CONFIRMATION_REQUIRED for AGENT_OBO on %s, got %+v err=%v", act, d, err)
+		}
+	}
+
+	// MOBILE_INTERACTIVE denied on diagnostic:approve even when AllowMobileInteractiveForGates=true,
+	// but allowed on diagnostic:revoke with phishing-resistant/AMR claim.
+	mobileApprover := Principal{
+		ID:          "bob-sub",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelMobileInteractive,
+		AMR:         []string{"hwk"},
+		AuthTime:    fresh,
+		GlobalRoles: []string{"diag-approver"},
+	}
+	if d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal:      mobileApprover,
+		Action:         ActionDiagnosticApprove,
+		RequesterActor: "alice-sub",
+		Now:            now,
+	}); err != nil || d.Allowed || d.Code != "HUMAN_CONFIRMATION_REQUIRED" {
+		t.Fatalf("expected MOBILE_INTERACTIVE denied for diagnostic:approve, got %+v err=%v", d, err)
+	}
+	if d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal: mobileApprover,
+		Action:    ActionDiagnosticRevoke,
+		Now:       now,
+	}); err != nil || !d.Allowed {
+		t.Fatalf("expected MOBILE_INTERACTIVE allowed for diagnostic:revoke, got %+v err=%v", d, err)
+	}
+
+	// Self-approval and self-signoff (including via ExternalIDs alias) must be denied.
+	selfApprover := alice
+	selfApprover.GlobalRoles = []string{"diag-approver", "diag-signer"}
+	for _, act := range []Action{ActionDiagnosticApprove, ActionDiagnosticSignOff} {
+		if d, err := eng.Authorize(ctx, AuthzRequest{
+			Principal:      selfApprover,
+			Action:         act,
+			RequesterActor: "alice-alias",
+			Now:            now,
+		}); err != nil || d.Allowed || d.Code != "SEPARATION_OF_DUTIES" {
+			t.Fatalf("expected SEPARATION_OF_DUTIES on alias match for %s, got %+v err=%v", act, d, err)
+		}
+	}
+
+	// Distinct approver and signer succeed.
+	bob := Principal{
+		ID:          "bob-sub",
+		Email:       "bob@example.org",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		AMR:         []string{"webauthn"},
+		AuthTime:    fresh,
+		GlobalRoles: []string{"diag-approver", "diag-signer"},
+	}
+	for _, act := range []Action{ActionDiagnosticApprove, ActionDiagnosticSignOff} {
+		if d, err := eng.Authorize(ctx, AuthzRequest{
+			Principal:      bob,
+			Action:         act,
+			RequesterActor: "alice-sub",
+			Now:            now,
+		}); err != nil || !d.Allowed {
+			t.Fatalf("expected distinct actor allowed for %s, got %+v err=%v", act, d, err)
+		}
+	}
+}

@@ -281,3 +281,41 @@ peer_cells:
 		})
 	}
 }
+
+func TestLoadConfig_DiagnosticEnclaveBoundaries(t *testing.T) {
+	cfg, err := LoadConfig([]byte(`
+mode: sovereign_cell
+cell_region: us
+diagnostic_enclave_url: "https://diag-enclave.us.example.internal"
+connectors:
+  diagnostic_brief:
+    allowed_base_urls:
+      - "https://diag-enclave.us.example.internal/v1/briefs"
+    read_only: true
+    egress_write_policy: disabled
+`))
+	if err != nil {
+		t.Fatalf("expected valid diagnostic config, got %v", err)
+	}
+	if cfg.DiagnosticEnclaveURL != "https://diag-enclave.us.example.internal" {
+		t.Fatalf("unexpected diagnostic_enclave_url: %q", cfg.DiagnosticEnclaveURL)
+	}
+
+	for name, body := range map[string]string{
+		"bad_enclave_scheme": `cell_region: us
+diagnostic_enclave_url: "javascript:alert(1)"`,
+		"missing_enclave_host": `cell_region: us
+diagnostic_enclave_url: "https://"`,
+		"write_enabled": `cell_region: us
+connectors:
+  diagnostic_brief:
+    read_only: true
+    egress_write_policy: enabled`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadConfig([]byte(body)); err == nil {
+				t.Fatalf("expected error for %s", name)
+			}
+		})
+	}
+}

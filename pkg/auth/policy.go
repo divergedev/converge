@@ -73,6 +73,8 @@ type GuardrailsPolicy struct {
 	RequireInteractiveWebSession   []string                 `yaml:"require_interactive_web_session" json:"require_interactive_web_session"`
 	AllowMobileInteractiveForGates bool                     `yaml:"allow_mobile_interactive_for_gates" json:"allow_mobile_interactive_for_gates"`
 	RequireMobilePasskeyAMR        []string                 `yaml:"require_mobile_passkey_amr" json:"require_mobile_passkey_amr"`
+	RequireMFAActions              []string                 `yaml:"require_mfa_actions" json:"require_mfa_actions"`
+	RequireMFAAMR                  []string                 `yaml:"require_mfa_amr" json:"require_mfa_amr"`
 	DenyAgentOBO                   []string                 `yaml:"deny_agent_obo" json:"deny_agent_obo"`
 	RequireFreshAuthMinutes        map[string]int           `yaml:"require_fresh_auth_minutes" json:"require_fresh_auth_minutes"`
 	SeparationOfDuties             SeparationOfDutiesPolicy `yaml:"separation_of_duties" json:"separation_of_duties"`
@@ -80,9 +82,11 @@ type GuardrailsPolicy struct {
 
 // SeparationOfDutiesPolicy enforces non-self-merge and non-self-plan-ack invariants.
 type SeparationOfDutiesPolicy struct {
-	NoSelfMerge          bool     `yaml:"no_self_merge" json:"no_self_merge"`
-	NoSelfPlanAckMinTier string   `yaml:"no_self_plan_ack_min_tier" json:"no_self_plan_ack_min_tier"`
-	DualHumanAckTiers    []string `yaml:"dual_human_ack_tiers" json:"dual_human_ack_tiers"`
+	NoSelfMerge              bool     `yaml:"no_self_merge" json:"no_self_merge"`
+	NoSelfPlanAckMinTier     string   `yaml:"no_self_plan_ack_min_tier" json:"no_self_plan_ack_min_tier"`
+	DualHumanAckTiers        []string `yaml:"dual_human_ack_tiers" json:"dual_human_ack_tiers"`
+	NoSelfDiagnosticApproval bool     `yaml:"no_self_diagnostic_approval" json:"no_self_diagnostic_approval"`
+	NoSelfDiagnosticSignOff  bool     `yaml:"no_self_diagnostic_sign_off" json:"no_self_diagnostic_sign_off"`
 }
 
 // ConnectorAuthPolicy defines scope-mapped external connector permissions.
@@ -170,7 +174,25 @@ func DefaultPolicy() *AuthzPolicy {
 			},
 			"security-auditor": {
 				Scope: "global",
-				Allow: []string{"mission:read", "run:read", "diff:read", "artifact:read", "audit:read", "audit:verify", "authz:explain"},
+				Allow: []string{"mission:read", "run:read", "diff:read", "artifact:read", "audit:read", "audit:verify", "authz:explain", "diagnostic:read_audit"},
+			},
+			"diag-requester": {
+				Scope:         "global",
+				JITEligible:   true,
+				ElevationHint: "Request temporary diag-requester role in your IdP, then click Refresh Roles.",
+				Allow:         []string{"diagnostic:request", "diagnostic:revoke"},
+			},
+			"diag-approver": {
+				Scope:         "global",
+				JITEligible:   true,
+				ElevationHint: "Request temporary diag-approver role in your IdP, then click Refresh Roles.",
+				Allow:         []string{"diagnostic:approve", "diagnostic:revoke"},
+			},
+			"diag-signer": {
+				Scope:         "global",
+				JITEligible:   true,
+				ElevationHint: "Request temporary diag-signer role in your IdP, then click Refresh Roles.",
+				Allow:         []string{"diagnostic:signoff"},
 			},
 			"platform-admin": {
 				Scope: "global",
@@ -178,19 +200,33 @@ func DefaultPolicy() *AuthzPolicy {
 			},
 		},
 		Guardrails: GuardrailsPolicy{
-			RequireHumanPrincipal:        []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact"},
-			RequireInteractiveWebSession: []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact", "task:steer:AUTONOMY_TIER_3_HIGH_ASSURANCE", "task:promote_cell:AUTONOMY_TIER_3_HIGH_ASSURANCE"},
-			DenyAgentOBO:                 []string{"plan:approve", "change:merge", "change:adopt", "external:triage", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact", "workspace:handoff", "task:pause", "task:promote_cell"},
+			RequireHumanPrincipal: []string{
+				"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact",
+				"diagnostic:request", "diagnostic:approve", "diagnostic:signoff", "diagnostic:revoke", "diagnostic:read_audit",
+			},
+			RequireInteractiveWebSession: []string{
+				"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact",
+				"task:steer:AUTONOMY_TIER_3_HIGH_ASSURANCE", "task:promote_cell:AUTONOMY_TIER_3_HIGH_ASSURANCE",
+				"diagnostic:request", "diagnostic:approve", "diagnostic:signoff", "diagnostic:revoke", "diagnostic:read_audit",
+			},
+			RequireMFAActions: []string{"diagnostic:request", "diagnostic:approve", "diagnostic:signoff"},
+			RequireMFAAMR:     []string{"mfa", "hwk", "fido", "webauthn", "otp", "totp"},
+			DenyAgentOBO:      []string{"plan:approve", "change:merge", "change:adopt", "external:triage", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact", "workspace:handoff", "task:pause", "task:promote_cell", "diagnostic:*"},
 			RequireFreshAuthMinutes: map[string]int{
-				"flags:write":                               15,
-				"canary:reset":                              15,
-				"fleet:control_wave":                        15,
-				"mission:redact":                            15,
+				"flags:write":                                 15,
+				"canary:reset":                                15,
+				"fleet:control_wave":                          15,
+				"mission:redact":                              15,
 				"plan:approve:AUTONOMY_TIER_3_HIGH_ASSURANCE": 30,
+				"diagnostic:request":                          15,
+				"diagnostic:approve":                          15,
+				"diagnostic:signoff":                          15,
 			},
 			SeparationOfDuties: SeparationOfDutiesPolicy{
-				NoSelfMerge:          true,
-				NoSelfPlanAckMinTier: "AUTONOMY_TIER_3_HIGH_ASSURANCE",
+				NoSelfMerge:              true,
+				NoSelfPlanAckMinTier:     "AUTONOMY_TIER_3_HIGH_ASSURANCE",
+				NoSelfDiagnosticApproval: true,
+				NoSelfDiagnosticSignOff:  true,
 			},
 		},
 	}
@@ -365,7 +401,7 @@ func roleAllowsAction(cr compiledRole, action Action) bool {
 	if matchesAnyPattern(cr.ownDeny, action, converge.AutonomyTierUnspecified) {
 		return false
 	}
-	if matchesAnyPattern(cr.ownAllow, action, converge.AutonomyTierUnspecified) {
+	if matchesAnyAllowPattern(cr.ownAllow, action, converge.AutonomyTierUnspecified) {
 		return true
 	}
 	for _, parent := range cr.parents {
@@ -425,10 +461,14 @@ func (e *PolicyEngine) Explain(_ context.Context, req AuthzRequest) (ExplainResu
 	}
 
 	if matchesAnyPattern(g.RequireInteractiveWebSession, req.Action, req.Tier) {
+		allowMobile := g.AllowMobileInteractiveForGates && !isStrictWebOnlyDiagnosticAction(req.Action)
+		if req.Action == ActionDiagnosticRevoke {
+			allowMobile = true
+		}
 		switch {
 		case p.Channel == ChannelWebInteractive:
 			// Allowed
-		case p.Channel == ChannelMobileInteractive && g.AllowMobileInteractiveForGates:
+		case p.Channel == ChannelMobileInteractive && allowMobile:
 			if len(g.RequireMobilePasskeyAMR) > 0 && !amrSatisfied(p.AMR, g.RequireMobilePasskeyAMR) {
 				return deny(Decision{
 					Code:        "PASSKEY_REQUIRED",
@@ -451,6 +491,15 @@ func (e *PolicyEngine) Explain(_ context.Context, req AuthzRequest) (ExplainResu
 			Code:            "AGENT_OBO_DENIED",
 			Reason:          fmt.Sprintf("action %q is denied for AGENT_OBO callers", req.Action),
 			RuleMatched:     "guardrails.deny_agent_obo",
+			ConfirmationURL: confirmationURL(req),
+		})
+	}
+
+	if matchesAnyPattern(g.RequireMFAActions, req.Action, req.Tier) && len(g.RequireMFAAMR) > 0 && !amrSatisfied(p.AMR, g.RequireMFAAMR) {
+		return deny(Decision{
+			Code:            "MFA_REQUIRED",
+			Reason:          fmt.Sprintf("action %q requires MFA authentication (%v)", req.Action, g.RequireMFAAMR),
+			RuleMatched:     "guardrails.require_mfa_amr",
 			ConfirmationURL: confirmationURL(req),
 		})
 	}
@@ -487,6 +536,24 @@ func (e *PolicyEngine) Explain(_ context.Context, req AuthzRequest) (ExplainResu
 				RuleMatched: "guardrails.separation_of_duties.no_self_plan_ack_min_tier",
 			})
 		}
+	}
+	diagRequester := req.RequesterActor
+	if diagRequester == "" {
+		diagRequester = req.ProposerActor
+	}
+	if g.SeparationOfDuties.NoSelfDiagnosticApproval && req.Action == ActionDiagnosticApprove && p.MatchesActor(diagRequester) {
+		return deny(Decision{
+			Code:        "SEPARATION_OF_DUTIES",
+			Reason:      "requester cannot self-approve their own diagnostic break-glass session",
+			RuleMatched: "guardrails.separation_of_duties.no_self_diagnostic_approval",
+		})
+	}
+	if g.SeparationOfDuties.NoSelfDiagnosticSignOff && req.Action == ActionDiagnosticSignOff && p.MatchesActor(diagRequester) {
+		return deny(Decision{
+			Code:        "SEPARATION_OF_DUTIES",
+			Reason:      "requester cannot self-sign-off their own diagnostic brief",
+			RuleMatched: "guardrails.separation_of_duties.no_self_diagnostic_sign_off",
+		})
 	}
 
 	isRead := isReadAction(req.Action)
@@ -894,11 +961,36 @@ func confirmationURL(req AuthzRequest) string {
 
 func isReadAction(a Action) bool {
 	switch a {
-	case ActionMissionRead, ActionRunRead, ActionDiffRead, ActionArtifactRead, ActionAuditRead, ActionAuditVerify, ActionAuthzExplain:
+	case ActionMissionRead, ActionRunRead, ActionDiffRead, ActionArtifactRead, ActionAuditRead, ActionAuditVerify, ActionAuthzExplain, ActionDiagnosticReadAudit:
 		return true
 	default:
 		return false
 	}
+}
+
+func isDiagnosticAction(a Action) bool {
+	return strings.HasPrefix(string(a), "diagnostic:")
+}
+
+func isStrictWebOnlyDiagnosticAction(a Action) bool {
+	return isDiagnosticAction(a) && a != ActionDiagnosticRevoke
+}
+
+// matchesAnyAllowPattern matches allowlist rules while preventing bare wildcard "*"
+// from implicitly granting privileged diagnostic:* break-glass actions.
+func matchesAnyAllowPattern(patterns []string, action Action, tier converge.AutonomyTier) bool {
+	for _, pat := range patterns {
+		if strings.TrimSpace(pat) == "*" && isDiagnosticAction(action) {
+			continue
+		}
+		if matchActionPattern(pat, action) {
+			return true
+		}
+		if tier != converge.AutonomyTierUnspecified && pat == fmt.Sprintf("%s:%s", action, tierToProtoString(tier)) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesAnyPattern(patterns []string, action Action, tier converge.AutonomyTier) bool {

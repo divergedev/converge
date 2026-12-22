@@ -22,6 +22,7 @@ const (
 	SourceErrorFingerprint       SourceKind = "error_fingerprint"
 	SourceWarehouseSchemaProfile SourceKind = "warehouse_schema_profile"
 	SourceRuntimeEvents          SourceKind = "runtime_events"
+	SourceDiagnosticBrief        SourceKind = "diagnostic_brief"
 )
 
 // IsTelemetryKind reports whether k is a Tier 1 zero-PHI telemetry SourceKind.

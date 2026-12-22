@@ -217,6 +217,16 @@ func TestNormalizeAuditReason_LiveControlCodes(t *testing.T) {
 		"head_advanced",
 		"approval_mergeable_timeout",
 		"version_downgrade_detected",
+		"diagnostic_approved",
+		"diagnostic_denied",
+		"diagnostic_revoked",
+		"diagnostic_post_export_revoked",
+		"diagnostic_expired",
+		"diagnostic_dlp_rejected",
+		"diagnostic_ner_rejected",
+		"diagnostic_signed_off",
+		"diagnostic_exported",
+		"diagnostic_export_denied",
 	} {
 		if got := NormalizeAuditReason(code); got != code {
 			t.Fatalf("NormalizeAuditReason(%q) = %q, want %q", code, got, code)
@@ -234,5 +244,8 @@ func TestNormalizeAuditReason_LiveControlCodes(t *testing.T) {
 		if got, ok := converge.NormalizeAutoMergeDenialReason(code); !ok || got != code {
 			t.Fatalf("NormalizeAutoMergeDenialReason(%q) = (%q, %v), want (%q, true)", code, got, ok, code)
 		}
+	}
+	if got := NormalizeAuditReason("diagnostic failed: invalid date 'Jane Doe'"); got != "other" {
+		t.Fatalf("expected free-text diagnostic reason collapsed to other, got %q", got)
 	}
 }

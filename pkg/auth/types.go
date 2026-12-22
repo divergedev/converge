@@ -60,6 +60,11 @@ const (
 	ActionCanaryReset                Action = "canary:reset"
 	ActionRulePropose                Action = "rule:propose"
 	ActionWorkspaceHandoff           Action = "workspace:handoff"
+	ActionDiagnosticRequest          Action = "diagnostic:request"
+	ActionDiagnosticApprove          Action = "diagnostic:approve"
+	ActionDiagnosticSignOff          Action = "diagnostic:signoff"
+	ActionDiagnosticRevoke           Action = "diagnostic:revoke"
+	ActionDiagnosticReadAudit        Action = "diagnostic:read_audit"
 )
 
 // Principal represents a verified caller identity resolved by an Authenticator
@@ -122,6 +127,7 @@ type AuthzRequest struct {
 	PlanningBudgetCentsUSD int
 	ProposerActor          string
 	AuthorActor            string
+	RequesterActor         string
 	ConfirmationBaseURL    string
 	Now                    time.Time
 }

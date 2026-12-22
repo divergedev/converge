@@ -87,8 +87,8 @@ func (b *ReadBroker) Fetch(ctx context.Context, req FetchRequest) (SourceSnapsho
 	if !ok {
 		return SourceSnapshot{}, ErrAllowlistDenied
 	}
-	if IsTelemetryKind(conn.Kind()) && !rule.ReadOnly {
-		return SourceSnapshot{}, fmt.Errorf("%w: telemetry connector %s requires read_only=true", ErrAllowlistDenied, conn.Kind())
+	if (IsTelemetryKind(conn.Kind()) || conn.Kind() == SourceDiagnosticBrief) && !rule.ReadOnly {
+		return SourceSnapshot{}, fmt.Errorf("%w: connector %s requires read_only=true", ErrAllowlistDenied, conn.Kind())
 	}
 	if err := b.checkResidencyConnectorPolicy(conn.Kind(), rule, req.URL); err != nil {
 		return SourceSnapshot{}, err
@@ -288,9 +288,19 @@ func (b *ReadBroker) checkResidencyConnectorPolicy(kind SourceKind, rule Allowli
 		pol = &b.residencyCfg.Connectors.WikiDoc
 	case SourceDesignSpec:
 		pol = &b.residencyCfg.Connectors.DesignSpec
+	case SourceDiagnosticBrief:
+		pol = &b.residencyCfg.Connectors.DiagnosticBrief
 	}
 	if pol == nil {
 		return nil
+	}
+	if kind == SourceDiagnosticBrief {
+		if !rule.ReadOnly {
+			return fmt.Errorf("%w: connector %s requires read_only=true in sovereign cell", ErrAllowlistDenied, kind)
+		}
+		if wp := strings.ToLower(strings.TrimSpace(pol.EgressWritePolicy)); wp != "" && wp != "disabled" {
+			return fmt.Errorf("%w: connector %s requires egress_write_policy=disabled in sovereign cell", ErrAllowlistDenied, kind)
+		}
 	}
 	if pol.ReadOnly && !rule.ReadOnly {
 		return fmt.Errorf("%w: connector %s requires read_only=true in sovereign cell", ErrAllowlistDenied, kind)

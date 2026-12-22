@@ -38,9 +38,10 @@ type ResidencyConfig struct {
 	CellRegion          string                      `yaml:"cell_region" json:"cell_region"`
 	DisplayName         string                      `yaml:"display_name" json:"display_name"`
 	AllowedOrigins      []string                    `yaml:"allowed_origins" json:"allowed_origins"`
-	AllowedCloudRegions []string                    `yaml:"allowed_cloud_regions" json:"allowed_cloud_regions"`
-	PeerCells           []PeerCell                  `yaml:"peer_cells,omitempty" json:"peer_cells,omitempty"`
-	Auth                AuthResidencyConfig         `yaml:"auth" json:"auth"`
+	AllowedCloudRegions  []string                    `yaml:"allowed_cloud_regions" json:"allowed_cloud_regions"`
+	PeerCells            []PeerCell                  `yaml:"peer_cells,omitempty" json:"peer_cells,omitempty"`
+	DiagnosticEnclaveURL string                      `yaml:"diagnostic_enclave_url,omitempty" json:"diagnostic_enclave_url,omitempty"`
+	Auth                 AuthResidencyConfig         `yaml:"auth" json:"auth"`
 	Retention           RetentionResidencyConfig    `yaml:"retention" json:"retention"`
 	Repos               ReposResidencyConfig        `yaml:"repos" json:"repos"`
 	VCS                 VCSResidencyConfig          `yaml:"vcs" json:"vcs"`
@@ -85,8 +86,9 @@ type VCSResidencyConfig struct {
 type ConnectorsResidencyConfig struct {
 	IssueTracker ConnectorEgressPolicy `yaml:"issue_tracker" json:"issue_tracker"`
 	WikiDoc      ConnectorEgressPolicy `yaml:"wiki_doc" json:"wiki_doc"`
-	DesignSpec   ConnectorEgressPolicy `yaml:"design_spec" json:"design_spec"`
-	LLMEgress    LLMEgressPolicy       `yaml:"llm_egress" json:"llm_egress"`
+	DesignSpec      ConnectorEgressPolicy `yaml:"design_spec" json:"design_spec"`
+	DiagnosticBrief ConnectorEgressPolicy `yaml:"diagnostic_brief" json:"diagnostic_brief"`
+	LLMEgress       LLMEgressPolicy       `yaml:"llm_egress" json:"llm_egress"`
 }
 
 // ConnectorEgressPolicy restricts base URLs and outbound writes for a connector kind.
@@ -156,6 +158,16 @@ func LoadConfig(data []byte) (*ResidencyConfig, error) {
 		cfg.PeerCells[i].Region = reg
 		cfg.PeerCells[i].DisplayName = strings.TrimSpace(cfg.PeerCells[i].DisplayName)
 		cfg.PeerCells[i].StudioURL = studioURL
+	}
+	if rawDiagURL := strings.TrimSpace(cfg.DiagnosticEnclaveURL); rawDiagURL != "" {
+		u, err := url.Parse(rawDiagURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return nil, fmt.Errorf("diagnostic_enclave_url %q must be a valid HTTP(S) URL", rawDiagURL)
+		}
+		cfg.DiagnosticEnclaveURL = rawDiagURL
+	}
+	if wp := strings.ToLower(strings.TrimSpace(cfg.Connectors.DiagnosticBrief.EgressWritePolicy)); wp != "" && wp != "disabled" {
+		return nil, fmt.Errorf("connectors.diagnostic_brief.egress_write_policy %q must be \"disabled\"", cfg.Connectors.DiagnosticBrief.EgressWritePolicy)
 	}
 	return &cfg, nil
 }

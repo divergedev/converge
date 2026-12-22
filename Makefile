@@ -40,7 +40,11 @@ tla:
 	echo "=== TLC: $(TLA_DIR)/MissionGovernance.cfg ==="; \
 	tlc -workers auto -metadir "$$tmpdir" -config $(TLA_DIR)/MissionGovernance.cfg $(TLA_DIR)/MissionGovernance.tla; \
 	echo "=== TLC: $(TLA_DIR)/FactoryControlPlaneArchive.cfg ==="; \
-	tlc -workers auto -metadir "$$tmpdir" -config $(TLA_DIR)/FactoryControlPlaneArchive.cfg $(TLA_DIR)/FactoryControlPlaneArchive.tla
+	tlc -workers auto -metadir "$$tmpdir" -config $(TLA_DIR)/FactoryControlPlaneArchive.cfg $(TLA_DIR)/FactoryControlPlaneArchive.tla; \
+	echo "=== TLC: $(TLA_DIR)/DiagnosticEnclave.cfg ==="; \
+	tlc -workers auto -metadir "$$tmpdir" -config $(TLA_DIR)/DiagnosticEnclave.cfg $(TLA_DIR)/DiagnosticEnclave.tla; \
+	echo "=== TLC: $(TLA_DIR)/DiagnosticEnclave_dev.cfg ==="; \
+	tlc -workers auto -metadir "$$tmpdir" -config $(TLA_DIR)/DiagnosticEnclave_dev.cfg $(TLA_DIR)/DiagnosticEnclave.tla
 
 check: vet lint build test proto-lint tla
 
