@@ -432,44 +432,58 @@ adoptLoop:
 
 		// 3. Run composable ProofVerifiers (zero diff payloads passed over Temporal).
 		var verRes activities.RunExternalVerifiersResult
-		if err := workflow.ExecuteActivity(verifyCtx, actRef.RunExternalVerifiers, activities.RunExternalVerifiersRequest{
-			VC: converge.VerificationContext{
-				RepoPath:      in.RepoPath,
-				ChangeID:      in.ChangeID,
-				Origin:        converge.OriginExternal,
-				BaseSHA:       baseSHA,
-				HeadSHA:       headSHA,
-				TargetBranch:  in.TargetBranch,
-				Author:        in.Author,
-				CommitAuthors: commitAuthors,
-				ChangedFiles:  changedFiles,
-				Labels:        in.Labels,
-				Metadata:      in.Metadata,
-			},
-			ExtraProtectedPatterns: in.ExtraProtectedPatterns,
-		}).Get(ctx, &verRes); err != nil {
-			return AdoptChangeResult{}, err
+		runVerifiers := func() (bool, error) {
+			if err := workflow.ExecuteActivity(verifyCtx, actRef.RunExternalVerifiers, activities.RunExternalVerifiersRequest{
+				VC: converge.VerificationContext{
+					RepoPath:      in.RepoPath,
+					ChangeID:      in.ChangeID,
+					Origin:        converge.OriginExternal,
+					BaseSHA:       baseSHA,
+					HeadSHA:       headSHA,
+					TargetBranch:  in.TargetBranch,
+					Author:        in.Author,
+					CommitAuthors: commitAuthors,
+					ChangedFiles:  changedFiles,
+					Labels:        in.Labels,
+					Metadata:      in.Metadata,
+				},
+				ExtraProtectedPatterns: in.ExtraProtectedPatterns,
+			}).Get(ctx, &verRes); err != nil {
+				return false, err
+			}
+			proof.TouchedProtectedPaths = verRes.TouchedProtectedPaths
+			proof.Results = verRes.Results
+			emitTrace("VerifyProofs", "PUBLISHED", 0)
+			if verRes.BlockingReason == "prerequisite_mr_pending" {
+				reeval := workflow.Now(ctx).UTC().Add(defaultDeferredReevaluate)
+				postReceipt("DEFERRED", "prerequisite_mr_pending", proof.Results)
+				upsertIndex("DEFERRED", "DEFERRED", "prerequisite_mr_pending", &reeval)
+				archiveAudit("DEFERRED", "prerequisite_mr_pending", proof)
+				verRes.ReevaluateAfter = &reeval
+				return true, nil
+			}
+			return false, nil
 		}
-		proof.TouchedProtectedPaths = verRes.TouchedProtectedPaths
-		proof.Results = verRes.Results
-		emitTrace("VerifyProofs", "PUBLISHED", 0)
 
-		if verRes.BlockingReason == "prerequisite_mr_pending" {
-			reeval := workflow.Now(ctx).UTC().Add(defaultDeferredReevaluate)
-			postReceipt("DEFERRED", "prerequisite_mr_pending", proof.Results)
-			upsertIndex("DEFERRED", "DEFERRED", "prerequisite_mr_pending", &reeval)
-			archiveAudit("DEFERRED", "prerequisite_mr_pending", proof)
-			return AdoptChangeResult{
-				RunID:           runID,
-				RepoPath:        in.RepoPath,
-				ChangeID:        in.ChangeID,
-				Outcome:         "DEFERRED",
-				HeadSHA:         headSHA,
-				Reason:          "prerequisite_mr_pending",
-				Rebases:         rebases,
-				ReevaluateAfter: &reeval,
-				Proof:           proof,
-			}, nil
+		verifyAfterCI := workflow.GetVersion(ctx, "adopt-verify-after-ci", workflow.DefaultVersion, 1) == 1
+		if !verifyAfterCI {
+			deferred, err := runVerifiers()
+			if err != nil {
+				return AdoptChangeResult{}, err
+			}
+			if deferred {
+				return AdoptChangeResult{
+					RunID:           runID,
+					RepoPath:        in.RepoPath,
+					ChangeID:        in.ChangeID,
+					Outcome:         "DEFERRED",
+					HeadSHA:         headSHA,
+					Reason:          "prerequisite_mr_pending",
+					Rebases:         rebases,
+					ReevaluateAfter: verRes.ReevaluateAfter,
+					Proof:           proof,
+				}, nil
+			}
 		}
 
 		// 4. Wait for CI and review verdict bound to current headSHA (or head advance / abort).
@@ -642,6 +656,26 @@ adoptLoop:
 				ReevaluateAfter: verRes.ReevaluateAfter,
 				Proof:           proof,
 			}, nil
+		}
+
+		if verifyAfterCI {
+			deferred, err := runVerifiers()
+			if err != nil {
+				return AdoptChangeResult{}, err
+			}
+			if deferred {
+				return AdoptChangeResult{
+					RunID:           runID,
+					RepoPath:        in.RepoPath,
+					ChangeID:        in.ChangeID,
+					Outcome:         "DEFERRED",
+					HeadSHA:         headSHA,
+					Reason:          "prerequisite_mr_pending",
+					Rebases:         rebases,
+					ReevaluateAfter: verRes.ReevaluateAfter,
+					Proof:           proof,
+				}, nil
+			}
 		}
 
 		var liveState converge.MergeState

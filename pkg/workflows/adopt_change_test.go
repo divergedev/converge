@@ -253,8 +253,8 @@ func TestAdoptChangeWorkflow_HeadAdvancedInvalidationAndRebase(t *testing.T) {
 		if err := env.GetWorkflowResult(&res); err != nil {
 			t.Fatal(err)
 		}
-		if res.Outcome != "MERGED" || res.HeadSHA != "head-2" || verifyCalls.Load() < 2 {
-			t.Fatalf("expected re-verify and merge on head-2, got %+v verifyCalls=%d", res, verifyCalls.Load())
+		if res.Outcome != "MERGED" || res.HeadSHA != "head-2" || verifyCalls.Load() != 1 {
+			t.Fatalf("expected verify once after CI finishes on head-2 and merge, got %+v verifyCalls=%d", res, verifyCalls.Load())
 		}
 	})
 
@@ -477,5 +477,62 @@ func TestAdoptChangeWorkflow_HydratesMetadataAndChangedFiles(t *testing.T) {
 	}
 	if seenVC.BaseSHA != "hydrated-main-1" || len(seenVC.ChangedFiles) != 2 || len(seenVC.CommitAuthors) != 1 || seenVC.CommitAuthors[0] != "dep-bot@example.com" {
 		t.Fatalf("unexpected VerificationContext passed to verifiers: %+v", seenVC)
+	}
+}
+
+func TestAdoptChangeWorkflow_RunsVerifiersAfterCIPasses(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	var actRef *activities.Activities
+	registerAdoptNoOpSideEffects(env, actRef)
+
+	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(baseAdoptPolicy(true), nil)
+
+	var polls, ciFinished atomic.Int32
+	env.OnActivity(actRef.PollChangeStatus, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, _ activities.PollChangeStatusRequest) (activities.ChangeStatusResult, error) {
+			if polls.Add(1) == 1 {
+				return activities.ChangeStatusResult{
+					CIFinished:     false,
+					LiveMergeState: converge.MergeState{ChangeHeadSHA: "head-1", LiveMainHeadSHA: "main-1"},
+				}, nil
+			}
+			ciFinished.Store(1)
+			return activities.ChangeStatusResult{
+				CIFinished:        true,
+				CIGreen:           true,
+				HasReviewDecision: true,
+				LiveMergeState:    converge.MergeState{ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1"},
+				Review: converge.ReviewDecision{
+					Verdict:         converge.VerdictApproved,
+					ApprovedSHA:     "head-1",
+					AuthorActor:     "dep-bot",
+					ApproverActor:   "reviewer-bot",
+					MergeConfidence: 5,
+				},
+			}, nil
+		})
+
+	var sawCIFinishedWhenVerified atomic.Bool
+	env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) {
+		sawCIFinishedWhenVerified.Store(ciFinished.Load() == 1)
+	}).Return(provenExternalVerifiers(), nil).Once()
+	env.OnActivity(actRef.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1",
+	}, nil)
+
+	env.ExecuteWorkflow(AdoptChangeWorkflow, baseAdoptInput())
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res AdoptChangeResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if !sawCIFinishedWhenVerified.Load() {
+		t.Fatalf("expected RunExternalVerifiers to run strictly after CI finished")
+	}
+	if res.Outcome != "SHADOW_EVALUATED" || res.ShadowDecision != "would_auto_merge" {
+		t.Fatalf("unexpected shadow result: %+v", res)
 	}
 }
