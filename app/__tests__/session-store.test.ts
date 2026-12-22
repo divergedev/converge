@@ -78,4 +78,33 @@ describe('useSessionStore.setPrincipalId stale-session guard', () => {
     expect(useSessionStore.getState().sessionEpoch).toBe(epoch0 + 1);
     expect(useUIStore.getState().missionDrafts['mis-2']).toBeUndefined();
   });
+
+  it('rejects a second origin reusing a paired cellRegion while allowing same-origin replacement', () => {
+    const qc = new QueryClient();
+    useSessionStore.getState().addOrUpdateCell(CELL_A, qc, true);
+
+    expect(() =>
+      useSessionStore.getState().addOrUpdateCell(
+        {
+          ...CELL_A,
+          id: 'https://other-us.example.com',
+          apiBaseUrl: 'https://other-us.example.com',
+          cellRegion: 'US',
+        },
+        qc,
+        true,
+      ),
+    ).toThrow(/already paired/);
+
+    // Same apiBaseUrl replacement succeeds.
+    expect(() =>
+      useSessionStore.getState().addOrUpdateCell(
+        { ...CELL_A, displayName: 'Cell A Updated' },
+        qc,
+        true,
+      ),
+    ).not.toThrow();
+    expect(useSessionStore.getState().pairedCells).toHaveLength(1);
+    expect(useSessionStore.getState().pairedCells[0].displayName).toBe('Cell A Updated');
+  });
 });

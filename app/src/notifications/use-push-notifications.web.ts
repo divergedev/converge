@@ -8,6 +8,6 @@ export function usePushNotifications(): void {
   // No-op on web.
 }
 
-export async function unregisterPushDeviceForCell(_cell: CellConfig): Promise<void> {
+export async function unregisterPushDeviceForCell(_cell: CellConfig, _timeoutMs?: number): Promise<void> {
   // No-op on web.
 }

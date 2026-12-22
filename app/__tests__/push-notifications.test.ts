@@ -16,8 +16,8 @@ import { useSessionStore } from '@/src/stores/session-store';
 import type { CellConfig } from '@/src/types/cell';
 
 const mockPush = jest.fn();
-const mockRegisterPushDevice = jest.fn(async () => ({ registered: true }));
-const mockUnregisterPushDevice = jest.fn(async () => ({ unregistered: true }));
+const mockRegisterPushDevice = jest.fn(async (_req: { pushToken: string; deviceId: string }) => ({ registered: true }));
+const mockUnregisterPushDevice = jest.fn(async (_req?: unknown, _opts?: unknown) => ({ unregistered: true }));
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush }),
@@ -101,6 +101,15 @@ describe('Zero-PII push notification routing', () => {
       resolvePushTargetRoute({ cell_id: 'us', kind: 'clarification', target_id: 'm-2' }, [US_CELL]),
     ).toEqual({ ok: true, cell: US_CELL, targetPath: '/missions/m-2' });
     expect(
+      resolvePushTargetRoute({ cell_id: 'us', kind: 'mission_escalated', target_id: 'm-3' }, [US_CELL, EU_CELL]),
+    ).toEqual({ ok: true, cell: US_CELL, targetPath: '/missions/m-3' });
+    expect(
+      resolvePushTargetRoute({ cell_id: 'eu', kind: 'mission_merged', target_id: 'm-4' }, [US_CELL, EU_CELL]),
+    ).toEqual({ ok: true, cell: EU_CELL, targetPath: '/missions/m-4' });
+    expect(
+      resolvePushTargetRoute({ cell_id: 'eu', kind: 'mission_converged', target_id: 'm-5' }, [US_CELL, EU_CELL]),
+    ).toEqual({ ok: true, cell: EU_CELL, targetPath: '/missions/m-5' });
+    expect(
       resolvePushTargetRoute({ cell_id: 'EU', kind: 'escalation', target_id: 'wf:r-1' }, [US_CELL, EU_CELL]),
     ).toEqual({ ok: true, cell: EU_CELL, targetPath: '/runs/wf%3Ar-1' });
     expect(
@@ -112,6 +121,10 @@ describe('Zero-PII push notification routing', () => {
 
     const missing = resolvePushTargetRoute({ cell_id: 'ap', kind: 'run_merged', target_id: 'r-9' }, [US_CELL]);
     expect(missing.ok).toBe(false);
+
+    const dupUS: CellConfig = { ...US_CELL, id: 'https://us2.example.com', apiBaseUrl: 'https://us2.example.com' };
+    const ambiguous = resolvePushTargetRoute({ cell_id: 'us', kind: 'escalation', target_id: 'r-1' }, [US_CELL, dupUS]);
+    expect(ambiguous.ok).toBe(false);
   });
 });
 
@@ -201,10 +214,110 @@ describe('usePushNotifications native lifecycle', () => {
 
     // Unregister uses deviceId and latest registered token.
     await unregisterPushDeviceForCell(US_CELL);
-    expect(mockUnregisterPushDevice).toHaveBeenCalledWith({
-      deviceId: '00000000-0000-4000-8000-000000000001',
-      pushToken: 'fcm-token-rotated-9876543210',
+    expect(mockUnregisterPushDevice).toHaveBeenCalledWith(
+      {
+        deviceId: '00000000-0000-4000-8000-000000000001',
+        pushToken: 'fcm-token-rotated-9876543210',
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  test('serializes registrations, uses single-flight deviceId, rotates all registered cells, and bounds stalled unregister', async () => {
+    let tokenListener: ((t: { data: string }) => void) | undefined;
+    (Notifications.addPushTokenListener as jest.Mock).mockImplementation((cb) => {
+      tokenListener = cb;
+      return { remove: jest.fn() };
     });
+
+    // Delay first register RPC so rotation overlaps with initial registration.
+    let resolveFirstReg!: () => void;
+    const callOrder: string[] = [];
+    mockRegisterPushDevice.mockImplementation(
+      (req: { pushToken: string; deviceId: string }) =>
+        new Promise((resolve) => {
+          callOrder.push(`start:${req.pushToken}`);
+          if (req.pushToken === 'fcm-token-initial-000000') {
+            resolveFirstReg = () => {
+              callOrder.push(`end:${req.pushToken}`);
+              resolve({ registered: true });
+            };
+          } else {
+            callOrder.push(`end:${req.pushToken}`);
+            resolve({ registered: true });
+          }
+        }),
+    );
+    (Notifications.getDevicePushTokenAsync as jest.Mock).mockResolvedValue({
+      type: 'android',
+      data: 'fcm-token-initial-000000',
+    });
+
+    const view = await render(
+      React.createElement(QueryClientProvider, { client: qc }, React.createElement(HookHost)),
+    );
+    await act(flush);
+    await act(flush);
+
+    // Fire overlapping rotation before first registration settles.
+    await act(async () => {
+      tokenListener?.({ data: 'fcm-token-rotated-111111' });
+      await flush();
+    });
+    expect(callOrder).toEqual(['start:fcm-token-initial-000000']);
+
+    await act(async () => {
+      resolveFirstReg();
+      await flush();
+      await flush();
+    });
+    expect(callOrder).toEqual([
+      'start:fcm-token-initial-000000',
+      'end:fcm-token-initial-000000',
+      'start:fcm-token-rotated-111111',
+      'end:fcm-token-rotated-111111',
+    ]);
+    expect(SecureStore.setItemAsync).toHaveBeenCalledTimes(1);
+
+    // Switch to EU so EU also registers, then rotate while EU is active and confirm both cells update.
+    (Notifications.getDevicePushTokenAsync as jest.Mock).mockResolvedValue({
+      type: 'android',
+      data: 'fcm-token-eu-222222222',
+    });
+    await act(async () => {
+      useSessionStore.setState({ activeCellUrl: EU_CELL.apiBaseUrl, principalId: 'alice', sessionEpoch: 2 });
+      await flush();
+      await flush();
+    });
+    mockRegisterPushDevice.mockClear();
+    mockRegisterPushDevice.mockImplementationOnce(async () => {
+      throw new Error('us cell offline');
+    });
+    mockRegisterPushDevice.mockResolvedValue({ registered: true });
+
+    await act(async () => {
+      tokenListener?.({ data: 'fcm-token-both-33333333' });
+      await flush();
+      await flush();
+    });
+    expect(mockRegisterPushDevice).toHaveBeenCalledTimes(2);
+
+    // Unregister returns promptly even when RPC stalls indefinitely.
+    mockUnregisterPushDevice.mockImplementation(() => new Promise(() => {}));
+    const t0 = Date.now();
+    await unregisterPushDeviceForCell(US_CELL, 40);
+    expect(Date.now() - t0).toBeLessThan(1000);
+
+    // After unregister marks US_CELL, new registrations for US_CELL are ignored until removed from pairedCells.
+    mockRegisterPushDevice.mockClear();
+    await act(async () => {
+      tokenListener?.({ data: 'fcm-token-after-unreg-444' });
+      await flush();
+      await flush();
+    });
+    expect(mockRegisterPushDevice).toHaveBeenCalledTimes(1);
+
+    await view.unmount();
   });
 
   test('routes cold-start and warm taps with cross-cell switching and ignores unpaired cells', async () => {

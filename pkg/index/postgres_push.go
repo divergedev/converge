@@ -19,6 +19,11 @@ func (s *PostgresStore) UpsertPushDevice(ctx context.Context, rec PushDeviceReco
 	if err != nil {
 		return fmt.Errorf("index/postgres: begin upsert push device: %w", err)
 	}
+	// Serialize concurrent claims for the same (data_region, push_token) through commit.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, norm.DataRegion+"\x00"+norm.PushToken); err != nil {
+		_ = tx.Rollback(ctx)
+		return fmt.Errorf("index/postgres: lock push token claim: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `
 DELETE FROM push_devices
 WHERE data_region = $1 AND push_token = $2 AND (principal_id != $3 OR device_id != $4)`,

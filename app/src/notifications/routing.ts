@@ -3,6 +3,9 @@ import type { CellConfig } from '@/src/types/cell';
 export const VALID_PUSH_KINDS = [
   'plan_approval',
   'clarification',
+  'mission_escalated',
+  'mission_merged',
+  'mission_converged',
   'escalation',
   'run_merged',
   'run_converged',
@@ -53,17 +56,25 @@ export function resolvePushTargetRoute(
   payload: ZeroPiiPushPayload,
   pairedCells: CellConfig[],
 ): PushRouteResult {
-  const matchedCell = pairedCells.find(
-    (c) => c.cellRegion.trim().toLowerCase() === payload.cell_id.trim().toLowerCase(),
+  const targetRegion = payload.cell_id.trim().toLowerCase();
+  const matches = pairedCells.filter(
+    (c) => c.cellRegion.trim().toLowerCase() === targetRegion,
   );
-  if (!matchedCell) {
+  if (matches.length === 0) {
     return { ok: false, error: `No paired cell matches region "${payload.cell_id}".` };
   }
+  if (matches.length > 1) {
+    return { ok: false, error: `Ambiguous region "${payload.cell_id}": multiple paired cells match.` };
+  }
+  const matchedCell = matches[0];
 
   const encodedId = encodeURIComponent(payload.target_id);
   switch (payload.kind) {
     case 'plan_approval':
     case 'clarification':
+    case 'mission_escalated':
+    case 'mission_merged':
+    case 'mission_converged':
       return { ok: true, cell: matchedCell, targetPath: `/missions/${encodedId}` };
     case 'escalation':
     case 'run_merged':

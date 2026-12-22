@@ -2,6 +2,8 @@ package index
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -108,6 +110,47 @@ func runPushDeviceStoreTests(t *testing.T, store PushDeviceStore) {
 	euAlice, _ = store.ListPushDevices(ctx, "alice", "eu")
 	if len(euAlice) != 0 {
 		t.Fatalf("expected alice eu empty, got %+v", euAlice)
+	}
+
+	// Concurrent claims for the same (data_region, push_token) leave exactly one owner.
+	const sharedToken = "tok-shared-race-123456"
+	const workers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			errs <- store.UpsertPushDevice(ctx, PushDeviceRecord{
+				PrincipalID: fmt.Sprintf("user-%d", idx),
+				DataRegion:  "us",
+				DeviceID:    fmt.Sprintf("dev-%d", idx),
+				Platform:    "ios",
+				PushToken:   sharedToken,
+			})
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent upsert: %v", err)
+		}
+	}
+	owners := 0
+	for i := 0; i < workers; i++ {
+		list, err := store.ListPushDevices(ctx, fmt.Sprintf("user-%d", i), "us")
+		if err != nil {
+			t.Fatalf("list user-%d: %v", i, err)
+		}
+		for _, rec := range list {
+			if rec.PushToken == sharedToken {
+				owners++
+			}
+		}
+	}
+	if owners != 1 {
+		t.Fatalf("expected exactly 1 owner for shared token, got %d", owners)
 	}
 }
 

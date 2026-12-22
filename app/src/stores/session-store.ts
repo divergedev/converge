@@ -39,6 +39,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   lastError: null,
 
   addOrUpdateCell(cell, queryClient, activate = true) {
+    const normRegion = cell.cellRegion.trim().toLowerCase();
+    const conflict = get().pairedCells.find(
+      (c) => c.apiBaseUrl !== cell.apiBaseUrl && c.cellRegion.trim().toLowerCase() === normRegion,
+    );
+    if (conflict) {
+      throw new Error(
+        `Region "${normRegion}" is already paired to ${conflict.apiBaseUrl}. Remove that cell before pairing a different origin for the same region.`,
+      );
+    }
     const existing = get().pairedCells.filter((c) => c.apiBaseUrl !== cell.apiBaseUrl);
     const nextCells = [...existing, cell];
     if (activate) {

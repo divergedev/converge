@@ -15,5 +15,5 @@ CREATE TABLE IF NOT EXISTS push_devices (
 CREATE INDEX IF NOT EXISTS idx_push_devices_region_principal
   ON push_devices (data_region, principal_id, updated_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_push_devices_region_token
+CREATE UNIQUE INDEX IF NOT EXISTS idx_push_devices_region_token
   ON push_devices (data_region, push_token);

@@ -48,6 +48,17 @@ export default function PairScreen() {
     try {
       const payload = parsePairingInput(raw, { isDev: __DEV__ });
       const cell = await discoverCellConfig(payload, globalThis.fetch, { isDev: __DEV__ });
+      const normRegion = cell.cellRegion.trim().toLowerCase();
+      const conflict = useSessionStore
+        .getState()
+        .pairedCells.find(
+          (c) => c.apiBaseUrl !== cell.apiBaseUrl && c.cellRegion.trim().toLowerCase() === normRegion,
+        );
+      if (conflict) {
+        throw new Error(
+          `Region "${normRegion}" is already paired to ${conflict.apiBaseUrl}. Remove that cell before pairing a different origin for the same region.`,
+        );
+      }
       if (__DEV__ && devToken.trim() && isLoopbackHost(new URL(cell.apiBaseUrl).hostname)) {
         cell.devBypassToken = devToken.trim();
       }

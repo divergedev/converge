@@ -17,9 +17,13 @@ type recordedPush struct {
 type spyPushNotifier struct {
 	sent   []recordedPush
 	errFor map[string]error
+	onSend func(ctx context.Context, dev index.PushDeviceRecord)
 }
 
-func (s *spyPushNotifier) SendPush(_ context.Context, dev index.PushDeviceRecord, payload PushPayload) error {
+func (s *spyPushNotifier) SendPush(ctx context.Context, dev index.PushDeviceRecord, payload PushPayload) error {
+	if s.onSend != nil {
+		s.onSend(ctx, dev)
+	}
 	if err, ok := s.errFor[dev.PushToken]; ok {
 		return err
 	}
@@ -136,7 +140,10 @@ func TestPushMilestoneNotifier_MapsAllStagesAndForwardsInner(t *testing.T) {
 		wantKind   PushEventKind
 		wantTarget string
 	}{
-		{activities.MilestoneEvent{Stage: activities.MilestoneStagePlanReady, MissionID: "m-1"}, PushKindPlanApproval, "m-1"},
+		{activities.MilestoneEvent{Stage: activities.MilestoneStagePlanReady, MissionID: "m-1", WorkflowID: "wf-m-1"}, PushKindPlanApproval, "m-1"},
+		{activities.MilestoneEvent{Stage: activities.MilestoneStageEscalated, MissionID: "m-2", WorkflowID: "wf-m-2"}, PushKindMissionEscalated, "m-2"},
+		{activities.MilestoneEvent{Stage: activities.MilestoneStageMerged, MissionID: "m-3", WorkflowID: "wf-m-3"}, PushKindMissionMerged, "m-3"},
+		{activities.MilestoneEvent{Stage: activities.MilestoneStageConverged, MissionID: "m-4", WorkflowID: "wf-m-4"}, PushKindMissionConverged, "m-4"},
 		{activities.MilestoneEvent{Stage: activities.MilestoneStageEscalated, WorkflowID: "wf-2"}, PushKindEscalation, "wf-2"},
 		{activities.MilestoneEvent{Stage: activities.MilestoneStageMerged, WorkflowID: "wf-3"}, PushKindRunMerged, "wf-3"},
 		{activities.MilestoneEvent{Stage: activities.MilestoneStageConverged, WorkflowID: "wf-4"}, PushKindRunConverged, "wf-4"},
@@ -146,13 +153,49 @@ func TestPushMilestoneNotifier_MapsAllStagesAndForwardsInner(t *testing.T) {
 			t.Fatalf("stage %s: %v", tc.ev.Stage, err)
 		}
 	}
-	if len(inner.events) != len(cases) || len(spy.sent) != len(cases) {
-		t.Fatalf("expected %d inner and push events, got inner=%d push=%d", len(cases), len(inner.events), len(spy.sent))
+	// PlanReady without a mission ID must not route a non-mission workflow ID to /missions/.
+	if err := n.NotifyMilestone(ctx, activities.MilestoneEvent{Stage: activities.MilestoneStagePlanReady, WorkflowID: "wf-only"}); err != nil {
+		t.Fatalf("stage plan ready without mission: %v", err)
+	}
+	if len(inner.events) != len(cases)+1 || len(spy.sent) != len(cases) {
+		t.Fatalf("expected %d inner and %d push events, got inner=%d push=%d", len(cases)+1, len(cases), len(inner.events), len(spy.sent))
 	}
 	for i, tc := range cases {
 		got := spy.sent[i].payload
 		if got.CellID != "us" || got.Kind != tc.wantKind || got.TargetID != tc.wantTarget {
 			t.Fatalf("case %d: got %+v, want kind=%s target=%s", i, got, tc.wantKind, tc.wantTarget)
 		}
+	}
+}
+
+func TestDispatcher_StaleInvalidTokenDoesNotPruneRotatedToken(t *testing.T) {
+	ctx := context.Background()
+	store := index.NewMemoryStore()
+	_ = store.UpsertPushDevice(ctx, index.PushDeviceRecord{
+		PrincipalID: "alice", DataRegion: "eu", DeviceID: "d-1", Platform: "ios", PushToken: "tok-old-1111111111",
+	})
+
+	spy := &spyPushNotifier{
+		errFor: map[string]error{"tok-old-1111111111": ErrInvalidDeviceToken},
+		onSend: func(sendCtx context.Context, dev index.PushDeviceRecord) {
+			// Simulate concurrent token rotation before provider responds with ErrInvalidDeviceToken.
+			_ = store.UpsertPushDevice(sendCtx, index.PushDeviceRecord{
+				PrincipalID: dev.PrincipalID, DataRegion: dev.DataRegion, DeviceID: dev.DeviceID, Platform: dev.Platform, PushToken: "tok-new-2222222222",
+			})
+		},
+	}
+	d := &Dispatcher{Store: store, Notifier: spy}
+	report, err := d.NotifyPrincipals(ctx, []string{"alice"}, PushPayload{
+		CellID: "eu", Kind: PushKindPlanApproval, TargetID: "m-10",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if report.PrunedTokens != 0 {
+		t.Fatalf("expected PrunedTokens=0 when token already rotated, got %+v", report)
+	}
+	devices, err := store.ListPushDevices(ctx, "alice", "eu")
+	if err != nil || len(devices) != 1 || devices[0].PushToken != "tok-new-2222222222" {
+		t.Fatalf("expected rotated token preserved, got %+v err=%v", devices, err)
 	}
 }

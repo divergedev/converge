@@ -15,11 +15,14 @@ import (
 type PushEventKind string
 
 const (
-	PushKindPlanApproval  PushEventKind = "plan_approval"
-	PushKindClarification PushEventKind = "clarification"
-	PushKindEscalation    PushEventKind = "escalation"
-	PushKindRunMerged     PushEventKind = "run_merged"
-	PushKindRunConverged  PushEventKind = "run_converged"
+	PushKindPlanApproval     PushEventKind = "plan_approval"
+	PushKindClarification    PushEventKind = "clarification"
+	PushKindMissionEscalated PushEventKind = "mission_escalated"
+	PushKindMissionMerged    PushEventKind = "mission_merged"
+	PushKindMissionConverged PushEventKind = "mission_converged"
+	PushKindEscalation       PushEventKind = "escalation"
+	PushKindRunMerged        PushEventKind = "run_merged"
+	PushKindRunConverged     PushEventKind = "run_converged"
 )
 
 var (
@@ -44,7 +47,14 @@ func (p PushPayload) Validate() error {
 		return fmt.Errorf("notify: invalid cell_id %q", p.CellID)
 	}
 	switch p.Kind {
-	case PushKindPlanApproval, PushKindClarification, PushKindEscalation, PushKindRunMerged, PushKindRunConverged:
+	case PushKindPlanApproval,
+		PushKindClarification,
+		PushKindMissionEscalated,
+		PushKindMissionMerged,
+		PushKindMissionConverged,
+		PushKindEscalation,
+		PushKindRunMerged,
+		PushKindRunConverged:
 	default:
 		return fmt.Errorf("notify: invalid push kind %q", p.Kind)
 	}
@@ -119,9 +129,10 @@ func (d *Dispatcher) NotifyPrincipals(ctx context.Context, principalIDs []string
 			report.Attempted++
 			if err := d.Notifier.SendPush(ctx, dev, payload); err != nil {
 				if errors.Is(err, ErrInvalidDeviceToken) {
-					if _, delErr := d.Store.DeletePushDevice(ctx, dev.PrincipalID, dev.DataRegion, dev.DeviceID); delErr != nil {
+					pruned, delErr := d.Store.DeletePushDeviceByToken(ctx, dev.PrincipalID, dev.DataRegion, dev.PushToken)
+					if delErr != nil {
 						errs = append(errs, fmt.Errorf("prune push token for %q/%q: %w", dev.PrincipalID, dev.DeviceID, delErr))
-					} else {
+					} else if pruned {
 						report.PrunedTokens++
 					}
 					continue
@@ -193,22 +204,31 @@ func mapMilestoneToPush(ev activities.MilestoneEvent) (PushEventKind, string) {
 		if missionID != "" {
 			return PushKindPlanApproval, missionID
 		}
-		return PushKindPlanApproval, workflowID
+		return "", ""
 	case activities.MilestoneStageEscalated:
+		if missionID != "" {
+			return PushKindMissionEscalated, missionID
+		}
 		if workflowID != "" {
 			return PushKindEscalation, workflowID
 		}
-		return PushKindEscalation, missionID
+		return "", ""
 	case activities.MilestoneStageMerged:
+		if missionID != "" {
+			return PushKindMissionMerged, missionID
+		}
 		if workflowID != "" {
 			return PushKindRunMerged, workflowID
 		}
-		return PushKindRunMerged, missionID
+		return "", ""
 	case activities.MilestoneStageConverged:
+		if missionID != "" {
+			return PushKindMissionConverged, missionID
+		}
 		if workflowID != "" {
 			return PushKindRunConverged, workflowID
 		}
-		return PushKindRunConverged, missionID
+		return "", ""
 	default:
 		return "", ""
 	}

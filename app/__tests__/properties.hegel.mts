@@ -111,7 +111,16 @@ test('Hegel property: parseZeroPiiPushPayload rejects invalid target IDs and yie
     (tc) => {
       const target = tc.draw(gs.fromRegex('[a-zA-Z0-9_-]{1,20}'));
       const kind = tc.draw(
-        gs.sampledFrom(['plan_approval', 'clarification', 'escalation', 'run_merged', 'run_converged']),
+        gs.sampledFrom([
+          'plan_approval',
+          'clarification',
+          'mission_escalated',
+          'mission_merged',
+          'mission_converged',
+          'escalation',
+          'run_merged',
+          'run_converged',
+        ]),
       );
       const badFrag = tc.draw(gs.sampledFrom(['..', '/', '\\', '?', '#', ' ', '%2e%2e']));
       assert.equal(
@@ -125,7 +134,14 @@ test('Hegel property: parseZeroPiiPushPayload rejects invalid target IDs and yie
       const routed = resolvePushTargetRoute(parsed, [PAIRED_CELL]);
       assert.equal(routed.ok, true);
       if (routed.ok) {
-        const expectedPrefix = kind === 'plan_approval' || kind === 'clarification' ? '/missions/' : '/runs/';
+        const expectedPrefix =
+          kind === 'plan_approval' ||
+          kind === 'clarification' ||
+          kind === 'mission_escalated' ||
+          kind === 'mission_merged' ||
+          kind === 'mission_converged'
+            ? '/missions/'
+            : '/runs/';
         assert.ok(routed.targetPath.startsWith(expectedPrefix), `unexpected route ${routed.targetPath}`);
         assert.ok(!routed.targetPath.includes('..'));
       }
