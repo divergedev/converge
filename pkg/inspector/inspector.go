@@ -17,6 +17,7 @@ import (
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/dlp"
 	"go.temporal.io/sdk/temporal"
 )
 
@@ -181,6 +182,8 @@ type PatchInspector struct {
 	ImmutablePrefixes   []string
 	DiffRules           []converge.DiffContentRule
 	BlockOnDiffRuleHits bool
+	DLPInspector        dlp.Inspector
+	DisableDiffDLP      bool
 	MaxPatchBytes       int64
 	RequirePatchSHA256  bool
 }
@@ -281,6 +284,17 @@ func (p *PatchInspector) ValidateCheckpoint(ctx context.Context, req activities.
 			FilesChanged: files,
 			RejectReason: "checkpoint blocked by diff content policy rules: " + strings.Join(names, ", "),
 		}, nil
+	}
+	if !p.DisableDiffDLP {
+		dlpHits, dlpErr := dlp.CheckUnifiedDiff(ctx, p.DLPInspector, patch)
+		if dlpErr != nil || len(dlpHits) > 0 {
+			return activities.ValidateCheckpointResult{
+				Valid:        false,
+				DiffBytes:    len(patch),
+				FilesChanged: files,
+				RejectReason: formatDiffDLPRejection("checkpoint", dlpHits, dlpErr),
+			}, nil
+		}
 	}
 	return activities.ValidateCheckpointResult{
 		Valid:        true,
@@ -391,6 +405,36 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 	title := strings.TrimSpace(req.CommitTitle)
 	if title == "" {
 		title = fmt.Sprintf("converge: apply verified patch for %s", req.RunID)
+	}
+	if !p.DisableDiffDLP {
+		var dlpHits []dlp.DiffDLPHit
+		var dlpErr error
+		if len(parentPatch) > 0 {
+			pHits, pErr := dlp.CheckUnifiedDiff(ctx, p.DLPInspector, parentPatch)
+			dlpHits = append(dlpHits, pHits...)
+			if pErr != nil {
+				dlpErr = pErr
+			}
+		}
+		hits, err := dlp.CheckUnifiedDiff(ctx, p.DLPInspector, patch)
+		dlpHits = append(dlpHits, hits...)
+		if err != nil && dlpErr == nil {
+			dlpErr = err
+		}
+		titleHits, titleErr := dlp.CheckTextWith(ctx, p.DLPInspector, title)
+		if len(titleHits) > 0 {
+			dlpHits = append(dlpHits, dlp.DiffDLPHit{File: "commit_title", Violations: titleHits})
+		}
+		if titleErr != nil && dlpErr == nil {
+			dlpErr = titleErr
+		}
+		if dlpErr != nil || len(dlpHits) > 0 {
+			return res, temporal.NewNonRetryableApplicationError(
+				formatDiffDLPRejection("patch", dlpHits, dlpErr),
+				"ERR_DLP",
+				nil,
+			)
+		}
 	}
 	pushReq := ApplyAndPushRequest{
 		RepoPath:        req.RepoPath,
@@ -617,4 +661,15 @@ func checkImmutablePrefixes(changedFiles, prefixes []string) []string {
 		}
 	}
 	return hits
+}
+
+func formatDiffDLPRejection(kind string, hits []dlp.DiffDLPHit, err error) string {
+	parts := make([]string, 0, len(hits)+1)
+	for _, h := range hits {
+		parts = append(parts, h.File+":"+strings.Join(h.Violations, "+"))
+	}
+	if err != nil && len(parts) == 0 {
+		parts = append(parts, "dlp_inspector_error")
+	}
+	return fmt.Sprintf("%s blocked by DLP policy: %s", kind, strings.Join(parts, ", "))
 }

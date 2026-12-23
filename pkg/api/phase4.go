@@ -13,7 +13,6 @@ import (
 	convergev1 "github.com/divergedev/converge/gen/converge/v1"
 	"github.com/divergedev/converge/pkg/auth"
 	"github.com/divergedev/converge/pkg/converge"
-	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/driver"
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/workflows"
@@ -89,7 +88,7 @@ func (s *Server) ProposeFactoryRule(ctx context.Context, req *connect.Request[co
 		if val == "" {
 			continue
 		}
-		if hits := dlp.CheckText(val); len(hits) > 0 {
+		if hits, dlpErr := s.checkDLPText(ctx, val); dlpErr != nil || len(hits) > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("%s rejected by DLP policy (%s)", field, strings.Join(hits, ",")))
 		}
 	}
@@ -396,7 +395,7 @@ func (s *Server) EscalateRun(ctx context.Context, req *connect.Request[convergev
 
 	reason := strings.TrimSpace(req.Msg.GetReason())
 	if reason != "" {
-		if hits := dlp.CheckText(reason); len(hits) > 0 {
+		if hits, dlpErr := s.checkDLPText(ctx, reason); dlpErr != nil || len(hits) > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("reason rejected by DLP policy (%s)", strings.Join(hits, ",")))
 		}
 	}

@@ -17,7 +17,6 @@ import (
 	convergev1 "github.com/divergedev/converge/gen/converge/v1"
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/auth"
-	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/repair"
 	"github.com/divergedev/converge/pkg/residency"
@@ -1117,7 +1116,7 @@ func (s *Server) CommentOnChange(ctx context.Context, req *connect.Request[conve
 				return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("file_path must not contain traversal segments"))
 			}
 		}
-		if dlpHits := dlp.CheckText(filePath); len(dlpHits) > 0 {
+		if dlpHits, dlpErr := s.checkDLPText(ctx, filePath); dlpErr != nil || len(dlpHits) > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("file_path rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 		}
 	}
@@ -1125,7 +1124,7 @@ func (s *Server) CommentOnChange(ctx context.Context, req *connect.Request[conve
 	if body == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("body is required"))
 	}
-	if dlpHits := dlp.CheckText(body); len(dlpHits) > 0 {
+	if dlpHits, dlpErr := s.checkDLPText(ctx, body); dlpErr != nil || len(dlpHits) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("comment rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 	}
 
@@ -1268,7 +1267,7 @@ func (s *Server) approveAndMergeStandaloneRun(ctx context.Context, p auth.Princi
 	wfID := strings.TrimSpace(msg.GetWorkflowId())
 	comment := strings.TrimSpace(msg.GetComment())
 	if comment != "" {
-		if dlpHits := dlp.CheckText(comment); len(dlpHits) > 0 {
+		if dlpHits, dlpErr := s.checkDLPText(ctx, comment); dlpErr != nil || len(dlpHits) > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("comment rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 		}
 	}

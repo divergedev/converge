@@ -17,7 +17,6 @@ import (
 	convergev1 "github.com/divergedev/converge/gen/converge/v1"
 	"github.com/divergedev/converge/pkg/auth"
 	"github.com/divergedev/converge/pkg/converge"
-	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/ingest"
 	"github.com/divergedev/converge/pkg/planner"
@@ -191,11 +190,11 @@ func (s *Server) CreateMission(ctx context.Context, req *connect.Request[converg
 	if title == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("title is required"))
 	}
-	if dlpHits := dlp.CheckText(title); len(dlpHits) > 0 {
+	if dlpHits, dlpErr := s.checkDLPText(ctx, title); dlpErr != nil || len(dlpHits) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("title rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 	}
 	if initialPrompt != "" {
-		if dlpHits := dlp.CheckText(initialPrompt); len(dlpHits) > 0 {
+		if dlpHits, dlpErr := s.checkDLPText(ctx, initialPrompt); dlpErr != nil || len(dlpHits) > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("initial_prompt rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 		}
 	}
@@ -572,7 +571,7 @@ func (s *Server) SendMissionChat(ctx context.Context, req *connect.Request[conve
 	if body == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("body_markdown is required"))
 	}
-	if dlpHits := dlp.CheckText(body); len(dlpHits) > 0 {
+	if dlpHits, dlpErr := s.checkDLPText(ctx, body); dlpErr != nil || len(dlpHits) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("chat rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 	}
 	turnOut, err := s.applyPlannerTurn(ctx, &m, p.ID, body, "")
@@ -662,7 +661,7 @@ func (s *Server) AnswerClarification(ctx context.Context, req *connect.Request[c
 	}
 	freeText := strings.TrimSpace(req.Msg.GetFreeTextAnswer())
 	if freeText != "" {
-		if dlpHits := dlp.CheckText(freeText); len(dlpHits) > 0 {
+		if dlpHits, dlpErr := s.checkDLPText(ctx, freeText); dlpErr != nil || len(dlpHits) > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("answer rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 		}
 	}
@@ -881,7 +880,7 @@ func (s *Server) RevisePlan(ctx context.Context, req *connect.Request[convergev1
 	if feedback == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("feedback is required"))
 	}
-	if dlpHits := dlp.CheckText(feedback); len(dlpHits) > 0 {
+	if dlpHits, dlpErr := s.checkDLPText(ctx, feedback); dlpErr != nil || len(dlpHits) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("feedback rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 	}
 	turnOut, err := s.applyPlannerTurn(ctx, &m, p.ID, "", feedback)
@@ -960,7 +959,7 @@ func (s *Server) CreateReviewThread(ctx context.Context, req *connect.Request[co
 	}
 	anchorRef := strings.TrimSpace(req.Msg.GetAnchorRef())
 	if anchorRef != "" {
-		if dlpHits := dlp.CheckText(anchorRef); len(dlpHits) > 0 {
+		if dlpHits, dlpErr := s.checkDLPText(ctx, anchorRef); dlpErr != nil || len(dlpHits) > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("anchor_ref rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 		}
 	}
@@ -968,7 +967,7 @@ func (s *Server) CreateReviewThread(ctx context.Context, req *connect.Request[co
 	if body == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("body is required"))
 	}
-	if dlpHits := dlp.CheckText(body); len(dlpHits) > 0 {
+	if dlpHits, dlpErr := s.checkDLPText(ctx, body); dlpErr != nil || len(dlpHits) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("review thread rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 	}
 	threadWFID := strings.TrimSpace(req.Msg.GetWorkflowId())
@@ -1019,7 +1018,7 @@ func (s *Server) SteerTask(ctx context.Context, req *connect.Request[convergev1.
 	if instr == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("instructions are required"))
 	}
-	if dlpHits := dlp.CheckText(instr); len(dlpHits) > 0 {
+	if dlpHits, dlpErr := s.checkDLPText(ctx, instr); dlpErr != nil || len(dlpHits) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("instructions rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 	}
 	preemptCurrent := req.Msg.GetPreemptCurrent()
@@ -1322,13 +1321,13 @@ func (s *Server) ControlTask(ctx context.Context, req *connect.Request[convergev
 	}
 	reason := strings.TrimSpace(req.Msg.GetReason())
 	if reason != "" {
-		if dlpHits := dlp.CheckText(reason); len(dlpHits) > 0 {
+		if dlpHits, dlpErr := s.checkDLPText(ctx, reason); dlpErr != nil || len(dlpHits) > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("reason rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 		}
 	}
 	instr := strings.TrimSpace(req.Msg.GetInstructions())
 	if instr != "" {
-		if dlpHits := dlp.CheckText(instr); len(dlpHits) > 0 {
+		if dlpHits, dlpErr := s.checkDLPText(ctx, instr); dlpErr != nil || len(dlpHits) > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("instructions rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 		}
 	}
@@ -1569,7 +1568,7 @@ func (s *Server) ControlRollout(ctx context.Context, req *connect.Request[conver
 	}
 	reason := strings.TrimSpace(req.Msg.GetReason())
 	if reason != "" {
-		if dlpHits := dlp.CheckText(reason); len(dlpHits) > 0 {
+		if dlpHits, dlpErr := s.checkDLPText(ctx, reason); dlpErr != nil || len(dlpHits) > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("reason rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 		}
 	}
@@ -1698,7 +1697,7 @@ func (s *Server) ApproveAndMerge(ctx context.Context, req *connect.Request[conve
 	}
 	comment := strings.TrimSpace(req.Msg.GetComment())
 	if comment != "" {
-		if dlpHits := dlp.CheckText(comment); len(dlpHits) > 0 {
+		if dlpHits, dlpErr := s.checkDLPText(ctx, comment); dlpErr != nil || len(dlpHits) > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("comment rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 		}
 	}
@@ -1944,7 +1943,7 @@ func (s *Server) SaveTemplate(ctx context.Context, req *connect.Request[converge
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("template.name and template.prompt_template are required"))
 	}
 	for _, txt := range []string{tpl.GetName(), tpl.GetDescription(), tpl.GetPromptTemplate()} {
-		if hits := dlp.CheckText(txt); len(hits) > 0 {
+		if hits, dlpErr := s.checkDLPText(ctx, txt); dlpErr != nil || len(hits) > 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("template rejected by DLP policy (%s)", strings.Join(hits, ",")))
 		}
 	}

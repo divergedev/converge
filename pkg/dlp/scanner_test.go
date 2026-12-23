@@ -1,6 +1,8 @@
 package dlp
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -76,5 +78,125 @@ func TestDLPRefusesHL7PIDAndPHI(t *testing.T) {
 	}
 	if hits := CheckText("Upgrade API schema contract for vitals summary counters"); len(hits) != 0 {
 		t.Fatalf("expected zero hits for clean engineering text, got %v", hits)
+	}
+}
+
+func TestCheckTextExpandedPatterns(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"hl7_obx", "OBX|1|NM|718-7^Hemoglobin||13.5|g/dL", "phi_hl7_segment"},
+		{"hl7_obr", "OBR|1|ORD123|FIL456|CBC", "phi_hl7_segment"},
+		{"hl7_pv1", "PV1|1|I|WARD^101", "phi_hl7_segment"},
+		{"hl7_nk1", "NK1|1|DOE^JOHN|SPO", "phi_hl7_segment"},
+		{"fhir_patient", `{"resourceType": "Patient", "id": "p1"}`, "phi_fhir_resource"},
+		{"fhir_observation", `{"resourceType":"Observation","status":"final"}`, "phi_fhir_resource"},
+		{"fhir_diag_report", `{"resourceType":"DiagnosticReport","id":"dr-9"}`, "phi_fhir_resource"},
+		{"accession_id", "accession_id: ACC99881", "phi_clinical_identifier"},
+		{"encounter_id", "encounter-no=ENC44210", "phi_clinical_identifier"},
+		{"chart_id", "chart_id: CHRT1234", "phi_clinical_identifier"},
+		{"encoded_hl7_msh", "payload TVNIfF5+XCZ8QURUfA==", "phi_encoded_hl7"},
+		{"encoded_hl7_pid", "payload UElEfDF8fDk5ODg3NzY2", "phi_encoded_hl7"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hits := CheckText(tc.text)
+			if !slices.Contains(hits, tc.want) {
+				t.Fatalf("CheckText(%q) missing %q, got %v", tc.text, tc.want, hits)
+			}
+		})
+	}
+
+	// Ensure routine coding references do not false-positive.
+	cleanCases := []string{
+		"Fix port 54321 timeout on https://example.com/org/repo/issues/12345",
+		"Service listens on 127.0.0.1:8080 and returns 200 OK",
+		"Bump dependency from 1.2.3 to 1.2.4",
+	}
+	for _, text := range cleanCases {
+		if hits := CheckText(text); len(hits) != 0 {
+			t.Fatalf("expected no hits for %q, got %v", text, hits)
+		}
+	}
+}
+
+func TestCheckTextWithFailClosed(t *testing.T) {
+	ctx := t.Context()
+
+	custom := InspectorFunc(func(_ context.Context, text string) ([]string, error) {
+		if strings.Contains(text, "SENSITIVE_MARKER") {
+			return []string{"custom_ner_hit"}, nil
+		}
+		return nil, nil
+	})
+	hits, err := CheckTextWith(ctx, custom, "clean text with SENSITIVE_MARKER")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Equal(hits, []string{"custom_ner_hit"}) {
+		t.Fatalf("got hits %v, want [custom_ner_hit]", hits)
+	}
+
+	failing := InspectorFunc(func(_ context.Context, _ string) ([]string, error) {
+		return nil, errors.New("ner backend unavailable")
+	})
+	rawSecret := "SECRET-VAL-123-45-6789"
+	hits, err = CheckTextWith(ctx, failing, rawSecret)
+	if err == nil {
+		t.Fatal("expected fail-closed error")
+	}
+	if strings.Contains(err.Error(), rawSecret) {
+		t.Fatalf("error leaked raw text: %v", err)
+	}
+	if !slices.Contains(hits, "dlp_inspector_error") || !slices.Contains(hits, "phi_ssn_pattern") {
+		t.Fatalf("expected both dlp_inspector_error and deterministic hit, got %v", hits)
+	}
+}
+
+func TestCheckUnifiedDiff(t *testing.T) {
+	ctx := t.Context()
+
+	// Removing PHI lines and diff headers must not trigger hits.
+	removalDiff := strings.Join([]string{
+		"diff --git a/fixture.txt b/fixture.txt",
+		"--- a/fixture.txt",
+		"+++ b/fixture.txt",
+		"@@ -1,2 +1,1 @@",
+		"-ssn 123-45-6789",
+		"+removed legacy test value",
+	}, "\n")
+	if hits, err := CheckUnifiedDiff(ctx, nil, []byte(removalDiff)); err != nil || len(hits) != 0 {
+		t.Fatalf("expected no hits on removal-only diff, got hits=%v err=%v", hits, err)
+	}
+
+	// Added PHI and multi-line private key must be detected without echoing raw lines.
+	addDiff := strings.Join([]string{
+		"diff --git a/a.json b/a.json",
+		"--- /dev/null",
+		"+++ b/a.json",
+		"@@ -0,0 +1,2 @@",
+		`+{"resourceType":"Patient","id":"x"}`,
+		"+mrn: AB123456",
+		"diff --git a/key.pem b/key.pem",
+		"--- /dev/null",
+		"+++ b/key.pem",
+		"@@ -0,0 +1,2 @@",
+		"+-----BEGIN RSA PRIVATE KEY-----",
+		"+MIIEowIBAAKCAQEA",
+	}, "\n")
+	hits, err := CheckUnifiedDiff(ctx, nil, []byte(addDiff))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(hits) != 2 {
+		t.Fatalf("expected 2 file hits, got %+v", hits)
+	}
+	if hits[0].File != "a.json" || !slices.Contains(hits[0].Violations, "phi_fhir_resource") || !slices.Contains(hits[0].Violations, "phi_mrn_pattern") {
+		t.Fatalf("unexpected hits[0]: %+v", hits[0])
+	}
+	if hits[1].File != "key.pem" || !slices.Contains(hits[1].Violations, "private_key_material") {
+		t.Fatalf("unexpected hits[1]: %+v", hits[1])
 	}
 }

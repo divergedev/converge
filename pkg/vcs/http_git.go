@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/inspector"
 	"github.com/divergedev/converge/pkg/storage"
 )
@@ -461,6 +462,9 @@ func (p *GitLabCommitPusher) ReplaceBranchWithLease(
 	}
 	if hits := converge.CheckDiffContent(patch, inspector.DefaultDiffContentRules()); len(hits) > 0 {
 		return "", fmt.Errorf("replacement patch violates diff guard rules: %d hit(s)", len(hits))
+	}
+	if dlpHits, dlpErr := dlp.CheckUnifiedDiff(ctx, nil, patch); dlpErr != nil || len(dlpHits) > 0 {
+		return "", fmt.Errorf("replacement patch blocked by DLP policy: %d file(s)", len(dlpHits))
 	}
 
 	filePatches, err := parseUnifiedDiff(patch)

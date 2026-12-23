@@ -20,7 +20,8 @@ var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
 // UploadConnector ingests operator-uploaded text, specs, or raster PNG/WebP mockups.
 type UploadConnector struct {
-	MaxBytes int
+	MaxBytes             int
+	DisallowBinaryImages bool
 }
 
 func (c *UploadConnector) ID() string        { return "builtin-upload" }
@@ -51,14 +52,19 @@ func (c *UploadConnector) FetchSnapshot(_ context.Context, req FetchRequest) (So
 			return SourceSnapshot{}, fmt.Errorf("ingest/upload: invalid content type %q", ct)
 		}
 		switch media {
-		case "image/png", "image/webp", "text/plain", "text/markdown", "application/json":
+		case "image/png", "image/webp":
+			if c.DisallowBinaryImages {
+				return SourceSnapshot{}, errors.New("ingest/upload: binary image uploads are disallowed")
+			}
+			ct = media
+		case "text/plain", "text/markdown", "application/json":
 			ct = media
 		default:
 			return SourceSnapshot{}, fmt.Errorf("ingest/upload: disallowed content type %q", media)
 		}
 	}
 	body := strings.TrimSpace(req.Content)
-	if body == "" && len(req.Data) > 0 && strings.HasPrefix(ct, "text/") {
+	if body == "" && len(req.Data) > 0 && (strings.HasPrefix(ct, "text/") || ct == "application/json") {
 		body = string(req.Data)
 	}
 	summary := body

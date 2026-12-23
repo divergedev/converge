@@ -30,11 +30,14 @@ var (
 // ReadBroker enforces classification, team/tenant/region allowlists, DLP scanning,
 // SHA-256 pinning, and untrusted-context XML framing across ContextConnectors.
 type ReadBroker struct {
-	rules        []AllowlistRule
-	connectors   []ContextConnector
-	tokenVault   auth.TokenVault
-	residencyCfg *residency.Config
-	now          func() time.Time
+	rules                []AllowlistRule
+	connectors           []ContextConnector
+	tokenVault           auth.TokenVault
+	residencyCfg         *residency.Config
+	dlpInspector         dlp.Inspector
+	disallowBinaryImages bool
+	imageInspector       func(ctx context.Context, contentType string, data []byte) ([]string, error)
+	now                  func() time.Time
 }
 
 // NewReadBroker builds a fail-closed ReadBroker.
@@ -55,6 +58,26 @@ func (b *ReadBroker) WithTokenVault(v auth.TokenVault) *ReadBroker {
 // WithResidency configures sovereign-cell connector read-only and base-URL boundaries.
 func (b *ReadBroker) WithResidency(r *residency.Config) *ReadBroker {
 	b.residencyCfg = r
+	return b
+}
+
+// WithDLPInspector configures a pluggable fail-closed DLP inspector invoked alongside
+// deterministic CheckText rules on every fetched snapshot field and textual/JSON artifact.
+func (b *ReadBroker) WithDLPInspector(i dlp.Inspector) *ReadBroker {
+	b.dlpInspector = i
+	return b
+}
+
+// WithDisallowBinaryImages rejects binary image artifacts (image/*) fail-closed.
+func (b *ReadBroker) WithDisallowBinaryImages(disallow bool) *ReadBroker {
+	b.disallowBinaryImages = disallow
+	return b
+}
+
+// WithImageInspector configures an optional fail-closed inspector (e.g., OCR + DLP)
+// for binary image artifacts when binary image uploads are enabled.
+func (b *ReadBroker) WithImageInspector(fn func(ctx context.Context, contentType string, data []byte) ([]string, error)) *ReadBroker {
+	b.imageInspector = fn
 	return b
 }
 
@@ -126,11 +149,47 @@ func (b *ReadBroker) Fetch(ctx context.Context, req FetchRequest) (SourceSnapsho
 	}
 
 	var dlpHits []string
-	dlpHits = append(dlpHits, dlp.CheckText(snap.CanonicalURI)...)
-	dlpHits = append(dlpHits, dlp.CheckText(snap.ExternalRevision)...)
-	dlpHits = append(dlpHits, dlp.CheckText(snap.Title)...)
-	dlpHits = append(dlpHits, dlp.CheckText(snap.SanitizedSummary)...)
-	dlpHits = append(dlpHits, dlp.CheckText(snap.RawFramedText)...)
+	for _, field := range []string{
+		snap.CanonicalURI,
+		snap.ExternalRevision,
+		snap.Title,
+		snap.SanitizedSummary,
+		snap.RawFramedText,
+	} {
+		hits, dlpErr := dlp.CheckTextWith(ctx, b.dlpInspector, field)
+		if len(hits) > 0 {
+			dlpHits = append(dlpHits, hits...)
+		}
+		if dlpErr != nil {
+			return SourceSnapshot{}, fmt.Errorf("%w: %s", ErrDLPViolation, strings.Join(dlpHits, ", "))
+		}
+	}
+	if len(snap.ArtifactData) > 0 {
+		ct := strings.ToLower(strings.TrimSpace(snap.ArtifactContentType))
+		if strings.HasPrefix(ct, "image/") {
+			if b.disallowBinaryImages {
+				return SourceSnapshot{}, fmt.Errorf("%w: binary_image_disallowed", ErrDLPViolation)
+			}
+			if b.imageInspector != nil {
+				imgHits, imgErr := b.imageInspector(ctx, ct, snap.ArtifactData)
+				if len(imgHits) > 0 {
+					dlpHits = append(dlpHits, imgHits...)
+				}
+				if imgErr != nil {
+					dlpHits = append(dlpHits, "image_inspector_error")
+					return SourceSnapshot{}, fmt.Errorf("%w: %s", ErrDLPViolation, strings.Join(dlpHits, ", "))
+				}
+			}
+		} else {
+			hits, dlpErr := dlp.CheckTextWith(ctx, b.dlpInspector, string(snap.ArtifactData))
+			if len(hits) > 0 {
+				dlpHits = append(dlpHits, hits...)
+			}
+			if dlpErr != nil {
+				return SourceSnapshot{}, fmt.Errorf("%w: %s", ErrDLPViolation, strings.Join(dlpHits, ", "))
+			}
+		}
+	}
 	if len(dlpHits) > 0 {
 		return SourceSnapshot{}, fmt.Errorf("%w: %s", ErrDLPViolation, strings.Join(dlpHits, ", "))
 	}

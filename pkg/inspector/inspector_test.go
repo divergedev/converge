@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/dlp"
 	"go.temporal.io/sdk/temporal"
 )
 
@@ -417,6 +418,85 @@ func TestPatchInspector_VerifyPatchSHA256(t *testing.T) {
 		var appErr *temporal.ApplicationError
 		if !errors.As(err, &appErr) || appErr.Type() != "ERR_INTEGRITY" || !appErr.NonRetryable() {
 			t.Fatalf("expected non-retryable ERR_INTEGRITY when RequirePatchSHA256=true, got %v", err)
+		}
+	})
+}
+
+func TestPatchInspector_DLPGate(t *testing.T) {
+	ctx := t.Context()
+
+	sha256Hex := func(b []byte) string {
+		sum := sha256.Sum256(b)
+		return hex.EncodeToString(sum[:])
+	}
+
+	t.Run("InspectAndPush blocks PHI in added diff lines without calling Pusher", func(t *testing.T) {
+		badDiff := []byte("diff --git a/data.txt b/data.txt\n--- /dev/null\n+++ b/data.txt\n@@ -0,0 +1,1 @@\n+ssn=123-45-6789\n")
+		pusher := &stubPusher{sha: "never"}
+		insp := &PatchInspector{Fetcher: stubFetcher{data: badDiff}, Pusher: pusher}
+		_, err := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{RunID: "r-dlp-diff"})
+		var appErr *temporal.ApplicationError
+		if !errors.As(err, &appErr) || appErr.Type() != "ERR_DLP" || !appErr.NonRetryable() || pusher.calls != 0 {
+			t.Fatalf("expected non-retryable ERR_DLP without push, got err=%v calls=%d", err, pusher.calls)
+		}
+		if strings.Contains(err.Error(), "123-45-6789") {
+			t.Fatalf("error leaked raw SSN: %v", err)
+		}
+	})
+
+	t.Run("InspectAndPush blocks PHI in CommitTitle without calling Pusher", func(t *testing.T) {
+		cleanDiff := []byte("diff --git a/ok.go b/ok.go\n--- a/ok.go\n+++ b/ok.go\n@@ -1 +1 @@\n-old\n+new\n")
+		pusher := &stubPusher{sha: "never"}
+		insp := &PatchInspector{Fetcher: stubFetcher{data: cleanDiff}, Pusher: pusher}
+		_, err := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{
+			RunID:       "r-dlp-title",
+			CommitTitle: "fix lookup for MRN: A12345678",
+		})
+		var appErr *temporal.ApplicationError
+		if !errors.As(err, &appErr) || appErr.Type() != "ERR_DLP" || !appErr.NonRetryable() || pusher.calls != 0 {
+			t.Fatalf("expected non-retryable ERR_DLP for PHI commit title, got err=%v calls=%d", err, pusher.calls)
+		}
+	})
+
+	t.Run("InspectAndPush allows removing PHI lines", func(t *testing.T) {
+		removalDiff := []byte("diff --git a/test.txt b/test.txt\n--- a/test.txt\n+++ b/test.txt\n@@ -1 +1 @@\n-123-45-6789\n+redacted\n")
+		pusher := &stubPusher{sha: "clean-sha"}
+		insp := &PatchInspector{Fetcher: stubFetcher{data: removalDiff}, Pusher: pusher}
+		res, err := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{RunID: "r-dlp-rem", CommitTitle: "chore: remove stale fixture"})
+		if err != nil || res.HeadSHA != "clean-sha" || pusher.calls != 1 {
+			t.Fatalf("expected removal diff to push cleanly, got res=%+v err=%v calls=%d", res, err, pusher.calls)
+		}
+	})
+
+	t.Run("InspectAndPush fails closed on DLPInspector error", func(t *testing.T) {
+		cleanDiff := []byte("diff --git a/ok.go b/ok.go\n--- a/ok.go\n+++ b/ok.go\n@@ -1 +1 @@\n-old\n+new\n")
+		pusher := &stubPusher{sha: "never"}
+		insp := &PatchInspector{
+			Fetcher: stubFetcher{data: cleanDiff},
+			Pusher:  pusher,
+			DLPInspector: dlp.InspectorFunc(func(_ context.Context, _ string) ([]string, error) {
+				return nil, errors.New("ner service unavailable")
+			}),
+		}
+		_, err := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{RunID: "r-dlp-err"})
+		var appErr *temporal.ApplicationError
+		if !errors.As(err, &appErr) || appErr.Type() != "ERR_DLP" || !appErr.NonRetryable() || pusher.calls != 0 {
+			t.Fatalf("expected fail-closed ERR_DLP on inspector error, got err=%v calls=%d", err, pusher.calls)
+		}
+	})
+
+	t.Run("ValidateCheckpoint rejects checkpoints adding PHI", func(t *testing.T) {
+		badDiff := []byte("diff --git a/a.json b/a.json\n--- /dev/null\n+++ b/a.json\n@@ -0,0 +1,1 @@\n+PID|1||99887766^^^HOSP^MR||DOE^JANE\n")
+		insp := &PatchInspector{Fetcher: stubFetcher{data: badDiff}}
+		res, err := insp.ValidateCheckpoint(ctx, activities.ValidateCheckpointRequest{
+			CheckpointURI:  "mem://ckpt",
+			ExpectedSHA256: sha256Hex(badDiff),
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Valid || !strings.Contains(res.RejectReason, "DLP") || strings.Contains(res.RejectReason, "DOE^JANE") {
+			t.Fatalf("expected rejected checkpoint without leaking raw PHI, got %+v", res)
 		}
 	})
 }

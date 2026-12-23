@@ -182,6 +182,7 @@ type Config struct {
 	ProgressNonceStore  *egress.NonceBudgetStore
 	ProgressNow         func() time.Time
 	PreflightChecks     []TaskPreflightCheck
+	DLPInspector        dlp.Inspector
 	MaxBodyBytes        int64
 }
 
@@ -917,7 +918,7 @@ func (s *Server) AbortChange(ctx context.Context, req *connect.Request[convergev
 	} else if in.Reason != "" {
 		scanOrder.IntentSummary = scanOrder.IntentSummary + "\n" + in.Reason
 	}
-	if hits := dlp.CheckWorkOrder(scanOrder); len(hits) > 0 {
+	if hits, dlpErr := s.checkDLPWorkOrder(ctx, scanOrder); dlpErr != nil || len(hits) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dlp_violation: %s", strings.Join(hits, ",")))
 	}
 
@@ -1023,7 +1024,7 @@ func (s *Server) LegacyWorkOrderHandler() http.Handler {
 			return
 		}
 
-		if hits := dlp.CheckWorkOrder(order); len(hits) > 0 {
+		if hits, dlpErr := s.checkDLPWorkOrder(ctx, order); dlpErr != nil || len(hits) > 0 {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 				"error":      "dlp_violation",
 				"violations": hits,
@@ -1082,8 +1083,49 @@ func (s *Server) LegacyWorkOrderHandler() http.Handler {
 	})
 }
 
+func (s *Server) checkDLPText(ctx context.Context, raw string) ([]string, error) {
+	return dlp.CheckTextWith(ctx, s.cfg.DLPInspector, raw)
+}
+
+func (s *Server) checkDLPWorkOrder(ctx context.Context, order converge.WorkOrder) ([]string, error) {
+	hits := dlp.CheckWorkOrder(order)
+	if s.cfg.DLPInspector == nil {
+		return hits, nil
+	}
+	fields := make([]string, 0, 3+len(order.TargetRepos))
+	fields = append(fields, order.RunID, order.SourceRef, order.IntentSummary)
+	fields = append(fields, order.TargetRepos...)
+	seen := make(map[string]struct{}, len(hits))
+	for _, h := range hits {
+		seen[h] = struct{}{}
+	}
+	var firstErr error
+	for _, f := range fields {
+		if strings.TrimSpace(f) == "" {
+			continue
+		}
+		extraHits, err := s.cfg.DLPInspector.CheckText(ctx, f)
+		for _, h := range extraHits {
+			if _, ok := seen[h]; !ok {
+				seen[h] = struct{}{}
+				hits = append(hits, h)
+			}
+		}
+		if err != nil {
+			if _, ok := seen["dlp_inspector_error"]; !ok {
+				seen["dlp_inspector_error"] = struct{}{}
+				hits = append(hits, "dlp_inspector_error")
+			}
+			if firstErr == nil {
+				firstErr = fmt.Errorf("dlp inspector failed: %w", err)
+			}
+		}
+	}
+	return hits, firstErr
+}
+
 func (s *Server) dispatchTask(ctx context.Context, in workflows.RepoTaskInput, opts map[string]string) (string, string, error) {
-	if hits := dlp.CheckWorkOrder(in.Order); len(hits) > 0 {
+	if hits, dlpErr := s.checkDLPWorkOrder(ctx, in.Order); dlpErr != nil || len(hits) > 0 {
 		return "", "", connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dlp_violation: %s", strings.Join(hits, ",")))
 	}
 	if pfErr := s.runTaskPreflights(ctx, in, opts); pfErr != nil {
@@ -1102,7 +1144,7 @@ func (s *Server) dispatchTask(ctx context.Context, in workflows.RepoTaskInput, o
 }
 
 func (s *Server) dispatchFleet(ctx context.Context, in workflows.FleetRolloutInput) (string, string, error) {
-	if hits := dlp.CheckWorkOrder(in.Order); len(hits) > 0 {
+	if hits, dlpErr := s.checkDLPWorkOrder(ctx, in.Order); dlpErr != nil || len(hits) > 0 {
 		return "", "", connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dlp_violation: %s", strings.Join(hits, ",")))
 	}
 	run, err := s.cfg.Controller.StartFleetRollout(ctx, in)
@@ -1114,7 +1156,7 @@ func (s *Server) dispatchFleet(ctx context.Context, in workflows.FleetRolloutInp
 }
 
 func (s *Server) dispatchFactory(ctx context.Context, in workflows.FactoryRunInput) (string, string, error) {
-	if hits := dlp.CheckWorkOrder(in.Order); len(hits) > 0 {
+	if hits, dlpErr := s.checkDLPWorkOrder(ctx, in.Order); dlpErr != nil || len(hits) > 0 {
 		return "", "", connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dlp_violation: %s", strings.Join(hits, ",")))
 	}
 	run, err := s.cfg.Controller.StartFactoryRun(ctx, in)

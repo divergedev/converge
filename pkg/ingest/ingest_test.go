@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/divergedev/converge/pkg/auth"
+	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/residency"
 )
 
@@ -664,4 +665,111 @@ func TestReadBroker_DiagnosticBriefGuardrails(t *testing.T) {
 	if _, err := crossBroker.Fetch(ctx, crossReq); !errors.Is(err, ErrAllowlistDenied) {
 		t.Fatalf("expected ErrAllowlistDenied for URL outside diagnostic_brief allowed_base_urls, got %v", err)
 	}
+}
+
+func TestUploadConnectorAndBrokerDLPHardening(t *testing.T) {
+	ctx := t.Context()
+	allowUpload := []AllowlistRule{{
+		ConnectorID:    "builtin-upload",
+		Kind:           SourceUpload,
+		AllowedRegions: []string{"us-central1"},
+	}}
+	baseReq := FetchRequest{
+		MissionID:      "m-upload-dlp",
+		Team:           "platform",
+		DataRegion:     "us-central1",
+		Classification: Tier1ZeroPHI,
+		Kind:           SourceUpload,
+		URL:            "upload://sample",
+		Title:          "Sample Upload",
+	}
+
+	t.Run("application/json Data with empty Content is scanned", func(t *testing.T) {
+		broker := NewReadBroker(allowUpload, &UploadConnector{})
+		req := baseReq
+		req.ContentType = "application/json"
+		req.Data = []byte(`{"resourceType":"Patient","id":"p-123"}`)
+		if _, err := broker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation for FHIR JSON in Data, got %v", err)
+		}
+	})
+
+	t.Run("application/json Data with clean Content is still scanned", func(t *testing.T) {
+		broker := NewReadBroker(allowUpload, &UploadConnector{})
+		req := baseReq
+		req.Content = "harmless description"
+		req.ContentType = "application/json"
+		req.Data = []byte(`{"ssn":"123-45-6789"}`)
+		if _, err := broker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation when Data has PHI despite clean Content, got %v", err)
+		}
+	})
+
+	t.Run("WithDisallowBinaryImages rejects image/png", func(t *testing.T) {
+		broker := NewReadBroker(allowUpload, &UploadConnector{}).WithDisallowBinaryImages(true)
+		req := baseReq
+		req.ContentType = "image/png"
+		req.Data = []byte{0x89, 0x50, 0x4e, 0x47}
+		if _, err := broker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation for disallowed binary image, got %v", err)
+		}
+	})
+
+	t.Run("UploadConnector DisallowBinaryImages rejects image/webp", func(t *testing.T) {
+		broker := NewReadBroker(allowUpload, &UploadConnector{DisallowBinaryImages: true})
+		req := baseReq
+		req.ContentType = "image/webp"
+		req.Data = []byte("RIFFxxxxWEBP")
+		if _, err := broker.Fetch(ctx, req); err == nil {
+			t.Fatal("expected error when UploadConnector DisallowBinaryImages=true")
+		}
+	})
+
+	t.Run("WithImageInspector fails closed on hit or error", func(t *testing.T) {
+		hitBroker := NewReadBroker(allowUpload, &UploadConnector{}).WithImageInspector(func(_ context.Context, _ string, _ []byte) ([]string, error) {
+			return []string{"ocr_phi_detected"}, nil
+		})
+		req := baseReq
+		req.ContentType = "image/png"
+		req.Data = []byte{0x89, 0x50, 0x4e, 0x47}
+		if _, err := hitBroker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation on image inspector hit, got %v", err)
+		}
+
+		errBroker := NewReadBroker(allowUpload, &UploadConnector{}).WithImageInspector(func(_ context.Context, _ string, _ []byte) ([]string, error) {
+			return nil, errors.New("ocr backend down")
+		})
+		if _, err := errBroker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation on image inspector error, got %v", err)
+		}
+
+		cleanBroker := NewReadBroker(allowUpload, &UploadConnector{}).WithImageInspector(func(_ context.Context, _ string, _ []byte) ([]string, error) {
+			return nil, nil
+		})
+		if _, err := cleanBroker.Fetch(ctx, req); err != nil {
+			t.Fatalf("expected clean image to pass, got %v", err)
+		}
+	})
+
+	t.Run("WithDLPInspector fails closed on hit or error", func(t *testing.T) {
+		hitBroker := NewReadBroker(allowUpload, &UploadConnector{}).WithDLPInspector(dlp.InspectorFunc(func(_ context.Context, text string) ([]string, error) {
+			if strings.Contains(text, "NER_HIT") {
+				return []string{"custom_ner_hit"}, nil
+			}
+			return nil, nil
+		}))
+		req := baseReq
+		req.Content = "note containing NER_HIT"
+		if _, err := hitBroker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation on custom inspector hit, got %v", err)
+		}
+
+		errBroker := NewReadBroker(allowUpload, &UploadConnector{}).WithDLPInspector(dlp.InspectorFunc(func(_ context.Context, _ string) ([]string, error) {
+			return nil, errors.New("dlp api timeout")
+		}))
+		req.Content = "ordinary text"
+		if _, err := errBroker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation on custom inspector error, got %v", err)
+		}
+	})
 }
