@@ -86,7 +86,13 @@ jobs:
       - name: Check TypeScript protobuf drift
         run: |
           buf generate --template buf.gen.app.yaml
-          git diff --exit-code app/src/gen/
+          status="$(git status --porcelain --untracked-files=all -- app/src/gen/)"
+          if [ -n "${status}" ]; then
+            echo "TypeScript protobuf output is out of date:" >&2
+            printf '%s\n' "${status}" >&2
+            git diff -- app/src/gen/ >&2
+            exit 1
+          fi
       - name: Typecheck, unit tests, and property tests
         run: |
           npm --prefix app run typecheck

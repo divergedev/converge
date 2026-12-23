@@ -37,6 +37,10 @@ jobs:
   build-android:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      CONVERGE_APP_NAME: ${{ inputs.app_name }}
+      CONVERGE_ANDROID_PACKAGE: ${{ inputs.android_package }}
+      CONVERGE_ASSOCIATED_DOMAIN: ${{ inputs.associated_domain }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -61,11 +65,8 @@ jobs:
             echo "CONVERGE_ANDROID_GOOGLE_SERVICES_FILE=./google-services.json" >> "$GITHUB_ENV"
           fi
       - name: Prebuild Android native project
-        env:
-          CONVERGE_APP_NAME: ${{ inputs.app_name }}
-          CONVERGE_ANDROID_PACKAGE: ${{ inputs.android_package }}
-          CONVERGE_ASSOCIATED_DOMAIN: ${{ inputs.associated_domain }}
-        run: npx --prefix app expo prebuild --platform android --clean
+        working-directory: app
+        run: npx expo prebuild --platform android --clean
       - name: Build Android artifact
         env:
           BUILD_TYPE: ${{ inputs.build_type }}
@@ -147,6 +148,11 @@ jobs:
               rm -f "${aligned_apk}"
             else
               cp "${raw_artifact}" "${final_artifact}"
+              # Expo's generated template signs release bundles with the debug key;
+              # strip existing JAR signature files before applying the release signature.
+              zip -d "${final_artifact}" \
+                'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/SIG-*' \
+                >/dev/null 2>&1 || true
               KS_PASS="${ANDROID_KEYSTORE_PASSWORD}" K_PASS="${key_pass}" \
                 jarsigner \
                   -keystore "${keystore_path}" \
@@ -154,7 +160,7 @@ jobs:
                   -keypass:env K_PASS \
                   "${final_artifact}" \
                   "${ANDROID_KEY_ALIAS}"
-              jarsigner -verify "${final_artifact}"
+              jarsigner -verify -verbose -certs "${final_artifact}"
             fi
           else
             cp "${raw_artifact}" "${final_artifact}"
