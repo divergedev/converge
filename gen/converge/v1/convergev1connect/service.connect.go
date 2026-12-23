@@ -72,6 +72,9 @@ const (
 	// ConvergeServiceListCatalogReposProcedure is the fully-qualified name of the ConvergeService's
 	// ListCatalogRepos RPC.
 	ConvergeServiceListCatalogReposProcedure = "/converge.v1.ConvergeService/ListCatalogRepos"
+	// ConvergeServiceGetWorkOrderOptionsProcedure is the fully-qualified name of the ConvergeService's
+	// GetWorkOrderOptions RPC.
+	ConvergeServiceGetWorkOrderOptionsProcedure = "/converge.v1.ConvergeService/GetWorkOrderOptions"
 	// ConvergeServiceGetFactorySummaryProcedure is the fully-qualified name of the ConvergeService's
 	// GetFactorySummary RPC.
 	ConvergeServiceGetFactorySummaryProcedure = "/converge.v1.ConvergeService/GetFactorySummary"
@@ -194,6 +197,7 @@ type ConvergeServiceClient interface {
 	ListActionInbox(context.Context, *connect.Request[v1.ListActionInboxRequest]) (*connect.Response[v1.ListActionInboxResponse], error)
 	ListLeases(context.Context, *connect.Request[v1.ListLeasesRequest]) (*connect.Response[v1.ListLeasesResponse], error)
 	ListCatalogRepos(context.Context, *connect.Request[v1.ListCatalogReposRequest]) (*connect.Response[v1.ListCatalogReposResponse], error)
+	GetWorkOrderOptions(context.Context, *connect.Request[v1.GetWorkOrderOptionsRequest]) (*connect.Response[v1.GetWorkOrderOptionsResponse], error)
 	GetFactorySummary(context.Context, *connect.Request[v1.GetFactorySummaryRequest]) (*connect.Response[v1.GetFactorySummaryResponse], error)
 	GetRunDiff(context.Context, *connect.Request[v1.GetRunDiffRequest]) (*connect.Response[v1.GetRunDiffResponse], error)
 	GetRunArtifact(context.Context, *connect.Request[v1.GetRunArtifactRequest]) (*connect.Response[v1.GetRunArtifactResponse], error)
@@ -318,6 +322,12 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			httpClient,
 			baseURL+ConvergeServiceListCatalogReposProcedure,
 			connect.WithSchema(convergeServiceMethods.ByName("ListCatalogRepos")),
+			connect.WithClientOptions(opts...),
+		),
+		getWorkOrderOptions: connect.NewClient[v1.GetWorkOrderOptionsRequest, v1.GetWorkOrderOptionsResponse](
+			httpClient,
+			baseURL+ConvergeServiceGetWorkOrderOptionsProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("GetWorkOrderOptions")),
 			connect.WithClientOptions(opts...),
 		),
 		getFactorySummary: connect.NewClient[v1.GetFactorySummaryRequest, v1.GetFactorySummaryResponse](
@@ -548,6 +558,7 @@ type convergeServiceClient struct {
 	listActionInbox      *connect.Client[v1.ListActionInboxRequest, v1.ListActionInboxResponse]
 	listLeases           *connect.Client[v1.ListLeasesRequest, v1.ListLeasesResponse]
 	listCatalogRepos     *connect.Client[v1.ListCatalogReposRequest, v1.ListCatalogReposResponse]
+	getWorkOrderOptions  *connect.Client[v1.GetWorkOrderOptionsRequest, v1.GetWorkOrderOptionsResponse]
 	getFactorySummary    *connect.Client[v1.GetFactorySummaryRequest, v1.GetFactorySummaryResponse]
 	getRunDiff           *connect.Client[v1.GetRunDiffRequest, v1.GetRunDiffResponse]
 	getRunArtifact       *connect.Client[v1.GetRunArtifactRequest, v1.GetRunArtifactResponse]
@@ -648,6 +659,11 @@ func (c *convergeServiceClient) ListLeases(ctx context.Context, req *connect.Req
 // ListCatalogRepos calls converge.v1.ConvergeService.ListCatalogRepos.
 func (c *convergeServiceClient) ListCatalogRepos(ctx context.Context, req *connect.Request[v1.ListCatalogReposRequest]) (*connect.Response[v1.ListCatalogReposResponse], error) {
 	return c.listCatalogRepos.CallUnary(ctx, req)
+}
+
+// GetWorkOrderOptions calls converge.v1.ConvergeService.GetWorkOrderOptions.
+func (c *convergeServiceClient) GetWorkOrderOptions(ctx context.Context, req *connect.Request[v1.GetWorkOrderOptionsRequest]) (*connect.Response[v1.GetWorkOrderOptionsResponse], error) {
+	return c.getWorkOrderOptions.CallUnary(ctx, req)
 }
 
 // GetFactorySummary calls converge.v1.ConvergeService.GetFactorySummary.
@@ -840,6 +856,7 @@ type ConvergeServiceHandler interface {
 	ListActionInbox(context.Context, *connect.Request[v1.ListActionInboxRequest]) (*connect.Response[v1.ListActionInboxResponse], error)
 	ListLeases(context.Context, *connect.Request[v1.ListLeasesRequest]) (*connect.Response[v1.ListLeasesResponse], error)
 	ListCatalogRepos(context.Context, *connect.Request[v1.ListCatalogReposRequest]) (*connect.Response[v1.ListCatalogReposResponse], error)
+	GetWorkOrderOptions(context.Context, *connect.Request[v1.GetWorkOrderOptionsRequest]) (*connect.Response[v1.GetWorkOrderOptionsResponse], error)
 	GetFactorySummary(context.Context, *connect.Request[v1.GetFactorySummaryRequest]) (*connect.Response[v1.GetFactorySummaryResponse], error)
 	GetRunDiff(context.Context, *connect.Request[v1.GetRunDiffRequest]) (*connect.Response[v1.GetRunDiffResponse], error)
 	GetRunArtifact(context.Context, *connect.Request[v1.GetRunArtifactRequest]) (*connect.Response[v1.GetRunArtifactResponse], error)
@@ -960,6 +977,12 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		ConvergeServiceListCatalogReposProcedure,
 		svc.ListCatalogRepos,
 		connect.WithSchema(convergeServiceMethods.ByName("ListCatalogRepos")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceGetWorkOrderOptionsHandler := connect.NewUnaryHandler(
+		ConvergeServiceGetWorkOrderOptionsProcedure,
+		svc.GetWorkOrderOptions,
+		connect.WithSchema(convergeServiceMethods.ByName("GetWorkOrderOptions")),
 		connect.WithHandlerOptions(opts...),
 	)
 	convergeServiceGetFactorySummaryHandler := connect.NewUnaryHandler(
@@ -1200,6 +1223,8 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceListLeasesHandler.ServeHTTP(w, r)
 		case ConvergeServiceListCatalogReposProcedure:
 			convergeServiceListCatalogReposHandler.ServeHTTP(w, r)
+		case ConvergeServiceGetWorkOrderOptionsProcedure:
+			convergeServiceGetWorkOrderOptionsHandler.ServeHTTP(w, r)
 		case ConvergeServiceGetFactorySummaryProcedure:
 			convergeServiceGetFactorySummaryHandler.ServeHTTP(w, r)
 		case ConvergeServiceGetRunDiffProcedure:
@@ -1329,6 +1354,10 @@ func (UnimplementedConvergeServiceHandler) ListLeases(context.Context, *connect.
 
 func (UnimplementedConvergeServiceHandler) ListCatalogRepos(context.Context, *connect.Request[v1.ListCatalogReposRequest]) (*connect.Response[v1.ListCatalogReposResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ListCatalogRepos is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) GetWorkOrderOptions(context.Context, *connect.Request[v1.GetWorkOrderOptionsRequest]) (*connect.Response[v1.GetWorkOrderOptionsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetWorkOrderOptions is not implemented"))
 }
 
 func (UnimplementedConvergeServiceHandler) GetFactorySummary(context.Context, *connect.Request[v1.GetFactorySummaryRequest]) (*connect.Response[v1.GetFactorySummaryResponse], error) {

@@ -153,6 +153,10 @@ func (b *serverMCPBridge) ListCatalogRepos(ctx context.Context, req *convergev1.
 	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ListCatalogRepos)
 }
 
+func (b *serverMCPBridge) GetWorkOrderOptions(ctx context.Context, req *convergev1.GetWorkOrderOptionsRequest) (*convergev1.GetWorkOrderOptionsResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetWorkOrderOptions)
+}
+
 func (b *serverMCPBridge) GetFactorySummary(ctx context.Context, req *convergev1.GetFactorySummaryRequest) (*convergev1.GetFactorySummaryResponse, error) {
 	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetFactorySummary)
 }

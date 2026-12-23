@@ -200,6 +200,28 @@ message ListCatalogReposResponse {
   repeated CatalogRepo repos = 1;
 }
 
+message GetWorkOrderOptionsRequest {}
+
+// GetWorkOrderOptionsResponse lists what a caller may choose when submitting a work order.
+message GetWorkOrderOptionsResponse {
+  repeated ModelOption models = 1;
+  string default_model = 2;           // Matches one ModelEffortOption.model
+  int32 default_budget_cents_usd = 3; // Applied when a model-backed order carries no budget; 0 = none
+}
+
+message ModelOption {
+  string id = 1;                          // Catalog identifier, e.g. "gemini-3.8-flash"
+  string label = 2;                       // Display name, e.g. "Gemini 3.8 Flash"
+  string provider = 3;                    // e.g. "google"
+  repeated ModelEffortOption efforts = 4; // At least one
+  string driver = 5;                      // Value to send as WorkOrder.driver
+}
+
+message ModelEffortOption {
+  string label = 1; // e.g. "Low"; empty when the model has a single setting
+  string model = 2; // Value to send as RepoTaskSpec.model
+}
+
 message GetFactorySummaryRequest {
   google.protobuf.Duration window = 1;
 }

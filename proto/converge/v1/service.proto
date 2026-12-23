@@ -80,6 +80,7 @@ service ConvergeService {
   rpc ListActionInbox(ListActionInboxRequest) returns (ListActionInboxResponse);
   rpc ListLeases(ListLeasesRequest) returns (ListLeasesResponse);
   rpc ListCatalogRepos(ListCatalogReposRequest) returns (ListCatalogReposResponse);
+  rpc GetWorkOrderOptions(GetWorkOrderOptionsRequest) returns (GetWorkOrderOptionsResponse);
   rpc GetFactorySummary(GetFactorySummaryRequest) returns (GetFactorySummaryResponse);
   rpc GetRunDiff(GetRunDiffRequest) returns (GetRunDiffResponse);
   rpc GetRunArtifact(GetRunArtifactRequest) returns (GetRunArtifactResponse);

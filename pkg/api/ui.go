@@ -52,7 +52,7 @@ func isAllowedSPARoute(rawPath string) bool {
 	}
 	trimmed := strings.TrimSuffix(rawPath, "/")
 	switch trimmed {
-	case "/inbox", "/missions", "/floor", "/catalog", "/ops", "/pair":
+	case "/inbox", "/missions", "/floor", "/catalog", "/ops", "/new-task", "/pair":
 		return true
 	}
 	for _, prefix := range []string{"/missions/", "/runs/"} {

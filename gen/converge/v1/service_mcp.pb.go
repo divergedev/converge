@@ -22,6 +22,7 @@ type ConvergeServiceMCPHandler interface {
 	ListActionInbox(ctx context.Context, req *ListActionInboxRequest) (*ListActionInboxResponse, error)
 	ListLeases(ctx context.Context, req *ListLeasesRequest) (*ListLeasesResponse, error)
 	ListCatalogRepos(ctx context.Context, req *ListCatalogReposRequest) (*ListCatalogReposResponse, error)
+	GetWorkOrderOptions(ctx context.Context, req *GetWorkOrderOptionsRequest) (*GetWorkOrderOptionsResponse, error)
 	GetFactorySummary(ctx context.Context, req *GetFactorySummaryRequest) (*GetFactorySummaryResponse, error)
 	GetRunDiff(ctx context.Context, req *GetRunDiffRequest) (*GetRunDiffResponse, error)
 	GetRunArtifact(ctx context.Context, req *GetRunArtifactRequest) (*GetRunArtifactResponse, error)
@@ -121,6 +122,11 @@ const ConvergeService_ListCatalogReposName = "ConvergeService_ListCatalogRepos"
 const ConvergeService_ListCatalogReposDescription = ""
 
 var ConvergeService_ListCatalogReposSchema = []byte("{\"type\":\"object\",\"properties\":{\"dataRegion\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetWorkOrderOptionsName = "ConvergeService_GetWorkOrderOptions"
+const ConvergeService_GetWorkOrderOptionsDescription = ""
+
+var ConvergeService_GetWorkOrderOptionsSchema = []byte("{\"type\":\"object\",\"additionalProperties\":false}")
 
 const ConvergeService_GetFactorySummaryName = "ConvergeService_GetFactorySummary"
 const ConvergeService_GetFactorySummaryDescription = ""
@@ -483,6 +489,21 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.ListCatalogRepos(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetWorkOrderOptionsDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetWorkOrderOptionsSchema),
+		Name:        ConvergeService_GetWorkOrderOptionsName,
+	}, cfg.WrapHandler(ConvergeService_GetWorkOrderOptionsName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetWorkOrderOptionsRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetWorkOrderOptions(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}
