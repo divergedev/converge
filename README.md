@@ -38,6 +38,7 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 - `pkg/client` — Typed Temporal workflow launcher, query, and abort client (`Client`).
 - `pkg/metrics` — Zero-dependency Prometheus metrics `Registry` and `/metrics` HTTP handler.
 - `gen/converge/v1` — Generated Protobuf & ConnectRPC Go bindings from `proto/converge/v1/{converge,service}.proto`.
+- `pkg/api/ui/` — Embedded `remote-web` production bundle (`dist/`) pinned via `remote-web.lock` from [divergedev/remote](https://github.com/divergedev/remote) (all UI & mobile app development lives there).
 - `pkg/integration` — End-to-end five-role verification suite wiring `RepoTaskWorkflow`, real bare Git repos, signed artifact store, sandbox execution, patch inspection, VCS provider, trace validation, and audit hashing.
 
 ## Commands
@@ -77,5 +78,7 @@ go run ./cmd/converge-worker \
 ## Quick Verification
 
 ```bash
-make check   # go vet, golangci-lint run, go build, go test -race -v, buf lint, and TLC model checks across all configs
+make check     # go vet, golangci-lint run, go build, go test -race -v, buf lint, and TLC model checks across all configs
+make ui-sync   # Download, SHA-256 verify, and unpack the pinned remote-web tarball into pkg/api/ui/dist
+make ui-check  # Verify pkg/api/ui/dist matches the pinned remote-web release tarball without modifying files
 ```

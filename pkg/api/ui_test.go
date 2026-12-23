@@ -123,7 +123,7 @@ func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
 	}
 
 	// Allowlisted SPA routes serve embedded index.html with no-store & strict CSP.
-	for _, spaRoute := range []string{"/ui/inbox", "/ui/missions", "/ui/missions/mis-1", "/ui/runs/wf-1", "/ui/ops", "/ui/pair"} {
+	for _, spaRoute := range []string{"/ui/inbox", "/ui/missions", "/ui/missions/mis-1", "/ui/runs/wf-1", "/ui/ops", "/ui/pair", "/ui/p/diverge/hub"} {
 		spaRec := httptest.NewRecorder()
 		mux.ServeHTTP(spaRec, httptest.NewRequest(http.MethodGet, spaRoute, nil))
 		if spaRec.Code != http.StatusOK || !strings.Contains(spaRec.Header().Get("Content-Type"), "text/html") || spaRec.Header().Get("Cache-Control") != "no-store" || spaRec.Header().Get("Content-Security-Policy") != uiCSP {
@@ -207,6 +207,8 @@ func TestUIHandler_ExpoUniversalLayoutAndSPARoutes(t *testing.T) {
 		"/catalog",
 		"/ops",
 		"/pair",
+		"/p/diverge/hub",
+		"/p/diverge/envs/e1",
 	} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, route, nil))
@@ -232,6 +234,12 @@ func TestUIHandler_ExpoUniversalLayoutAndSPARoutes(t *testing.T) {
 		"/missions/a/b",
 		"/missions/foo.js",
 		"/runs/",
+		"/p",
+		"/p/",
+		"/p/diverge",
+		"/p/diverge/",
+		"/p/diverge/bad.js",
+		"/p//hub",
 		"/unknown",
 	} {
 		rec := httptest.NewRecorder()

@@ -1,4 +1,4 @@
-.PHONY: vet lint build test proto-lint proto-breaking proto-gen tla check app-gen app-typecheck app-test app-test-properties app-build-web app-build-ios app-build-android app-embed-web app-web-e2e
+.PHONY: vet lint build test proto-lint proto-breaking proto-gen tla check ui-sync ui-check
 
 TLA_DIR := specs/tla
 TLA_SPEC := $(TLA_DIR)/FactoryControlPlane.tla
@@ -48,32 +48,8 @@ tla:
 
 check: vet lint build test proto-lint tla
 
-app-gen:
-	buf generate --template buf.gen.app.yaml
+ui-sync:
+	./scripts/sync-remote-web.sh
 
-app-typecheck:
-	npm --prefix app run typecheck
-
-app-test:
-	npm --prefix app test
-
-app-test-properties:
-	npm --prefix app run test:properties
-
-app-build-web:
-	npm --prefix app run build:web
-
-app-build-ios:
-	npm --prefix app run build:ios
-
-app-build-android:
-	npm --prefix app run build:android
-
-app-embed-web:
-	npm --prefix app run build:web
-	rm -rf pkg/api/ui/dist
-	cp -R app/dist-web pkg/api/ui/dist
-
-app-web-e2e:
-	node app/scripts/verify-web-e2e.mjs pkg/api/ui/dist chromium
-	node app/scripts/verify-web-e2e.mjs pkg/api/ui/dist webkit
+ui-check:
+	./scripts/sync-remote-web.sh --check

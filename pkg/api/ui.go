@@ -63,6 +63,18 @@ func isAllowedSPARoute(rawPath string) bool {
 			}
 		}
 	}
+	if strings.HasPrefix(trimmed, "/p/") {
+		rest := strings.TrimPrefix(trimmed, "/p/")
+		parts := strings.Split(rest, "/")
+		if len(parts) >= 2 {
+			for _, part := range parts {
+				if part == "" || strings.ContainsAny(part, " \t\r\n") {
+					return false
+				}
+			}
+			return true
+		}
+	}
 	return false
 }
 
