@@ -42,17 +42,17 @@ jobs:
       CONVERGE_ANDROID_PACKAGE: ${{ inputs.android_package }}
       CONVERGE_ASSOCIATED_DOMAIN: ${{ inputs.associated_domain }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: app/package-lock.json
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Install app dependencies
         run: npm --prefix app ci --legacy-peer-deps
       - name: Decode optional google-services.json
@@ -171,7 +171,7 @@ jobs:
         if: always()
         run: rm -f app/google-services.json "${RUNNER_TEMP}/release.jks" "${RUNNER_TEMP}/aligned.apk"
       - name: Upload Android build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: converge-android-${{ inputs.build_type }}-${{ inputs.artifact_format }}
           path: ${{ runner.temp }}/out/*

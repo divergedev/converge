@@ -62,3 +62,7 @@ CONVERGE_ASSOCIATED_DOMAIN=events.example.com \
 npx eas-cli build --local --profile preview --platform ios
 npx eas-cli build --local --profile preview --platform android
 ```
+
+## Reproducible CI Builds
+- **Android (`.github/workflows/mobile-android.yml`):** `workflow_dispatch` builds `arm64-v8a` APK or AAB artifacts with optional `ANDROID_GOOGLE_SERVICES_JSON_BASE64` and release signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, optional `ANDROID_KEY_PASSWORD`), emits `sha256sums.txt`, and cleans up temporary secrets with `if: always()`.
+- **iOS Simulator (`.github/workflows/mobile-ios.yml`):** `workflow_dispatch` runs `expo prebuild` + `pod install` on `macos-15`, enforces security/entitlement invariants (`NSMicrophoneUsageDescription` absent, zero `expo-updates`/`EXUpdates`, matching `aps-environment` and optional `applinks:` domain), builds the Simulator `.app`, and uploads a checksummed tarball.
