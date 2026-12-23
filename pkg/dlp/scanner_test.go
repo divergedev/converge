@@ -2,6 +2,7 @@ package dlp
 
 import (
 	"context"
+	"fmt"
 	"errors"
 	"slices"
 	"strings"
@@ -139,13 +140,13 @@ func TestCheckTextWithFailClosed(t *testing.T) {
 		t.Fatalf("got hits %v, want [custom_ner_hit]", hits)
 	}
 
-	failing := InspectorFunc(func(_ context.Context, _ string) ([]string, error) {
-		return nil, errors.New("ner backend unavailable")
+	failing := InspectorFunc(func(_ context.Context, text string) ([]string, error) {
+		return nil, fmt.Errorf("cannot inspect %q", text)
 	})
 	rawSecret := "SECRET-VAL-123-45-6789"
 	hits, err = CheckTextWith(ctx, failing, rawSecret)
-	if err == nil {
-		t.Fatal("expected fail-closed error")
+	if !errors.Is(err, ErrInspectorFailed) {
+		t.Fatalf("expected ErrInspectorFailed sentinel, got %v", err)
 	}
 	if strings.Contains(err.Error(), rawSecret) {
 		t.Fatalf("error leaked raw text: %v", err)
@@ -198,5 +199,43 @@ func TestCheckUnifiedDiff(t *testing.T) {
 	}
 	if hits[1].File != "key.pem" || !slices.Contains(hits[1].Violations, "private_key_material") {
 		t.Fatalf("unexpected hits[1]: %+v", hits[1])
+	}
+
+	// Added lines starting with "++" (encoded as "+++") and "+++ /dev/null" inside a hunk
+	// must be scanned as content and must NOT reset currentFile.
+	hunkEdgeDiff := strings.Join([]string{
+		"diff --git a/notes.txt b/notes.txt",
+		"--- /dev/null",
+		"+++ b/notes.txt",
+		"@@ -0,0 +1,3 @@",
+		"+++ /dev/null",
+		"+++ssn=123-45-6789",
+		"+mrn: CD987654",
+	}, "\n")
+	edgeHits, err := CheckUnifiedDiff(ctx, nil, []byte(hunkEdgeDiff))
+	if err != nil {
+		t.Fatalf("unexpected error on hunk edge diff: %v", err)
+	}
+	if len(edgeHits) != 1 || edgeHits[0].File != "notes.txt" {
+		t.Fatalf("expected notes.txt hit, got %+v", edgeHits)
+	}
+	if !slices.Contains(edgeHits[0].Violations, "phi_ssn_pattern") || !slices.Contains(edgeHits[0].Violations, "phi_mrn_pattern") {
+		t.Fatalf("expected ssn and mrn hits from inside hunk, got %+v", edgeHits[0])
+	}
+
+	// Sensitive filename with clean content must still be flagged.
+	nameDiff := strings.Join([]string{
+		"diff --git a/records/123-45-6789.txt b/records/123-45-6789.txt",
+		"--- /dev/null",
+		"+++ b/records/123-45-6789.txt",
+		"@@ -0,0 +1,1 @@",
+		"+clean body",
+	}, "\n")
+	nameHits, err := CheckUnifiedDiff(ctx, nil, []byte(nameDiff))
+	if err != nil {
+		t.Fatalf("unexpected error on sensitive filename diff: %v", err)
+	}
+	if len(nameHits) != 1 || !slices.Contains(nameHits[0].Violations, "phi_ssn_pattern") {
+		t.Fatalf("expected phi_ssn_pattern for sensitive filename, got %+v", nameHits)
 	}
 }

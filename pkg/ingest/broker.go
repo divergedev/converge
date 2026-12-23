@@ -165,13 +165,13 @@ func (b *ReadBroker) Fetch(ctx context.Context, req FetchRequest) (SourceSnapsho
 		}
 	}
 	if len(snap.ArtifactData) > 0 {
-		ct := strings.ToLower(strings.TrimSpace(snap.ArtifactContentType))
-		if strings.HasPrefix(ct, "image/") {
+		effectiveCT, isImage, isBinaryMismatch := classifyArtifactBytes(snap.ArtifactContentType, snap.ArtifactData)
+		if isImage {
 			if b.disallowBinaryImages {
 				return SourceSnapshot{}, fmt.Errorf("%w: binary_image_disallowed", ErrDLPViolation)
 			}
 			if b.imageInspector != nil {
-				imgHits, imgErr := b.imageInspector(ctx, ct, snap.ArtifactData)
+				imgHits, imgErr := b.imageInspector(ctx, effectiveCT, snap.ArtifactData)
 				if len(imgHits) > 0 {
 					dlpHits = append(dlpHits, imgHits...)
 				}
@@ -180,6 +180,11 @@ func (b *ReadBroker) Fetch(ctx context.Context, req FetchRequest) (SourceSnapsho
 					return SourceSnapshot{}, fmt.Errorf("%w: %s", ErrDLPViolation, strings.Join(dlpHits, ", "))
 				}
 			}
+			if isBinaryMismatch {
+				return SourceSnapshot{}, fmt.Errorf("%w: content_type_mismatch", ErrDLPViolation)
+			}
+		} else if isBinaryMismatch {
+			return SourceSnapshot{}, fmt.Errorf("%w: binary_payload_disallowed", ErrDLPViolation)
 		} else {
 			hits, dlpErr := dlp.CheckTextWith(ctx, b.dlpInspector, string(snap.ArtifactData))
 			if len(hits) > 0 {

@@ -918,7 +918,9 @@ func (s *Server) AbortChange(ctx context.Context, req *connect.Request[convergev
 	} else if in.Reason != "" {
 		scanOrder.IntentSummary = scanOrder.IntentSummary + "\n" + in.Reason
 	}
-	if hits, dlpErr := s.checkDLPWorkOrder(ctx, scanOrder); dlpErr != nil || len(hits) > 0 {
+	// Keep emergency MR close/cleanup independent of external DLPInspector availability;
+	// deterministic built-in rules still block secrets and PHI in abort payloads.
+	if hits := dlp.CheckWorkOrder(scanOrder); len(hits) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dlp_violation: %s", strings.Join(hits, ",")))
 	}
 
@@ -1117,7 +1119,7 @@ func (s *Server) checkDLPWorkOrder(ctx context.Context, order converge.WorkOrder
 				hits = append(hits, "dlp_inspector_error")
 			}
 			if firstErr == nil {
-				firstErr = fmt.Errorf("dlp inspector failed: %w", err)
+				firstErr = dlp.ErrInspectorFailed
 			}
 		}
 	}

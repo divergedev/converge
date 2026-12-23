@@ -287,11 +287,14 @@ func (p *PatchInspector) ValidateCheckpoint(ctx context.Context, req activities.
 	}
 	if !p.DisableDiffDLP {
 		dlpHits, dlpErr := dlp.CheckUnifiedDiff(ctx, p.DLPInspector, patch)
+		if dlpErr != nil && isOnlyInspectorErrors(dlpHits) {
+			return activities.ValidateCheckpointResult{}, dlp.ErrInspectorFailed
+		}
 		if dlpErr != nil || len(dlpHits) > 0 {
 			return activities.ValidateCheckpointResult{
 				Valid:        false,
 				DiffBytes:    len(patch),
-				FilesChanged: files,
+				FilesChanged: nil,
 				RejectReason: formatDiffDLPRejection("checkpoint", dlpHits, dlpErr),
 			}, nil
 		}
@@ -663,10 +666,29 @@ func checkImmutablePrefixes(changedFiles, prefixes []string) []string {
 	return hits
 }
 
+func isOnlyInspectorErrors(hits []dlp.DiffDLPHit) bool {
+	if len(hits) == 0 {
+		return true
+	}
+	for _, h := range hits {
+		for _, v := range h.Violations {
+			if v != "dlp_inspector_error" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func formatDiffDLPRejection(kind string, hits []dlp.DiffDLPHit, err error) string {
 	parts := make([]string, 0, len(hits)+1)
 	for _, h := range hits {
-		parts = append(parts, h.File+":"+strings.Join(h.Violations, "+"))
+		label := "commit_title"
+		if h.File != "commit_title" {
+			sum := sha256.Sum256([]byte(h.File))
+			label = "file_sha256:" + hex.EncodeToString(sum[:6])
+		}
+		parts = append(parts, label+":"+strings.Join(h.Violations, "+"))
 	}
 	if err != nil && len(parts) == 0 {
 		parts = append(parts, "dlp_inspector_error")

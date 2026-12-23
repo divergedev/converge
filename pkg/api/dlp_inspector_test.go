@@ -118,4 +118,27 @@ func TestServerPluggableDLPInspector(t *testing.T) {
 			t.Fatalf("error leaked raw chat text: %v", err)
 		}
 	})
+
+	t.Run("AbortChange remains available during external DLPInspector outage", func(t *testing.T) {
+		abortSrv := NewServer(Config{
+			AuthToken:    "test-token",
+			Controller:   &spyAborterController{},
+			DLPInspector: customDLP,
+		})
+		req := connect.NewRequest(&convergev1.AbortChangeRequest{
+			Spec: &convergev1.AbortChangeSpec{
+				RepoPath: "acme/platform/svc",
+				ChangeId: "42",
+				Reason:   "cleanup NER_ERROR",
+			},
+		})
+		authHeader(req)
+		resp, err := abortSrv.AbortChange(ctx, req)
+		if err != nil {
+			t.Fatalf("expected AbortChange to succeed during external inspector outage, got %v", err)
+		}
+		if resp == nil || resp.Msg.GetWorkflowId() == "" {
+			t.Fatalf("expected workflow id from AbortChange, got %+v", resp)
+		}
+	})
 }

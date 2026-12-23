@@ -772,4 +772,77 @@ func TestUploadConnectorAndBrokerDLPHardening(t *testing.T) {
 			t.Fatalf("expected ErrDLPViolation on custom inspector error, got %v", err)
 		}
 	})
+
+	t.Run("spoofed text/plain PNG bytes cannot bypass image rejection or inspector", func(t *testing.T) {
+		pngBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
+		req := baseReq
+		req.Content = "harmless label"
+		req.ContentType = "text/plain"
+		req.Data = pngBytes
+
+		// Connector-level rejection.
+		connBroker := NewReadBroker(allowUpload, &UploadConnector{DisallowBinaryImages: true})
+		if _, err := connBroker.Fetch(ctx, req); err == nil {
+			t.Fatal("expected UploadConnector DisallowBinaryImages to reject spoofed PNG bytes")
+		}
+
+		// Broker-level rejection even when connector allows images.
+		broker := NewReadBroker(allowUpload, &UploadConnector{}).WithDisallowBinaryImages(true)
+		if _, err := broker.Fetch(ctx, req); err == nil {
+			t.Fatal("expected ReadBroker WithDisallowBinaryImages to reject spoofed PNG bytes")
+		}
+
+		// Broker with raw passthrough connector must still route spoofed PNG bytes to imageInspector.
+		rawConn := &rawArtifactConnector{data: pngBytes, ct: "text/plain"}
+		inspected := false
+		imgBroker := NewReadBroker(allowUpload, rawConn).WithImageInspector(func(_ context.Context, ct string, _ []byte) ([]string, error) {
+			inspected = true
+			if ct != "image/png" {
+				t.Fatalf("expected sniffed image/png, got %q", ct)
+			}
+			return []string{"ocr_phi_detected"}, nil
+		})
+		if _, err := imgBroker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) || !inspected {
+			t.Fatalf("expected imageInspector to run and reject spoofed PNG, inspected=%v err=%v", inspected, err)
+		}
+
+		// WebP bytes declared as application/json must be rejected.
+		webpReq := baseReq
+		webpReq.Content = "clean json label"
+		webpReq.ContentType = "application/json"
+		webpReq.Data = []byte("RIFF\x10\x00\x00\x00WEBPVP8 ")
+		if _, err := NewReadBroker(allowUpload, &UploadConnector{}).Fetch(ctx, webpReq); err == nil {
+			t.Fatal("expected spoofed WebP declared as application/json to be rejected")
+		}
+
+		// Binary NUL bytes declared as text/plain must be rejected.
+		nulReq := baseReq
+		nulReq.Content = "clean label"
+		nulReq.ContentType = "text/plain"
+		nulReq.Data = []byte("hello\x00world")
+		if _, err := NewReadBroker(allowUpload, &UploadConnector{}).Fetch(ctx, nulReq); err == nil {
+			t.Fatal("expected binary/NUL bytes declared as text/plain to be rejected")
+		}
+	})
+}
+
+type rawArtifactConnector struct {
+	data []byte
+	ct   string
+}
+
+func (c *rawArtifactConnector) ID() string              { return "builtin-upload" }
+func (c *rawArtifactConnector) Kind() SourceKind        { return SourceUpload }
+func (c *rawArtifactConnector) CanHandle(_ string) bool { return true }
+func (c *rawArtifactConnector) FetchSnapshot(_ context.Context, _ FetchRequest) (SourceSnapshot, error) {
+	return SourceSnapshot{
+		Kind:                SourceUpload,
+		CanonicalURI:        "upload://raw",
+		ExternalRevision:    "v1",
+		Title:               "Raw Artifact",
+		SanitizedSummary:    "clean summary",
+		RawFramedText:       "clean body",
+		ArtifactData:        c.data,
+		ArtifactContentType: c.ct,
+	}, nil
 }

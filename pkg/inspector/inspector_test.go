@@ -499,4 +499,51 @@ func TestPatchInspector_DLPGate(t *testing.T) {
 			t.Fatalf("expected rejected checkpoint without leaking raw PHI, got %+v", res)
 		}
 	})
+
+	t.Run("DLP rejection redacts sensitive filenames in ERR_DLP and RejectReason", func(t *testing.T) {
+		secretPath := "records/123-45-6789.txt"
+		badDiff := []byte("diff --git a/" + secretPath + " b/" + secretPath + "\n--- /dev/null\n+++ b/" + secretPath + "\n@@ -0,0 +1,1 @@\n+clean content\n")
+		pusher := &stubPusher{sha: "never"}
+		insp := &PatchInspector{Fetcher: stubFetcher{data: badDiff}, Pusher: pusher}
+
+		_, err := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{RunID: "r-dlp-file"})
+		var appErr *temporal.ApplicationError
+		if !errors.As(err, &appErr) || appErr.Type() != "ERR_DLP" || pusher.calls != 0 {
+			t.Fatalf("expected non-retryable ERR_DLP, got err=%v calls=%d", err, pusher.calls)
+		}
+		if strings.Contains(err.Error(), "123-45-6789") {
+			t.Fatalf("ERR_DLP leaked sensitive filename: %v", err)
+		}
+		if !strings.Contains(err.Error(), "file_sha256:") {
+			t.Fatalf("expected hashed file label in ERR_DLP, got %v", err)
+		}
+
+		res, chkErr := insp.ValidateCheckpoint(ctx, activities.ValidateCheckpointRequest{
+			CheckpointURI:  "mem://ckpt-file",
+			ExpectedSHA256: sha256Hex(badDiff),
+		})
+		if chkErr != nil || res.Valid {
+			t.Fatalf("expected rejected checkpoint, got res=%+v err=%v", res, chkErr)
+		}
+		if len(res.FilesChanged) != 0 || strings.Contains(res.RejectReason, "123-45-6789") {
+			t.Fatalf("checkpoint leaked sensitive filename: %+v", res)
+		}
+	})
+
+	t.Run("ValidateCheckpoint returns retryable error on transient DLPInspector outage", func(t *testing.T) {
+		cleanDiff := []byte("diff --git a/ok.go b/ok.go\n--- a/ok.go\n+++ b/ok.go\n@@ -1 +1 @@\n-old\n+new\n")
+		insp := &PatchInspector{
+			Fetcher: stubFetcher{data: cleanDiff},
+			DLPInspector: dlp.InspectorFunc(func(_ context.Context, _ string) ([]string, error) {
+				return nil, errors.New("temporary timeout")
+			}),
+		}
+		_, err := insp.ValidateCheckpoint(ctx, activities.ValidateCheckpointRequest{
+			CheckpointURI:  "mem://ckpt-clean",
+			ExpectedSHA256: sha256Hex(cleanDiff),
+		})
+		if !errors.Is(err, dlp.ErrInspectorFailed) {
+			t.Fatalf("expected retryable dlp.ErrInspectorFailed on transient outage, got %v", err)
+		}
+	})
 }
