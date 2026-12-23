@@ -330,6 +330,8 @@ type ExternalDedupState struct {
 	Exists               bool       `json:"exists"`
 	WorkflowID           string     `json:"workflowId,omitempty"`
 	State                string     `json:"state,omitempty"`
+	Outcome              string     `json:"outcome,omitempty"`
+	ReasonCode           string     `json:"reasonCode,omitempty"`
 	LastEvaluatedHeadSHA string     `json:"lastEvaluatedHeadSha,omitempty"`
 	ReevaluateAfter      *time.Time `json:"reevaluateAfter,omitempty"`
 }
@@ -362,6 +364,8 @@ func (a *Activities) LookupExternalDedupState(ctx context.Context, req LookupExt
 		Exists:               true,
 		WorkflowID:           rec.WorkflowID,
 		State:                rec.State,
+		Outcome:              rec.Outcome,
+		ReasonCode:           rec.ReasonCode,
 		LastEvaluatedHeadSHA: rec.LastEvaluatedHeadSHA,
 		ReevaluateAfter:      rec.ReevaluateAfter,
 	}, nil

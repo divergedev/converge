@@ -223,3 +223,204 @@ func TestExternalTriageWorkflow_ShadowModeDoesNotHeadOfLineBlock(t *testing.T) {
 		t.Fatalf("expected sibling MRs 10 and 21 started concurrently in shadow mode, got %+v", res.Items)
 	}
 }
+
+func TestExternalTriageWorkflow_ReevaluatesOnShadowGraduationAndUnpause(t *testing.T) {
+	t.Run("graduated and unpaused start while still-shadow skips and flags cached", func(t *testing.T) {
+		var suite testsuite.WorkflowTestSuite
+		env := suite.NewTestWorkflowEnvironment()
+		env.RegisterWorkflow(AdoptChangeWorkflow)
+
+		var actRef *activities.Activities
+		var flagChecks atomic.Int32
+
+		env.OnActivity(actRef.ListOpenExternalChanges, mock.Anything, mock.Anything).Return([]converge.ExternalChange{
+			{RepoPath: "org/live-grad", ChangeID: "1", Title: "Update dependency a to 1.0.1", SourceBranch: "renovate/a", HeadSHA: "sha-1", BaseSHA: "m1", Author: "renovate-bot"},
+			{RepoPath: "org/still-shadow", ChangeID: "2", Title: "Update dependency b to 1.0.1", SourceBranch: "renovate/b", HeadSHA: "sha-2", BaseSHA: "m1", Author: "renovate-bot"},
+			{RepoPath: "org/live-paused-1", ChangeID: "3", Title: "Update dependency c to 1.0.1", SourceBranch: "renovate/c", HeadSHA: "sha-3", BaseSHA: "m1", Author: "renovate-bot"},
+			{RepoPath: "org/live-paused-2", ChangeID: "4", Title: "Update dependency d to 1.0.1", SourceBranch: "renovate/d", HeadSHA: "sha-4", BaseSHA: "m1", Author: "renovate-bot"},
+		}, nil)
+		env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(
+			func(_ context.Context, req activities.ResolveRepoPolicyRequest) (converge.RepoPolicy, error) {
+				return converge.RepoPolicy{
+					RepoPath:               req.RepoPath,
+					AllowExternalAutoMerge: true,
+					ExternalShadowMode:     req.RepoPath == "org/still-shadow",
+				}, nil
+			})
+		env.OnActivity(actRef.LookupExternalDedupState, mock.Anything, mock.Anything).Return(
+			func(_ context.Context, req activities.LookupExternalDedupStateRequest) (activities.ExternalDedupState, error) {
+				switch req.ChangeID {
+				case "1":
+					return activities.ExternalDedupState{
+						Exists:               true,
+						WorkflowID:           AdoptChangeWorkflowID(req.RepoPath, req.ChangeID),
+						State:                "SHADOW_EVALUATED",
+						Outcome:              "would_auto_merge",
+						ReasonCode:           "shadow_would_auto_merge",
+						LastEvaluatedHeadSHA: "sha-1",
+					}, nil
+				case "2":
+					return activities.ExternalDedupState{
+						Exists:               true,
+						WorkflowID:           AdoptChangeWorkflowID(req.RepoPath, req.ChangeID),
+						State:                "SHADOW_EVALUATED",
+						Outcome:              "would_auto_merge",
+						ReasonCode:           "shadow_would_auto_merge",
+						LastEvaluatedHeadSHA: "sha-2",
+					}, nil
+				case "3":
+					return activities.ExternalDedupState{
+						Exists:               true,
+						WorkflowID:           AdoptChangeWorkflowID(req.RepoPath, req.ChangeID),
+						State:                "ESCALATED",
+						Outcome:              "ESCALATED",
+						ReasonCode:           "auto_merge_paused",
+						LastEvaluatedHeadSHA: "sha-3",
+					}, nil
+				default:
+					return activities.ExternalDedupState{
+						Exists:               true,
+						WorkflowID:           AdoptChangeWorkflowID(req.RepoPath, req.ChangeID),
+						State:                "ESCALATED",
+						Outcome:              "ESCALATED",
+						ReasonCode:           "factory_paused",
+						LastEvaluatedHeadSHA: "sha-4",
+					}, nil
+				}
+			})
+		env.OnActivity(actRef.CheckControlFlags, mock.Anything).Run(func(_ mock.Arguments) {
+			flagChecks.Add(1)
+		}).Return(activities.ControlFlags{Paused: false, AutoMergePaused: false}, nil)
+		env.OnWorkflow(AdoptChangeWorkflow, mock.Anything, mock.Anything).Return(AdoptChangeResult{Outcome: "MERGED"}, nil)
+
+		env.ExecuteWorkflow(ExternalTriageWorkflow, ExternalTriageInput{
+			Groups:      []string{"org"},
+			Authors:     []string{"renovate-bot"},
+			Team:        "platform",
+			DataRegion:  "us",
+			DefaultTier: converge.AutonomyTier0Automated,
+		})
+		if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+			t.Fatalf("triage workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+		}
+		var res ExternalTriageResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Scanned != 4 || res.Started != 3 || res.SkippedDedup != 1 {
+			t.Fatalf("unexpected triage summary: %+v", res)
+		}
+		if got := flagChecks.Load(); got != 1 {
+			t.Fatalf("expected CheckControlFlags cached to 1 call, got %d", got)
+		}
+		byID := make(map[string]TriageItemResult, len(res.Items))
+		for _, it := range res.Items {
+			byID[it.ChangeID] = it
+		}
+		if byID["1"].Action != "STARTED" {
+			t.Fatalf("expected graduated MR 1 started, got %+v", byID["1"])
+		}
+		if byID["2"].Action != "SKIPPED_DEDUP" || byID["2"].Reason != "head_already_evaluated" {
+			t.Fatalf("expected still-shadow MR 2 skipped as head_already_evaluated, got %+v", byID["2"])
+		}
+		if byID["3"].Action != "STARTED" || byID["4"].Action != "STARTED" {
+			t.Fatalf("expected unpaused MRs 3 and 4 started, got 3=%+v 4=%+v", byID["3"], byID["4"])
+		}
+	})
+
+	t.Run("still paused skips without spawning", func(t *testing.T) {
+		var suite testsuite.WorkflowTestSuite
+		env := suite.NewTestWorkflowEnvironment()
+		env.RegisterWorkflow(AdoptChangeWorkflow)
+
+		var actRef *activities.Activities
+		var spawned atomic.Int32
+
+		env.OnActivity(actRef.ListOpenExternalChanges, mock.Anything, mock.Anything).Return([]converge.ExternalChange{
+			{RepoPath: "org/live", ChangeID: "5", Title: "Update dependency e to 1.0.1", SourceBranch: "renovate/e", HeadSHA: "sha-5", BaseSHA: "m1", Author: "renovate-bot"},
+		}, nil)
+		env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+			RepoPath:               "org/live",
+			AllowExternalAutoMerge: true,
+		}, nil)
+		env.OnActivity(actRef.LookupExternalDedupState, mock.Anything, mock.Anything).Return(activities.ExternalDedupState{
+			Exists:               true,
+			WorkflowID:           AdoptChangeWorkflowID("org/live", "5"),
+			State:                "ESCALATED",
+			Outcome:              "ESCALATED",
+			ReasonCode:           "auto_merge_paused",
+			LastEvaluatedHeadSHA: "sha-5",
+		}, nil)
+		env.OnActivity(actRef.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{AutoMergePaused: true}, nil)
+		env.OnWorkflow(AdoptChangeWorkflow, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) {
+			spawned.Add(1)
+		}).Return(AdoptChangeResult{}, nil).Maybe()
+
+		env.ExecuteWorkflow(ExternalTriageWorkflow, ExternalTriageInput{
+			Groups:      []string{"org"},
+			Authors:     []string{"renovate-bot"},
+			DefaultTier: converge.AutonomyTier0Automated,
+		})
+		if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+			t.Fatalf("triage workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+		}
+		var res ExternalTriageResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.SkippedDedup != 1 || res.Started != 0 || spawned.Load() != 0 {
+			t.Fatalf("expected paused MR skipped without spawning, got %+v spawned=%d", res, spawned.Load())
+		}
+		if res.Items[0].Reason != "still_paused" {
+			t.Fatalf("expected reason still_paused, got %+v", res.Items[0])
+		}
+	})
+
+	t.Run("control flags error fails closed", func(t *testing.T) {
+		var suite testsuite.WorkflowTestSuite
+		env := suite.NewTestWorkflowEnvironment()
+		env.RegisterWorkflow(AdoptChangeWorkflow)
+
+		var actRef *activities.Activities
+		var spawned atomic.Int32
+
+		env.OnActivity(actRef.ListOpenExternalChanges, mock.Anything, mock.Anything).Return([]converge.ExternalChange{
+			{RepoPath: "org/live", ChangeID: "6", Title: "Update dependency f to 1.0.1", SourceBranch: "renovate/f", HeadSHA: "sha-6", BaseSHA: "m1", Author: "renovate-bot"},
+		}, nil)
+		env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+			RepoPath:               "org/live",
+			AllowExternalAutoMerge: true,
+		}, nil)
+		env.OnActivity(actRef.LookupExternalDedupState, mock.Anything, mock.Anything).Return(activities.ExternalDedupState{
+			Exists:               true,
+			WorkflowID:           AdoptChangeWorkflowID("org/live", "6"),
+			State:                "ESCALATED",
+			Outcome:              "ESCALATED",
+			ReasonCode:           "factory_paused",
+			LastEvaluatedHeadSHA: "sha-6",
+		}, nil)
+		env.OnActivity(actRef.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, errors.New("flags unavailable"))
+		env.OnWorkflow(AdoptChangeWorkflow, mock.Anything, mock.Anything).Run(func(_ mock.Arguments) {
+			spawned.Add(1)
+		}).Return(AdoptChangeResult{}, nil).Maybe()
+
+		env.ExecuteWorkflow(ExternalTriageWorkflow, ExternalTriageInput{
+			Groups:      []string{"org"},
+			Authors:     []string{"renovate-bot"},
+			DefaultTier: converge.AutonomyTier0Automated,
+		})
+		if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+			t.Fatalf("triage workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+		}
+		var res ExternalTriageResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.SkippedDedup != 1 || res.Started != 0 || spawned.Load() != 0 {
+			t.Fatalf("expected flags error to fail closed without spawning, got %+v spawned=%d", res, spawned.Load())
+		}
+		if res.Items[0].Reason != "control_flags_error" {
+			t.Fatalf("expected reason control_flags_error, got %+v", res.Items[0])
+		}
+	})
+}

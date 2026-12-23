@@ -163,6 +163,7 @@ func TestExternalActivities_VCSExtensionsAndShadowCalibration(t *testing.T) {
 			Visibility:           "team_scoped",
 			State:                "SHADOW_EVALUATED",
 			Outcome:              tc.outcome,
+			ReasonCode:           "shadow_" + tc.outcome,
 			Origin:               string(converge.OriginExternal),
 			LastEvaluatedHeadSHA: "sha-1",
 			StateVersion:         1,
@@ -221,7 +222,7 @@ func TestExternalActivities_VCSExtensionsAndShadowCalibration(t *testing.T) {
 	}
 
 	dedup, err := a.LookupExternalDedupState(ctx, LookupExternalDedupStateRequest{RepoPath: "org/app", ChangeID: "wf-tp"})
-	if err != nil || !dedup.Exists || dedup.LastEvaluatedHeadSHA != "sha-1" {
+	if err != nil || !dedup.Exists || dedup.LastEvaluatedHeadSHA != "sha-1" || dedup.Outcome != "would_auto_merge" || dedup.ReasonCode != "shadow_would_auto_merge" {
 		t.Fatalf("unexpected dedup state: %+v err=%v", dedup, err)
 	}
 

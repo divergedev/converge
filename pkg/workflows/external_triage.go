@@ -69,6 +69,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 	}
 	now := workflow.Now(ctx).UTC()
 	shadowNoHOL := workflow.GetVersion(ctx, "triage-shadow-no-hol-block", workflow.DefaultVersion, 1) == 1
+	reevalOnUnpauseOrGrad := workflow.GetVersion(ctx, "triage-reeval-unpause-and-graduation", workflow.DefaultVersion, 1) == 1
 
 	var actRef *activities.Activities
 	shortCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
@@ -105,6 +106,19 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 		repos = append(repos, r)
 	}
 	sort.Strings(repos)
+
+	var (
+		checkedFlags    bool
+		controlFlags    activities.ControlFlags
+		controlFlagsErr error
+	)
+	getControlFlags := func() (activities.ControlFlags, error) {
+		if !checkedFlags {
+			checkedFlags = true
+			controlFlagsErr = workflow.ExecuteActivity(shortCtx, actRef.CheckControlFlags).Get(ctx, &controlFlags)
+		}
+		return controlFlags, controlFlagsErr
+	}
 
 	for _, repo := range repos {
 		items := byRepo[repo]
@@ -191,20 +205,42 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 				continue
 			}
 
-			// Skip unchanged completed evaluations until ReevaluateAfter expires.
+			// Skip unchanged completed evaluations until ReevaluateAfter expires,
+			// unless the repo graduated from shadow->live or an auto_merge_paused /
+			// factory_paused escalation can now proceed because control flags are unpaused.
 			if dedup.Exists &&
 				strings.EqualFold(strings.TrimSpace(dedup.LastEvaluatedHeadSHA), strings.TrimSpace(ch.HeadSHA)) &&
 				(dedup.ReevaluateAfter == nil || now.Before(*dedup.ReevaluateAfter)) {
-				res.SkippedDedup++
-				res.Items = append(res.Items, TriageItemResult{
-					RepoPath:   ch.RepoPath,
-					ChangeID:   ch.ChangeID,
-					WorkflowID: wfID,
-					Priority:   item.proposal.Priority,
-					Action:     "SKIPPED_DEDUP",
-					Reason:     "head_already_evaluated",
-				})
-				continue
+				skip := true
+				skipReason := "head_already_evaluated"
+				if reevalOnUnpauseOrGrad && !policy.ExternalShadowMode {
+					switch {
+					case strings.EqualFold(strings.TrimSpace(dedup.State), "SHADOW_EVALUATED"):
+						skip = false
+					case isPausedEscalationReason(dedup.ReasonCode):
+						flags, err := getControlFlags()
+						switch {
+						case err != nil:
+							skipReason = "control_flags_error"
+						case flags.Paused || flags.AutoMergePaused:
+							skipReason = "still_paused"
+						default:
+							skip = false
+						}
+					}
+				}
+				if skip {
+					res.SkippedDedup++
+					res.Items = append(res.Items, TriageItemResult{
+						RepoPath:   ch.RepoPath,
+						ChangeID:   ch.ChangeID,
+						WorkflowID: wfID,
+						Priority:   item.proposal.Priority,
+						Action:     "SKIPPED_DEDUP",
+						Reason:     skipReason,
+					})
+					continue
+				}
 			}
 
 			// Defer lower-priority sibling MRs when a higher-priority MR is active in the same repo.
@@ -334,6 +370,15 @@ func compareChangeID(a, b string) bool {
 		return ai < bi
 	}
 	return a < b
+}
+
+func isPausedEscalationReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "auto_merge_paused", "factory_paused":
+		return true
+	default:
+		return false
+	}
 }
 
 func isActiveAdoptionState(state string) bool {
