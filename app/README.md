@@ -16,6 +16,8 @@ Vendor-neutral Expo universal app for Converge Studio (`//go:embed` web at `/ui/
 | `CONVERGE_IOS_BUNDLE_ID` | `io.divergedev.converge` | iOS bundle identifier |
 | `CONVERGE_ANDROID_PACKAGE` | `io.divergedev.converge` | Android application ID |
 | `CONVERGE_ASSOCIATED_DOMAIN` | *(unset)* | Host serving Universal Links / App Links |
+| `CONVERGE_ANDROID_GOOGLE_SERVICES_FILE` | *(unset)* | Optional path to Firebase `google-services.json` for Android FCM |
+| `CONVERGE_IOS_APS_ENVIRONMENT` | `development` | iOS `aps-environment` entitlement (`development` or `production`) |
 | `CONVERGE_ALLOW_LOCAL_DEV_AUTH` | *(unset)* | Set `1` for `__DEV__` local auth only |
 
 When `CONVERGE_ASSOCIATED_DOMAIN` is configured, host these static manifests over HTTPS (no redirects):

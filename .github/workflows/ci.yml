@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -44,12 +47,57 @@ jobs:
           git diff --exit-code gen/
       - name: Run TLC model checks
         run: |
+          set -eu
           curl -fsSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
           tmpdir="$(mktemp -d)"
           trap 'rm -rf "$tmpdir"' EXIT
           for cfg in \
             specs/tla/FactoryControlPlane_retry.cfg \
+            specs/tla/FactoryControlPlane_pause_steer.cfg \
             specs/tla/FactoryControlPlane_multi_safety.cfg \
-            specs/tla/FactoryControlPlane_train_liveness.cfg; do
+            specs/tla/FactoryControlPlane_train_liveness.cfg \
+            specs/tla/FactoryControlPlane_external_adopt.cfg; do
+            echo "=== TLC: $cfg ==="
             java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -metadir "$tmpdir" -config "$cfg" specs/tla/FactoryControlPlane.tla
           done
+          echo "=== TLC: specs/tla/MissionGovernance.cfg ==="
+          java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -metadir "$tmpdir" -config specs/tla/MissionGovernance.cfg specs/tla/MissionGovernance.tla
+          echo "=== TLC: specs/tla/FactoryControlPlaneArchive.cfg ==="
+          java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -metadir "$tmpdir" -config specs/tla/FactoryControlPlaneArchive.cfg specs/tla/FactoryControlPlaneArchive.tla
+          echo "=== TLC: specs/tla/DiagnosticEnclave.cfg ==="
+          java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -metadir "$tmpdir" -config specs/tla/DiagnosticEnclave.cfg specs/tla/DiagnosticEnclave.tla
+          echo "=== TLC: specs/tla/DiagnosticEnclave_dev.cfg ==="
+          java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -metadir "$tmpdir" -config specs/tla/DiagnosticEnclave_dev.cfg specs/tla/DiagnosticEnclave.tla
+
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: bufbuild/buf-setup-action@v1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install app dependencies
+        run: npm --prefix app ci --legacy-peer-deps
+      - name: Check TypeScript protobuf drift
+        run: |
+          buf generate --template buf.gen.app.yaml
+          git diff --exit-code app/src/gen/
+      - name: Typecheck, unit tests, and property tests
+        run: |
+          npm --prefix app run typecheck
+          npm --prefix app test -- --ci --maxWorkers=2
+          npm --prefix app run test:properties
+      - name: Build web bundle
+        run: npm --prefix app run build:web
+      - name: Install Playwright browsers
+        run: npx --prefix app playwright install --with-deps chromium webkit
+      - name: Verify strict-CSP, zero-storage, and WCAG 2.2 AA E2E
+        run: |
+          node app/scripts/verify-web-e2e.mjs app/dist-web chromium
+          node app/scripts/verify-web-e2e.mjs app/dist-web webkit
+          node app/scripts/verify-web-e2e.mjs pkg/api/ui/dist chromium

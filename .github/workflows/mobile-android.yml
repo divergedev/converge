@@ -1,0 +1,172 @@
+name: Mobile Android Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: Android Gradle build type
+        type: choice
+        options:
+          - release
+          - debug
+        default: release
+      artifact_format:
+        description: Output package format
+        type: choice
+        options:
+          - apk
+          - aab
+        default: apk
+      app_name:
+        description: Display name passed as CONVERGE_APP_NAME
+        type: string
+        default: Converge
+      android_package:
+        description: Android applicationId passed as CONVERGE_ANDROID_PACKAGE
+        type: string
+        default: io.divergedev.converge
+      associated_domain:
+        description: Optional host serving /.well-known/assetlinks.json
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install app dependencies
+        run: npm --prefix app ci --legacy-peer-deps
+      - name: Decode optional google-services.json
+        env:
+          ANDROID_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -eu
+          if [ -n "${ANDROID_GOOGLE_SERVICES_JSON_BASE64}" ]; then
+            printf '%s' "${ANDROID_GOOGLE_SERVICES_JSON_BASE64}" | base64 -d > app/google-services.json
+            echo "CONVERGE_ANDROID_GOOGLE_SERVICES_FILE=./google-services.json" >> "$GITHUB_ENV"
+          fi
+      - name: Prebuild Android native project
+        env:
+          CONVERGE_APP_NAME: ${{ inputs.app_name }}
+          CONVERGE_ANDROID_PACKAGE: ${{ inputs.android_package }}
+          CONVERGE_ASSOCIATED_DOMAIN: ${{ inputs.associated_domain }}
+        run: npx --prefix app expo prebuild --platform android --clean
+      - name: Build Android artifact
+        env:
+          BUILD_TYPE: ${{ inputs.build_type }}
+          ARTIFACT_FORMAT: ${{ inputs.artifact_format }}
+        run: |
+          set -eu
+          cd app/android
+          if [ "${ARTIFACT_FORMAT}" = "apk" ]; then
+            if [ "${BUILD_TYPE}" = "release" ]; then
+              ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+            else
+              ./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a
+            fi
+          else
+            if [ "${BUILD_TYPE}" = "release" ]; then
+              ./gradlew bundleRelease
+            else
+              ./gradlew bundleDebug
+            fi
+          fi
+      - name: Stage, optionally sign, and checksum artifact
+        env:
+          BUILD_TYPE: ${{ inputs.build_type }}
+          ARTIFACT_FORMAT: ${{ inputs.artifact_format }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -eu
+          out_dir="${RUNNER_TEMP}/out"
+          rm -rf "${out_dir}"
+          mkdir -p "${out_dir}"
+
+          if [ "${ARTIFACT_FORMAT}" = "apk" ]; then
+            src_dir="app/android/app/build/outputs/apk/${BUILD_TYPE}"
+            if [ -f "${src_dir}/app-${BUILD_TYPE}.apk" ]; then
+              raw_artifact="${src_dir}/app-${BUILD_TYPE}.apk"
+            elif [ -f "${src_dir}/app-${BUILD_TYPE}-unsigned.apk" ]; then
+              raw_artifact="${src_dir}/app-${BUILD_TYPE}-unsigned.apk"
+            else
+              echo "No APK found in ${src_dir}" >&2
+              exit 1
+            fi
+            final_artifact="${out_dir}/converge-${BUILD_TYPE}.apk"
+          else
+            src_dir="app/android/app/build/outputs/bundle/${BUILD_TYPE}"
+            raw_artifact="${src_dir}/app-${BUILD_TYPE}.aab"
+            if [ ! -f "${raw_artifact}" ]; then
+              echo "No AAB found in ${src_dir}" >&2
+              exit 1
+            fi
+            final_artifact="${out_dir}/converge-${BUILD_TYPE}.aab"
+          fi
+
+          if [ "${BUILD_TYPE}" = "release" ] && [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            if [ -z "${ANDROID_KEYSTORE_PASSWORD}" ] || [ -z "${ANDROID_KEY_ALIAS}" ]; then
+              echo "ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS are required when ANDROID_KEYSTORE_BASE64 is set" >&2
+              exit 1
+            fi
+            keystore_path="${RUNNER_TEMP}/release.jks"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${keystore_path}"
+            key_pass="${ANDROID_KEY_PASSWORD:-${ANDROID_KEYSTORE_PASSWORD}}"
+
+            if [ "${ARTIFACT_FORMAT}" = "apk" ]; then
+              sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+              build_tools="$(find "${sdk_root}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+              aligned_apk="${RUNNER_TEMP}/aligned.apk"
+              "${build_tools}/zipalign" -f -p 4 "${raw_artifact}" "${aligned_apk}"
+              KS_PASS="${ANDROID_KEYSTORE_PASSWORD}" K_PASS="${key_pass}" \
+                "${build_tools}/apksigner" sign \
+                  --ks "${keystore_path}" \
+                  --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+                  --ks-pass env:KS_PASS \
+                  --key-pass env:K_PASS \
+                  --out "${final_artifact}" \
+                  "${aligned_apk}"
+              "${build_tools}/apksigner" verify --print-certs "${final_artifact}"
+              rm -f "${aligned_apk}"
+            else
+              cp "${raw_artifact}" "${final_artifact}"
+              KS_PASS="${ANDROID_KEYSTORE_PASSWORD}" K_PASS="${key_pass}" \
+                jarsigner \
+                  -keystore "${keystore_path}" \
+                  -storepass:env KS_PASS \
+                  -keypass:env K_PASS \
+                  "${final_artifact}" \
+                  "${ANDROID_KEY_ALIAS}"
+              jarsigner -verify "${final_artifact}"
+            fi
+          else
+            cp "${raw_artifact}" "${final_artifact}"
+          fi
+
+          (cd "${out_dir}" && sha256sum "$(basename "${final_artifact}")" > sha256sums.txt)
+      - name: Clean up sensitive temporary files
+        if: always()
+        run: rm -f app/google-services.json "${RUNNER_TEMP}/release.jks" "${RUNNER_TEMP}/aligned.apk"
+      - name: Upload Android build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: converge-android-${{ inputs.build_type }}-${{ inputs.artifact_format }}
+          path: ${{ runner.temp }}/out/*
+          retention-days: 14
