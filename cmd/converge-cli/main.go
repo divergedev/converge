@@ -14,7 +14,6 @@ import (
 	"github.com/divergedev/converge/pkg/audit"
 	convergeclient "github.com/divergedev/converge/pkg/client"
 	"github.com/divergedev/converge/pkg/converge"
-	"github.com/divergedev/converge/pkg/eval"
 	"github.com/divergedev/converge/pkg/graph"
 	"github.com/divergedev/converge/pkg/inspector"
 	"github.com/divergedev/converge/pkg/judge"
@@ -948,29 +947,6 @@ func runJudge(args []string, stdout, stderr io.Writer) int {
 			printf(stderr, "post webhook verdict: %v\n", err)
 			return 1
 		}
-	}
-	return 0
-}
-
-func runEval(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("eval", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	score := eval.RunDefaultSuite(ctx)
-	enc := json.NewEncoder(stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(score); err != nil {
-		printf(stderr, "encode eval scorecard: %v\n", err)
-		return 1
-	}
-	if score.Failed > 0 {
-		return 1
 	}
 	return 0
 }
