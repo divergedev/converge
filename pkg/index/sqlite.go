@@ -58,6 +58,7 @@ var sqliteMigrationFiles = []string{
 	"migrations/0002_mission_templates_sqlite.sql",
 	"migrations/0003_external_adoption_sqlite.sql",
 	"migrations/0004_push_devices_sqlite.sql",
+	"migrations/0005_failure_memories_sqlite.sql",
 }
 
 func applySQLiteMigrations(ctx context.Context, db *sql.DB, now time.Time) error {
