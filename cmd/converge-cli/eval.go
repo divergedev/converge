@@ -64,6 +64,10 @@ func runEvalCorpus(args []string, stdout, stderr io.Writer) int {
 		println(stderr, "usage: converge-cli eval corpus --input <dir> [--output <file>] [--limit 30]")
 		return 2
 	}
+	if fs.NArg() > 0 {
+		printf(stderr, "unexpected positional arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
 
 	corpus, err := eval.BuildCorpusFromDir(strings.TrimSpace(*inputDir), eval.CorpusOptions{
 		Limit: *limit,
@@ -106,6 +110,10 @@ func runEvalCompare(args []string, stdout, stderr io.Writer) int {
 		println(stderr, "usage: converge-cli eval compare --baseline <a.json> --candidate <b.json> [--format markdown|json] [--fail-on-regression]")
 		return 2
 	}
+	if fs.NArg() > 0 {
+		printf(stderr, "unexpected positional arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
 
 	outFmt := strings.ToLower(strings.TrimSpace(*format))
 	if outFmt != "markdown" && outFmt != "json" {
@@ -126,7 +134,10 @@ func runEvalCompare(args []string, stdout, stderr io.Writer) int {
 
 	report := eval.CompareScorecards(baseline, candidate, eval.DefaultPromotionThresholds())
 	if outFmt == "markdown" {
-		_, _ = io.WriteString(stdout, eval.FormatComparisonMarkdown(report))
+		if _, err := io.WriteString(stdout, eval.FormatComparisonMarkdown(report)); err != nil {
+			printf(stderr, "write comparison markdown: %v\n", err)
+			return 1
+		}
 	} else {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")

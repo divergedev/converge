@@ -40,14 +40,17 @@ func DefaultPromotionThresholds() PromotionThresholds {
 }
 
 // ComparisonReport captures the delta and promotion verdict between baseline and candidate scorecards.
+//
+// FirstAttemptPassRateDelta and CostPerGreenDeltaRatio are nil when either baseline or candidate
+// lacks measured evidence (or when baseline cost is zero for CostPerGreenDeltaRatio).
 type ComparisonReport struct {
 	Baseline                  ShadowScorecard     `json:"baseline"`
 	Candidate                 ShadowScorecard     `json:"candidate"`
 	Thresholds                PromotionThresholds `json:"thresholds"`
 	Promotable                bool                `json:"promotable"`
-	FirstAttemptPassRateDelta float64             `json:"firstAttemptPassRateDelta"`
+	FirstAttemptPassRateDelta *float64            `json:"firstAttemptPassRateDelta,omitempty"`
 	PassRateDelta             float64             `json:"passRateDelta"`
-	CostPerGreenDeltaRatio    float64             `json:"costPerGreenDeltaRatio"`
+	CostPerGreenDeltaRatio    *float64            `json:"costPerGreenDeltaRatio,omitempty"`
 	WallClockP50DeltaMs       int64               `json:"wallClockP50DeltaMs"`
 	WallClockP90DeltaMs       int64               `json:"wallClockP90DeltaMs"`
 	MedianDiffRatioDelta      float64             `json:"medianDiffRatioDelta"`
@@ -61,22 +64,25 @@ type ComparisonReport struct {
 // first-attempt pass rate, overall pass rate, cost per green ticket, wall-clock P50/P90,
 // and median diff ratio.
 func CompareScorecards(baseline, candidate ShadowScorecard, thresholds PromotionThresholds) ComparisonReport {
-	baseCost := effectiveCostPerGreen(baseline)
-	candCost := effectiveCostPerGreen(candidate)
+	baseCost, hasBaseCost := effectiveCostPerGreen(baseline)
+	candCost, hasCandCost := effectiveCostPerGreen(candidate)
 
-	baseline.CostPerGreenCentsUSD = baseCost
-	candidate.CostPerGreenCentsUSD = candCost
+	if hasBaseCost {
+		baseline.CostPerGreenCentsUSD = float64Ptr(baseCost)
+	}
+	if hasCandCost {
+		candidate.CostPerGreenCentsUSD = float64Ptr(candCost)
+	}
 
 	report := ComparisonReport{
-		Baseline:                  baseline,
-		Candidate:                 candidate,
-		Thresholds:                thresholds,
-		Promotable:                true,
-		FirstAttemptPassRateDelta: candidate.FirstAttemptPassRate - baseline.FirstAttemptPassRate,
-		PassRateDelta:             candidate.PassRate - baseline.PassRate,
-		WallClockP50DeltaMs:       candidate.WallClockP50Ms - baseline.WallClockP50Ms,
-		WallClockP90DeltaMs:       candidate.WallClockP90Ms - baseline.WallClockP90Ms,
-		MedianDiffRatioDelta:      candidate.MedianDiffRatio - baseline.MedianDiffRatio,
+		Baseline:             baseline,
+		Candidate:            candidate,
+		Thresholds:           thresholds,
+		Promotable:           true,
+		PassRateDelta:        candidate.PassRate - baseline.PassRate,
+		WallClockP50DeltaMs:  candidate.WallClockP50Ms - baseline.WallClockP50Ms,
+		WallClockP90DeltaMs:  candidate.WallClockP90Ms - baseline.WallClockP90Ms,
+		MedianDiffRatioDelta: candidate.MedianDiffRatio - baseline.MedianDiffRatio,
 	}
 
 	if report.PassRateDelta < -thresholds.MaxPassRateDrop-compareEpsilon {
@@ -90,25 +96,42 @@ func CompareScorecards(baseline, candidate ShadowScorecard, thresholds Promotion
 		))
 	}
 
-	if report.FirstAttemptPassRateDelta < -thresholds.MaxFirstAttemptPassRateDrop-compareEpsilon {
-		report.Promotable = false
-		report.BlockingReasons = append(report.BlockingReasons, fmt.Sprintf(
-			"first_attempt_pass_rate regressed by %.2fpp (baseline %.2f%% -> candidate %.2f%%, max drop %.2fpp)",
-			-report.FirstAttemptPassRateDelta*100,
-			baseline.FirstAttemptPassRate*100,
-			candidate.FirstAttemptPassRate*100,
-			thresholds.MaxFirstAttemptPassRateDrop*100,
-		))
+	if baseline.FirstAttemptPassRate != nil && candidate.FirstAttemptPassRate != nil {
+		delta := *candidate.FirstAttemptPassRate - *baseline.FirstAttemptPassRate
+		report.FirstAttemptPassRateDelta = float64Ptr(delta)
+		if delta < -thresholds.MaxFirstAttemptPassRateDrop-compareEpsilon {
+			report.Promotable = false
+			report.BlockingReasons = append(report.BlockingReasons, fmt.Sprintf(
+				"first_attempt_pass_rate regressed by %.2fpp (baseline %.2f%% -> candidate %.2f%%, max drop %.2fpp)",
+				-delta*100,
+				*baseline.FirstAttemptPassRate*100,
+				*candidate.FirstAttemptPassRate*100,
+				thresholds.MaxFirstAttemptPassRateDrop*100,
+			))
+		}
+	} else {
+		report.Warnings = append(report.Warnings, "first_attempt_pass_rate unavailable (missing baseline or candidate evidence)")
 	}
 
-	if baseCost > 0 && candCost > 0 {
-		report.CostPerGreenDeltaRatio = (candCost - baseCost) / baseCost
-		if report.CostPerGreenDeltaRatio > thresholds.MaxCostIncreaseRatio+compareEpsilon {
+	switch {
+	case !hasBaseCost || !hasCandCost:
+		report.Warnings = append(report.Warnings, "cost_per_green unavailable (missing baseline or candidate evidence)")
+	case baseCost == 0 && candCost > 0:
+		report.Warnings = append(report.Warnings, fmt.Sprintf(
+			"cost_per_green relative ratio unavailable (baseline is 0.00 cents, candidate %.2f cents)",
+			candCost,
+		))
+	case baseCost == 0 && candCost == 0:
+		report.CostPerGreenDeltaRatio = float64Ptr(0)
+	case baseCost > 0:
+		ratio := (candCost - baseCost) / baseCost
+		report.CostPerGreenDeltaRatio = float64Ptr(ratio)
+		if ratio > thresholds.MaxCostIncreaseRatio+compareEpsilon {
 			if thresholds.MinPassRateLiftForCostOffset > 0 && report.PassRateDelta >= thresholds.MinPassRateLiftForCostOffset-compareEpsilon {
 				report.CostOffsetApplied = true
 				report.Warnings = append(report.Warnings, fmt.Sprintf(
 					"cost_per_green increased by %.1f%% (%.2f -> %.2f cents), exempted by +%.2fpp pass_rate lift",
-					report.CostPerGreenDeltaRatio*100,
+					ratio*100,
 					baseCost,
 					candCost,
 					report.PassRateDelta*100,
@@ -117,7 +140,7 @@ func CompareScorecards(baseline, candidate ShadowScorecard, thresholds Promotion
 				report.Promotable = false
 				report.BlockingReasons = append(report.BlockingReasons, fmt.Sprintf(
 					"cost_per_green increased by %.1f%% (baseline %.2f -> candidate %.2f cents, max increase %.1f%%)",
-					report.CostPerGreenDeltaRatio*100,
+					ratio*100,
 					baseCost,
 					candCost,
 					thresholds.MaxCostIncreaseRatio*100,
@@ -138,14 +161,14 @@ func CompareScorecards(baseline, candidate ShadowScorecard, thresholds Promotion
 	return report
 }
 
-func effectiveCostPerGreen(card ShadowScorecard) float64 {
-	if card.CostPerGreenCentsUSD > 0 {
-		return card.CostPerGreenCentsUSD
+func effectiveCostPerGreen(card ShadowScorecard) (float64, bool) {
+	if card.CostPerGreenCentsUSD != nil {
+		return *card.CostPerGreenCentsUSD, true
 	}
 	if card.Passed > 0 && card.TotalSpendCentsUSD > 0 {
-		return float64(card.TotalSpendCentsUSD) / float64(card.Passed)
+		return float64(card.TotalSpendCentsUSD) / float64(card.Passed), true
 	}
-	return 0
+	return 0, false
 }
 
 // FormatComparisonMarkdown renders a ComparisonReport as a concise markdown summary table.
@@ -160,16 +183,23 @@ func FormatComparisonMarkdown(report ComparisonReport) string {
 	b.WriteString("| Metric | Baseline | Candidate | Delta | Status |\n")
 	b.WriteString("| --- | ---: | ---: | ---: | --- |\n")
 
-	firstStatus := "PASS"
-	if report.FirstAttemptPassRateDelta < -report.Thresholds.MaxFirstAttemptPassRateDrop-compareEpsilon {
-		firstStatus = "BLOCK"
+	if report.Baseline.FirstAttemptPassRate != nil && report.Candidate.FirstAttemptPassRate != nil && report.FirstAttemptPassRateDelta != nil {
+		firstStatus := "PASS"
+		if *report.FirstAttemptPassRateDelta < -report.Thresholds.MaxFirstAttemptPassRateDrop-compareEpsilon {
+			firstStatus = "BLOCK"
+		}
+		fmt.Fprintf(&b, "| First-attempt pass rate | %.2f%% | %.2f%% | %+.2fpp | %s |\n",
+			*report.Baseline.FirstAttemptPassRate*100,
+			*report.Candidate.FirstAttemptPassRate*100,
+			*report.FirstAttemptPassRateDelta*100,
+			firstStatus,
+		)
+	} else {
+		fmt.Fprintf(&b, "| First-attempt pass rate | %s | %s | n/a | N/A |\n",
+			formatOptPercent(report.Baseline.FirstAttemptPassRate),
+			formatOptPercent(report.Candidate.FirstAttemptPassRate),
+		)
 	}
-	fmt.Fprintf(&b, "| First-attempt pass rate | %.2f%% | %.2f%% | %+.2fpp | %s |\n",
-		report.Baseline.FirstAttemptPassRate*100,
-		report.Candidate.FirstAttemptPassRate*100,
-		report.FirstAttemptPassRateDelta*100,
-		firstStatus,
-	)
 
 	passStatus := "PASS"
 	if report.PassRateDelta < -report.Thresholds.MaxPassRateDrop-compareEpsilon {
@@ -182,19 +212,31 @@ func FormatComparisonMarkdown(report ComparisonReport) string {
 		passStatus,
 	)
 
-	costStatus := "PASS"
-	if report.CostOffsetApplied {
-		costStatus = "OFFSET"
-	} else if report.Baseline.CostPerGreenCentsUSD > 0 && report.Candidate.CostPerGreenCentsUSD > 0 &&
-		report.CostPerGreenDeltaRatio > report.Thresholds.MaxCostIncreaseRatio+compareEpsilon {
-		costStatus = "BLOCK"
+	switch {
+	case report.Baseline.CostPerGreenCentsUSD == nil || report.Candidate.CostPerGreenCentsUSD == nil:
+		fmt.Fprintf(&b, "| Cost per green (cents) | %s | %s | n/a | N/A |\n",
+			formatOptCents(report.Baseline.CostPerGreenCentsUSD),
+			formatOptCents(report.Candidate.CostPerGreenCentsUSD),
+		)
+	case report.CostPerGreenDeltaRatio == nil:
+		fmt.Fprintf(&b, "| Cost per green (cents) | %s | %s | n/a | INFO |\n",
+			formatOptCents(report.Baseline.CostPerGreenCentsUSD),
+			formatOptCents(report.Candidate.CostPerGreenCentsUSD),
+		)
+	default:
+		costStatus := "PASS"
+		if report.CostOffsetApplied {
+			costStatus = "OFFSET"
+		} else if *report.CostPerGreenDeltaRatio > report.Thresholds.MaxCostIncreaseRatio+compareEpsilon {
+			costStatus = "BLOCK"
+		}
+		fmt.Fprintf(&b, "| Cost per green (cents) | %.2f | %.2f | %+.1f%% | %s |\n",
+			*report.Baseline.CostPerGreenCentsUSD,
+			*report.Candidate.CostPerGreenCentsUSD,
+			*report.CostPerGreenDeltaRatio*100,
+			costStatus,
+		)
 	}
-	fmt.Fprintf(&b, "| Cost per green (cents) | %.2f | %.2f | %+.1f%% | %s |\n",
-		report.Baseline.CostPerGreenCentsUSD,
-		report.Candidate.CostPerGreenCentsUSD,
-		report.CostPerGreenDeltaRatio*100,
-		costStatus,
-	)
 
 	fmt.Fprintf(&b, "| Wall-clock P50 / P90 (ms) | %d / %d | %d / %d | %+d / %+d | INFO |\n",
 		report.Baseline.WallClockP50Ms,
@@ -230,4 +272,18 @@ func FormatComparisonMarkdown(report ComparisonReport) string {
 	}
 
 	return b.String()
+}
+
+func formatOptPercent(v *float64) string {
+	if v == nil {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.2f%%", *v*100)
+}
+
+func formatOptCents(v *float64) string {
+	if v == nil {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.2f", *v)
 }

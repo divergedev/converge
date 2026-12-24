@@ -146,11 +146,11 @@ func TestRunShadowReplay_25TicketsBaselineAndZeroVCSWrites(t *testing.T) {
 		t.Fatalf("expected ticket 24 judge verdict CHANGES_REQUESTED, got %s", card.Outcomes[24].ReviewVerdict)
 	}
 	// First-attempt passes: tickets 0..14 (15/25 = 0.60).
-	if card.FirstAttemptPassRate != 0.6 {
+	if card.FirstAttemptPassRate == nil || *card.FirstAttemptPassRate != 0.6 {
 		t.Fatalf("FirstAttemptPassRate = %v, want 0.6", card.FirstAttemptPassRate)
 	}
 	// Cost per green: 468 / 20 = 23.4 cents.
-	if card.CostPerGreenCentsUSD != 23.4 {
+	if card.CostPerGreenCentsUSD == nil || *card.CostPerGreenCentsUSD != 23.4 {
 		t.Fatalf("CostPerGreenCentsUSD = %v, want 23.4", card.CostPerGreenCentsUSD)
 	}
 }
@@ -198,22 +198,69 @@ func TestRunShadowReplay_ExtendedTelemetryMetrics(t *testing.T) {
 	})
 
 	// Passed: t1, t2, t3, t4 (4/5 = 0.8); First-attempt passed: t1, t3, t4 (3/5 = 0.6).
-	if card.PassRate != 0.8 || card.FirstAttemptPassRate != 0.6 {
+	if card.PassRate != 0.8 || card.FirstAttemptPassRate == nil || *card.FirstAttemptPassRate != 0.6 {
 		t.Fatalf("unexpected rates: pass=%v firstAttempt=%v", card.PassRate, card.FirstAttemptPassRate)
 	}
 	// Total spend: 6 calls * 20 = 120; cost per green: 120 / 4 = 30.
-	if card.TotalSpendCentsUSD != 120 || card.CostPerGreenCentsUSD != 30 {
+	if card.TotalSpendCentsUSD != 120 || card.CostPerGreenCentsUSD == nil || *card.CostPerGreenCentsUSD != 30 {
 		t.Fatalf("unexpected spend: total=%d costPerGreen=%v", card.TotalSpendCentsUSD, card.CostPerGreenCentsUSD)
 	}
 	// Sorted durations: [100, 400, 500, 900, 1000] -> P50 rank 3 = 500, P90 rank 5 = 1000.
 	if card.WallClockP50Ms != 500 || card.WallClockP90Ms != 1000 {
 		t.Fatalf("unexpected latency percentiles: p50=%d p90=%d", card.WallClockP50Ms, card.WallClockP90Ms)
 	}
-	// Sorted diff ratios: [1.0, 2.0, 3.0, 3.0] -> median = 2.5.
+	// Sorted diff ratios (passing tickets only): [1.0, 2.0, 3.0, 3.0] -> median = 2.5.
 	if card.MedianDiffRatio != 2.5 {
 		t.Fatalf("MedianDiffRatio = %v, want 2.5", card.MedianDiffRatio)
 	}
 	if !card.Outcomes[0].FirstAttemptPassed || card.Outcomes[1].FirstAttemptPassed {
 		t.Fatalf("unexpected FirstAttemptPassed flags: t1=%v t2=%v", card.Outcomes[0].FirstAttemptPassed, card.Outcomes[1].FirstAttemptPassed)
+	}
+}
+
+func TestRunShadowReplay_MedianDiffRatioExcludesFailuresAndZeroCostDistinctFromNil(t *testing.T) {
+	sb := &fakeShadowSandbox{
+		behavior: func(req converge.SandboxRequest) (converge.SandboxResult, error) {
+			if req.RunID == "shadow-pass" {
+				return converge.SandboxResult{ExitCode: 0, PatchURI: "lines:40"}, nil
+			}
+			// Failed zero-patch ticket must not dilute MedianDiffRatio.
+			return converge.SandboxResult{ExitCode: 1, PatchURI: "lines:0"}, errors.New("fail")
+		},
+	}
+
+	tickets := []ShadowTicket{
+		{ID: "pass", RepoPath: "org/a", ReferenceDiffLines: 10},
+		{ID: "fail1", RepoPath: "org/a", ReferenceDiffLines: 10},
+		{ID: "fail2", RepoPath: "org/a", ReferenceDiffLines: 10},
+	}
+
+	parseLines := func(s string) int {
+		var v int
+		_, _ = fmt.Sscanf(s, "lines:%d", &v)
+		return v
+	}
+
+	// With SpendCents nil -> CostPerGreenCentsUSD must be nil (unavailable evidence).
+	cardNoSpend := RunShadowReplay(t.Context(), tickets, ShadowConfig{
+		Sandbox:      sb,
+		ChangedLines: func(res converge.SandboxResult) int { return parseLines(res.PatchURI) },
+	})
+	if cardNoSpend.CostPerGreenCentsUSD != nil {
+		t.Fatalf("expected nil CostPerGreenCentsUSD when SpendCents callback absent, got %v", *cardNoSpend.CostPerGreenCentsUSD)
+	}
+	// MedianDiffRatio must reflect only the passing ticket (40/10 = 4.0), not [0, 0, 4.0] -> 0.
+	if cardNoSpend.MedianDiffRatio != 4.0 {
+		t.Fatalf("MedianDiffRatio = %v, want 4.0 (passing tickets only)", cardNoSpend.MedianDiffRatio)
+	}
+
+	// With SpendCents returning 0 -> measured &0.0 (non-nil).
+	cardZeroSpend := RunShadowReplay(t.Context(), tickets, ShadowConfig{
+		Sandbox:      sb,
+		SpendCents:   func(converge.SandboxResult) int { return 0 },
+		ChangedLines: func(res converge.SandboxResult) int { return parseLines(res.PatchURI) },
+	})
+	if cardZeroSpend.CostPerGreenCentsUSD == nil || *cardZeroSpend.CostPerGreenCentsUSD != 0 {
+		t.Fatalf("expected non-nil 0.0 CostPerGreenCentsUSD when SpendCents configured, got %v", cardZeroSpend.CostPerGreenCentsUSD)
 	}
 }

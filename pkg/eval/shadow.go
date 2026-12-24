@@ -59,20 +59,29 @@ type ShadowOutcome struct {
 }
 
 // ShadowScorecard aggregates offline shadow replay baselines across historical tickets.
+//
+// FirstAttemptPassRate and CostPerGreenCentsUSD are pointers so missing evidence (nil)
+// is distinguishable from a measured zero value (&0.0) in JSON and scorecard comparisons.
+// MedianDiffRatio is computed exclusively across passing tickets with a positive
+// ReferenceDiffLines and a ChangedLines callback configured.
 type ShadowScorecard struct {
 	Total                int             `json:"total"`
 	Passed               int             `json:"passed"`
 	Failed               int             `json:"failed"`
 	PassRate             float64         `json:"passRate"`
-	FirstAttemptPassRate float64         `json:"firstAttemptPassRate,omitempty"`
+	FirstAttemptPassRate *float64        `json:"firstAttemptPassRate,omitempty"`
 	AvgAttempts          float64         `json:"avgAttempts"`
 	AvgCacheReadRatio    float64         `json:"avgCacheReadRatio"`
 	TotalSpendCentsUSD   int             `json:"totalSpendCentsUsd"`
-	CostPerGreenCentsUSD float64         `json:"costPerGreenCentsUsd,omitempty"`
+	CostPerGreenCentsUSD *float64        `json:"costPerGreenCentsUsd,omitempty"`
 	WallClockP50Ms       int64           `json:"wallClockP50Ms,omitempty"`
 	WallClockP90Ms       int64           `json:"wallClockP90Ms,omitempty"`
 	MedianDiffRatio      float64         `json:"medianDiffRatio,omitempty"`
 	Outcomes             []ShadowOutcome `json:"outcomes,omitempty"`
+}
+
+func float64Ptr(v float64) *float64 {
+	return &v
 }
 
 // RunShadowReplay executes tickets sequentially against cfg.Sandbox with zero VCS writes,
@@ -103,7 +112,7 @@ func RunShadowReplay(ctx context.Context, tickets []ShadowTicket, cfg ShadowConf
 		if out.DurationMs > 0 {
 			durationSamples = append(durationSamples, out.DurationMs)
 		}
-		if cfg.ChangedLines != nil && out.ReferenceDiffLines > 0 {
+		if out.Passed && cfg.ChangedLines != nil && out.ReferenceDiffLines > 0 {
 			diffRatioSamples = append(diffRatioSamples, float64(out.ChangedLines)/float64(out.ReferenceDiffLines))
 		}
 		if out.Passed {
@@ -117,13 +126,13 @@ func RunShadowReplay(ctx context.Context, tickets []ShadowTicket, cfg ShadowConf
 	}
 
 	card.PassRate = float64(card.Passed) / float64(card.Total)
-	card.FirstAttemptPassRate = float64(firstAttemptPassed) / float64(card.Total)
+	card.FirstAttemptPassRate = float64Ptr(float64(firstAttemptPassed) / float64(card.Total))
 	card.AvgAttempts = float64(totalAttempts) / float64(card.Total)
 	if cacheSamples > 0 {
 		card.AvgCacheReadRatio = sumCacheRatio / float64(cacheSamples)
 	}
-	if card.Passed > 0 {
-		card.CostPerGreenCentsUSD = float64(card.TotalSpendCentsUSD) / float64(card.Passed)
+	if card.Passed > 0 && cfg.SpendCents != nil {
+		card.CostPerGreenCentsUSD = float64Ptr(float64(card.TotalSpendCentsUSD) / float64(card.Passed))
 	}
 	if len(durationSamples) > 0 {
 		card.WallClockP50Ms = percentileInt64(durationSamples, 50)

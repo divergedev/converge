@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -98,6 +99,7 @@ type rawOutcome struct {
 }
 
 type rawAttempt struct {
+	Attempt             *int     `json:"attempt"`
 	RunID               string   `json:"runId"`
 	RepoPath            string   `json:"repoPath"`
 	BaseSHA             string   `json:"baseSha"`
@@ -115,22 +117,21 @@ type rawAttempt struct {
 }
 
 // BuildCorpusFromDir scans a redacted run-export directory containing
-// runs/<runID>/attempts/*/attempt.json and optional outcomes/*.json files,
-// rejecting path traversal outside rootDir and stratifying deterministically
+// runs/<runID>/attempts/*/attempt.json and optional outcomes/*.json files.
+// File access is confined via os.OpenRoot so path traversal and escaping symlinks
+// are rejected without TOCTOU races. Entries are stratified deterministically
 // across first_try_pass, multi_try_pass, and failed_or_escalated buckets.
 func BuildCorpusFromDir(rootDir string, opts CorpusOptions) (Corpus, error) {
 	if strings.TrimSpace(rootDir) == "" {
 		return Corpus{}, fmt.Errorf("corpus root directory is required")
 	}
-	absRoot, err := filepath.Abs(rootDir)
+	root, err := os.OpenRoot(rootDir)
 	if err != nil {
-		return Corpus{}, fmt.Errorf("resolve corpus root %q: %w", rootDir, err)
+		return Corpus{}, fmt.Errorf("open corpus root %q: %w", rootDir, err)
 	}
-	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		return Corpus{}, fmt.Errorf("resolve corpus root symlinks %q: %w", rootDir, err)
-	}
-	info, err := os.Stat(resolvedRoot)
+	defer func() { _ = root.Close() }()
+
+	info, err := root.Stat(".")
 	if err != nil {
 		return Corpus{}, fmt.Errorf("stat corpus root %q: %w", rootDir, err)
 	}
@@ -150,17 +151,13 @@ func BuildCorpusFromDir(rootDir string, opts CorpusOptions) (Corpus, error) {
 		Entries:      []CorpusEntry{},
 	}
 
-	outcomes, skippedOutcomes, err := readOutcomesDir(resolvedRoot)
+	outcomes, skippedOutcomes, err := readOutcomesDir(root)
 	if err != nil {
 		return Corpus{}, err
 	}
 	corpus.Skipped += skippedOutcomes
 
-	runsDir, err := safeSubdirPath(resolvedRoot, "runs")
-	if err != nil {
-		return Corpus{}, err
-	}
-	runEntries, err := os.ReadDir(runsDir)
+	runEntries, err := rootReadDir(root, "runs")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return corpus, nil
@@ -179,21 +176,21 @@ func BuildCorpusFromDir(rootDir string, opts CorpusOptions) (Corpus, error) {
 		if !isSafeSegment(name) {
 			return Corpus{}, fmt.Errorf("unsafe run directory name %q", name)
 		}
-		runPath, err := safeJoinWithin(resolvedRoot, filepath.Join("runs", name))
+		runRel := path.Join("runs", name)
+		st, err := root.Stat(runRel)
 		if err != nil {
-			return Corpus{}, err
-		}
-		st, err := os.Stat(runPath)
-		if err != nil {
-			corpus.Skipped++
-			continue
+			if os.IsNotExist(err) {
+				corpus.Skipped++
+				continue
+			}
+			return Corpus{}, fmt.Errorf("stat run directory %q: %w", runRel, err)
 		}
 		if !st.IsDir() {
 			corpus.Skipped++
 			continue
 		}
 
-		entry, ok, err := readRunEntry(resolvedRoot, name, outcomes[name])
+		entry, ok, err := readRunEntry(root, name, outcomes[name])
 		if err != nil {
 			return Corpus{}, err
 		}
@@ -217,13 +214,25 @@ func BuildCorpusFromDir(rootDir string, opts CorpusOptions) (Corpus, error) {
 	return corpus, nil
 }
 
-func readOutcomesDir(rootAbs string) (map[string]rawOutcome, int, error) {
-	out := make(map[string]rawOutcome)
-	dirPath, err := safeSubdirPath(rootAbs, "outcomes")
+func rootReadDir(root *os.Root, rel string) ([]os.DirEntry, error) {
+	f, err := root.Open(rel)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	entries, err := os.ReadDir(dirPath)
+	defer func() { _ = f.Close() }()
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].Name() < entries[j].Name()
+	})
+	return entries, nil
+}
+
+func readOutcomesDir(root *os.Root) (map[string]rawOutcome, int, error) {
+	out := make(map[string]rawOutcome)
+	entries, err := rootReadDir(root, "outcomes")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return out, 0, nil
@@ -237,17 +246,17 @@ func readOutcomesDir(rootAbs string) (map[string]rawOutcome, int, error) {
 		if !isSafeSegment(name) {
 			return nil, 0, fmt.Errorf("unsafe outcome entry name %q", name)
 		}
-		fullPath, err := safeJoinWithin(rootAbs, filepath.Join("outcomes", name))
-		if err != nil {
-			return nil, 0, err
-		}
 		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".json") {
 			continue
 		}
-		raw, err := os.ReadFile(fullPath)
+		rel := path.Join("outcomes", name)
+		raw, err := root.ReadFile(rel)
 		if err != nil {
-			skipped++
-			continue
+			if os.IsNotExist(err) {
+				skipped++
+				continue
+			}
+			return nil, 0, fmt.Errorf("read outcome %q: %w", rel, err)
 		}
 		var o rawOutcome
 		if err := json.Unmarshal(raw, &o); err != nil {
@@ -267,13 +276,9 @@ func readOutcomesDir(rootAbs string) (map[string]rawOutcome, int, error) {
 	return out, skipped, nil
 }
 
-func readRunEntry(rootAbs, runDirName string, outcome rawOutcome) (CorpusEntry, bool, error) {
-	attemptsRel := filepath.Join("runs", runDirName, "attempts")
-	attemptsDir, err := safeJoinWithin(rootAbs, attemptsRel)
-	if err != nil {
-		return CorpusEntry{}, false, err
-	}
-	dirEntries, err := os.ReadDir(attemptsDir)
+func readRunEntry(root *os.Root, runDirName string, outcome rawOutcome) (CorpusEntry, bool, error) {
+	attemptsRel := path.Join("runs", runDirName, "attempts")
+	dirEntries, err := rootReadDir(root, attemptsRel)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return CorpusEntry{}, false, nil
@@ -281,10 +286,15 @@ func readRunEntry(rootAbs, runDirName string, outcome rawOutcome) (CorpusEntry, 
 		return CorpusEntry{}, false, fmt.Errorf("read attempts for run %q: %w", runDirName, err)
 	}
 
+	// Strict weak ordering: numeric attempt names sort before non-numeric names,
+	// then by parsed attempt number, then by raw directory name.
 	sort.Slice(dirEntries, func(i, j int) bool {
 		ni, iok := parseAttemptNumber(dirEntries[i].Name())
 		nj, jok := parseAttemptNumber(dirEntries[j].Name())
-		if iok && jok && ni != nj {
+		if iok != jok {
+			return iok
+		}
+		if iok && ni != nj {
 			return ni < nj
 		}
 		return dirEntries[i].Name() < dirEntries[j].Name()
@@ -292,22 +302,21 @@ func readRunEntry(rootAbs, runDirName string, outcome rawOutcome) (CorpusEntry, 
 
 	var attempts []CorpusAttempt
 	var totalDuration int64
-	var repoPath, baseSHA, prompt, model, runID string
-	runID = runDirName
+	var maxAttemptNum int
+	var repoPath, baseSHA, prompt, model string
 
 	for _, ae := range dirEntries {
 		aname := ae.Name()
 		if !isSafeSegment(aname) {
 			return CorpusEntry{}, false, fmt.Errorf("unsafe attempt directory name %q in run %q", aname, runDirName)
 		}
-		attemptFileRel := filepath.Join(attemptsRel, aname, "attempt.json")
-		attemptFile, err := safeJoinWithin(rootAbs, attemptFileRel)
+		attemptFileRel := path.Join(attemptsRel, aname, "attempt.json")
+		raw, err := root.ReadFile(attemptFileRel)
 		if err != nil {
-			return CorpusEntry{}, false, err
-		}
-		raw, err := os.ReadFile(attemptFile)
-		if err != nil {
-			continue
+			if os.IsNotExist(err) {
+				continue
+			}
+			return CorpusEntry{}, false, fmt.Errorf("read attempt %q: %w", attemptFileRel, err)
 		}
 		var ra rawAttempt
 		if err := json.Unmarshal(raw, &ra); err != nil {
@@ -321,20 +330,28 @@ func readRunEntry(rootAbs, runDirName string, outcome rawOutcome) (CorpusEntry, 
 			if !isSafeSegment(aRunID) {
 				return CorpusEntry{}, false, fmt.Errorf("unsafe runId %q in attempt %q", aRunID, attemptFileRel)
 			}
-			runID = aRunID
+			if aRunID != runDirName {
+				// Inconsistent run identity: attempt runId disagrees with directory name.
+				return CorpusEntry{}, false, nil
+			}
 		} else {
-			aRunID = runID
+			aRunID = runDirName
 		}
 
-		attemptNum := len(attempts) + 1
-		if parsed, ok := parseAttemptNumber(aname); ok && parsed > 0 {
-			attemptNum = parsed
-		}
-
-		if r := strings.TrimSpace(ra.RepoPath); r != "" {
+		r := strings.TrimSpace(ra.RepoPath)
+		if r != "" {
+			if repoPath != "" && r != repoPath {
+				// Inconsistent run identity across attempts.
+				return CorpusEntry{}, false, nil
+			}
 			repoPath = r
 		}
-		if b := strings.TrimSpace(ra.BaseSHA); b != "" {
+		b := strings.TrimSpace(ra.BaseSHA)
+		if b != "" {
+			if baseSHA != "" && b != baseSHA {
+				// Inconsistent base commit across attempts.
+				return CorpusEntry{}, false, nil
+			}
 			baseSHA = b
 		}
 		if p := strings.TrimSpace(ra.Prompt); p != "" && prompt == "" {
@@ -343,13 +360,26 @@ func readRunEntry(rootAbs, runDirName string, outcome rawOutcome) (CorpusEntry, 
 		if m := strings.TrimSpace(ra.Model); m != "" {
 			model = m
 		}
+
+		attemptNum := len(attempts) + 1
+		switch {
+		case ra.Attempt != nil && *ra.Attempt > 0:
+			attemptNum = *ra.Attempt
+		default:
+			if parsed, ok := parseAttemptNumber(aname); ok && parsed > 0 {
+				attemptNum = parsed
+			}
+		}
+		if attemptNum > maxAttemptNum {
+			maxAttemptNum = attemptNum
+		}
 		totalDuration += ra.DurationMs
 
 		attempts = append(attempts, CorpusAttempt{
 			Attempt:             attemptNum,
 			RunID:               aRunID,
-			RepoPath:            strings.TrimSpace(ra.RepoPath),
-			BaseSHA:             strings.TrimSpace(ra.BaseSHA),
+			RepoPath:            r,
+			BaseSHA:             b,
 			Prompt:              ra.Prompt,
 			Model:               strings.TrimSpace(ra.Model),
 			ExitCode:            *ra.ExitCode,
@@ -368,6 +398,10 @@ func readRunEntry(rootAbs, runDirName string, outcome rawOutcome) (CorpusEntry, 
 		return CorpusEntry{}, false, nil
 	}
 
+	sort.SliceStable(attempts, func(i, j int) bool {
+		return attempts[i].Attempt < attempts[j].Attempt
+	})
+
 	if repoPath == "" {
 		repoPath = strings.TrimSpace(outcome.RepoPath)
 	}
@@ -384,12 +418,17 @@ func readRunEntry(rootAbs, runDirName string, outcome rawOutcome) (CorpusEntry, 
 		return CorpusEntry{}, false, nil
 	}
 
+	attemptCount := len(attempts)
+	if maxAttemptNum > attemptCount {
+		attemptCount = maxAttemptNum
+	}
+
 	last := attempts[len(attempts)-1]
 	outcomeStatus := strings.TrimSpace(outcome.Status)
-	passed := classifyPassed(outcomeStatus, last.ExitCode)
+	passed := classifyPassed(outcomeStatus, last.TerminationReason, last.ExitCode)
 	bucket := BucketFailedOrEscalated
 	if passed {
-		if len(attempts) == 1 {
+		if len(attempts) == 1 && last.Attempt == 1 {
 			bucket = BucketFirstTryPass
 		} else {
 			bucket = BucketMultiTryPass
@@ -397,14 +436,14 @@ func readRunEntry(rootAbs, runDirName string, outcome rawOutcome) (CorpusEntry, 
 	}
 
 	return CorpusEntry{
-		RunID:                 runID,
+		RunID:                 runDirName,
 		RepoPath:              repoPath,
 		BaseSHA:               baseSHA,
 		Prompt:                prompt,
 		Model:                 model,
 		Bucket:                bucket,
 		OutcomeStatus:         outcomeStatus,
-		AttemptCount:          len(attempts),
+		AttemptCount:          attemptCount,
 		DurationMs:            totalDuration,
 		PatchSHA256:           last.PatchSHA256,
 		PrefixSHA256:          last.PrefixSHA256,
@@ -418,15 +457,20 @@ func readRunEntry(rootAbs, runDirName string, outcome rawOutcome) (CorpusEntry, 
 	}, true, nil
 }
 
-func classifyPassed(outcomeStatus string, lastExitCode int) bool {
+func classifyPassed(outcomeStatus, lastTerminationReason string, lastExitCode int) bool {
 	switch strings.ToLower(strings.TrimSpace(outcomeStatus)) {
 	case "pass", "passed", "merged", "success", "succeeded", "green", "ok", "approved", "completed":
 		return true
 	case "fail", "failed", "escalated", "aborted", "timeout", "timed_out", "error", "rejected", "blocked", "cancelled", "canceled":
 		return false
-	default:
-		return lastExitCode == 0
 	}
+
+	switch strings.ToLower(strings.TrimSpace(lastTerminationReason)) {
+	case "failed", "error", "timeout", "aborted", "cancelled", "canceled", "escalated":
+		return false
+	}
+
+	return lastExitCode == 0
 }
 
 func stratifyBuckets(buckets map[string][]CorpusEntry, limit int) []CorpusEntry {
@@ -489,78 +533,74 @@ func isSafeSegment(name string) bool {
 	return true
 }
 
-func safeSubdirPath(rootAbs, name string) (string, error) {
-	if !isSafeSegment(name) {
-		return "", fmt.Errorf("unsafe directory name %q", name)
-	}
-	return safeJoinWithin(rootAbs, name)
-}
-
-func safeJoinWithin(rootAbs, rel string) (string, error) {
-	if filepath.IsAbs(rel) {
-		return "", fmt.Errorf("path traversal rejected: absolute path %q", rel)
-	}
-	cleaned := filepath.Clean(rel)
-	if cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path traversal rejected: %q escapes root", rel)
-	}
-	candidate := filepath.Join(rootAbs, cleaned)
-	relCheck, err := filepath.Rel(rootAbs, candidate)
-	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path traversal rejected: %q escapes root", rel)
-	}
-
-	// If the path exists (or is a symlink), resolve symlinks and verify the target stays inside rootAbs.
-	if _, lerr := os.Lstat(candidate); lerr == nil {
-		resolved, rerr := filepath.EvalSymlinks(candidate)
-		if rerr != nil {
-			return "", fmt.Errorf("resolve symlink %q: %w", rel, rerr)
-		}
-		resolvedRel, rerr := filepath.Rel(rootAbs, resolved)
-		if rerr != nil || resolvedRel == ".." || strings.HasPrefix(resolvedRel, ".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("path traversal rejected: symlink %q escapes root", rel)
-		}
-		return resolved, nil
-	}
-	return candidate, nil
-}
-
-// WriteCorpusJSON writes a Corpus as formatted JSON, creating parent directories if needed.
-func WriteCorpusJSON(path string, corpus Corpus) error {
-	if strings.TrimSpace(path) == "" {
+// WriteCorpusJSON atomically writes a Corpus as formatted JSON, creating parent directories if needed.
+func WriteCorpusJSON(outPath string, corpus Corpus) error {
+	if strings.TrimSpace(outPath) == "" {
 		return fmt.Errorf("corpus output path is required")
 	}
-	dir := filepath.Dir(path)
-	if dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("create corpus output directory %q: %w", dir, err)
-		}
+	dir := filepath.Dir(outPath)
+	if dir == "" {
+		dir = "."
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create corpus output directory %q: %w", dir, err)
 	}
 	data, err := json.MarshalIndent(corpus, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal corpus JSON: %w", err)
 	}
 	data = append(data, '\n')
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return fmt.Errorf("write corpus %q: %w", path, err)
+
+	tmp, err := os.CreateTemp(dir, ".corpus-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp corpus file in %q: %w", dir, err)
 	}
+	tmpPath := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp corpus file %q: %w", tmpPath, err)
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temp corpus file %q: %w", tmpPath, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp corpus file %q: %w", tmpPath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp corpus file %q: %w", tmpPath, err)
+	}
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		return fmt.Errorf("rename corpus file to %q: %w", outPath, err)
+	}
+	committed = true
 	return nil
 }
 
 // ReadCorpusJSON loads a Corpus JSON file produced by WriteCorpusJSON.
-func ReadCorpusJSON(path string) (Corpus, error) {
-	data, err := os.ReadFile(path)
+func ReadCorpusJSON(inPath string) (Corpus, error) {
+	data, err := os.ReadFile(inPath)
 	if err != nil {
-		return Corpus{}, fmt.Errorf("read corpus %q: %w", path, err)
+		return Corpus{}, fmt.Errorf("read corpus %q: %w", inPath, err)
 	}
 	var corpus Corpus
 	if err := json.Unmarshal(data, &corpus); err != nil {
-		return Corpus{}, fmt.Errorf("decode corpus %q: %w", path, err)
+		return Corpus{}, fmt.Errorf("decode corpus %q: %w", inPath, err)
 	}
 	return corpus, nil
 }
 
 // ShadowTickets converts corpus entries into offline ShadowTicket inputs ready for RunShadowReplay.
+// Order.RunID is intentionally left empty so RunShadowReplay isolates replay dispatch IDs
+// ("shadow-" + ticket ID) instead of reusing historical production run IDs.
 func (c Corpus) ShadowTickets() []ShadowTicket {
 	if len(c.Entries) == 0 {
 		return nil
@@ -576,7 +616,6 @@ func (c Corpus) ShadowTickets() []ShadowTicket {
 			RepoPath: e.RepoPath,
 			BaseSHA:  e.BaseSHA,
 			Order: converge.WorkOrder{
-				RunID:             e.RunID,
 				TargetRepos:       []string{e.RepoPath},
 				IntentSummary:     e.Prompt,
 				MaxRepairAttempts: maxAttempts,

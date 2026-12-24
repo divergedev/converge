@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,14 @@ import (
 
 	"github.com/divergedev/converge/pkg/eval"
 )
+
+func float64PtrCLI(v float64) *float64 { return &v }
+
+type errWriter struct{}
+
+func (errWriter) Write([]byte) (int, error) {
+	return 0, errors.New("broken pipe")
+}
 
 func TestCLI_EvalBareCompatibility(t *testing.T) {
 	var out, errBuf bytes.Buffer
@@ -49,6 +58,11 @@ func TestCLI_EvalCorpus(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if code := run([]string{"eval", "corpus"}, &out, &errBuf); code != 2 {
 		t.Fatalf("expected exit 2 on missing --input, got %d", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "corpus", "--input", inputDir, "extra-arg"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on trailing positional arg, got %d", code)
 	}
 
 	// Stdout mode.
@@ -99,8 +113,8 @@ func TestCLI_EvalCompare(t *testing.T) {
 		Total:                10,
 		Passed:               8,
 		PassRate:             0.80,
-		FirstAttemptPassRate: 0.60,
-		CostPerGreenCentsUSD: 20,
+		FirstAttemptPassRate: float64PtrCLI(0.60),
+		CostPerGreenCentsUSD: float64PtrCLI(20),
 		WallClockP50Ms:       1000,
 		WallClockP90Ms:       2000,
 		MedianDiffRatio:      1.2,
@@ -109,8 +123,8 @@ func TestCLI_EvalCompare(t *testing.T) {
 		Total:                10,
 		Passed:               9,
 		PassRate:             0.90,
-		FirstAttemptPassRate: 0.70,
-		CostPerGreenCentsUSD: 21,
+		FirstAttemptPassRate: float64PtrCLI(0.70),
+		CostPerGreenCentsUSD: float64PtrCLI(21),
 		WallClockP50Ms:       950,
 		WallClockP90Ms:       1900,
 		MedianDiffRatio:      1.3,
@@ -119,8 +133,8 @@ func TestCLI_EvalCompare(t *testing.T) {
 		Total:                10,
 		Passed:               7,
 		PassRate:             0.70,
-		FirstAttemptPassRate: 0.50,
-		CostPerGreenCentsUSD: 30,
+		FirstAttemptPassRate: float64PtrCLI(0.50),
+		CostPerGreenCentsUSD: float64PtrCLI(30),
 		WallClockP50Ms:       1500,
 		WallClockP90Ms:       3000,
 		MedianDiffRatio:      3.0,
@@ -129,6 +143,11 @@ func TestCLI_EvalCompare(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if code := run([]string{"eval", "compare", "--baseline", basePath}, &out, &errBuf); code != 2 {
 		t.Fatalf("expected exit 2 on missing --candidate, got %d", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "compare", "--baseline", basePath, "--candidate", goodPath, "extra-arg"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on trailing positional arg, got %d", code)
 	}
 	out.Reset()
 	errBuf.Reset()
@@ -158,6 +177,15 @@ func TestCLI_EvalCompare(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "BLOCKED") || !strings.Contains(out.String(), "FLAG") {
 		t.Fatalf("expected BLOCKED and FLAG in markdown:\n%s", out.String())
+	}
+
+	// Markdown stdout write failure must exit 1 and report to stderr.
+	errBuf.Reset()
+	if code := run([]string{"eval", "compare", "--baseline", basePath, "--candidate", goodPath, "--format", "markdown"}, errWriter{}, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on markdown write error, got %d err=%q", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "broken pipe") {
+		t.Fatalf("expected write error reported to stderr, got %q", errBuf.String())
 	}
 
 	// Regression with --fail-on-regression exits 1.
