@@ -100,3 +100,27 @@ func TestRegisterSplitEdges_RegistersCheckpointActivities(t *testing.T) {
 		t.Fatalf("RegisterVCSEdge missing %s", runtime.FuncForPC(valPtr).Name())
 	}
 }
+
+func TestRegisterControl_RegistersExtensionHookActivities(t *testing.T) {
+	acts := &activities.Activities{}
+	ctrlReg := &fakeRegistry{}
+	RegisterControl(ctrlReg, acts)
+
+	ctrlPtrs := make(map[uintptr]bool, len(ctrlReg.activities))
+	for _, a := range ctrlReg.activities {
+		ctrlPtrs[reflect.ValueOf(a).Pointer()] = true
+	}
+	for _, want := range []any{
+		acts.SelectSandboxPool,
+		acts.ResolveTeamWIPCap,
+		acts.TrainBeforeStep,
+		acts.TrainAfterStep,
+		acts.TrainOnPause,
+		acts.TrainOnComplete,
+	} {
+		ptr := reflect.ValueOf(want).Pointer()
+		if !ctrlPtrs[ptr] {
+			t.Fatalf("RegisterControl missing %s", runtime.FuncForPC(ptr).Name())
+		}
+	}
+}

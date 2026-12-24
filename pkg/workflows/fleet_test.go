@@ -689,3 +689,33 @@ func TestFactoryRunWorkflow_ExtensionHooks(t *testing.T) {
 		t.Fatalf("hookEvents = %v, want %v", hookEvents, wantEvents)
 	}
 }
+
+func TestExtensionHookContext_BoundsTimeoutsAndRetries(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+
+	var (
+		gotStartToClose    time.Duration
+		gotScheduleToClose time.Duration
+	)
+	wf := func(ctx workflow.Context) error {
+		extCtx := extensionHookContext(ctx)
+		opts := workflow.GetActivityOptions(extCtx)
+		gotStartToClose = opts.StartToCloseTimeout
+		gotScheduleToClose = opts.ScheduleToCloseTimeout
+		if opts.RetryPolicy == nil || opts.RetryPolicy.MaximumAttempts != extensionHookMaxAttempts {
+			return fmt.Errorf("unexpected RetryPolicy: %+v", opts.RetryPolicy)
+		}
+		return nil
+	}
+	env.ExecuteWorkflow(wf)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if gotStartToClose != extensionHookStartToCloseTimeout {
+		t.Fatalf("StartToCloseTimeout = %v, want %v", gotStartToClose, extensionHookStartToCloseTimeout)
+	}
+	if gotScheduleToClose != extensionHookScheduleToCloseTimeout {
+		t.Fatalf("ScheduleToCloseTimeout = %v, want %v", gotScheduleToClose, extensionHookScheduleToCloseTimeout)
+	}
+}

@@ -20,7 +20,23 @@ const (
 	defaultWaveConcurrency     = 6
 	defaultMaxWaveFailPercent  = 15
 	defaultMaxOpenHumanReviews = 5
+
+	extensionHookStartToCloseTimeout    = 5 * time.Second
+	extensionHookScheduleToCloseTimeout = 10 * time.Second
+	extensionHookMaxAttempts            = 2
 )
+
+// extensionHookContext bounds optional extension hook calls so slow or failing
+// adapters fall back promptly without stalling wave dispatch or control signals.
+func extensionHookContext(ctx workflow.Context) workflow.Context {
+	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout:    extensionHookStartToCloseTimeout,
+		ScheduleToCloseTimeout: extensionHookScheduleToCloseTimeout,
+		RetryPolicy: &temporal.RetryPolicy{
+			MaximumAttempts: extensionHookMaxAttempts,
+		},
+	})
+}
 
 // FleetRolloutInput configures a staged canary fleet rollout across a team's repositories.
 type FleetRolloutInput struct {
@@ -50,6 +66,7 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 	shortCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 30 * time.Second,
 	})
+	extCtx := extensionHookContext(ctx)
 
 	if workflow.GetVersion(ctx, "fleet-rollout-data-region", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
 		if region := strings.TrimSpace(in.Order.DataRegion); region != "" {
@@ -85,7 +102,7 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 		wipCap = defaultMaxOpenHumanReviews
 		if hooksEnabled {
 			var resolvedCap int
-			if err := workflow.ExecuteActivity(shortCtx, actRef.ResolveTeamWIPCap, activities.ResolveTeamWIPCapRequest{
+			if err := workflow.ExecuteActivity(extCtx, actRef.ResolveTeamWIPCap, activities.ResolveTeamWIPCapRequest{
 				Team: in.Order.Team,
 			}).Get(ctx, &resolvedCap); err == nil && resolvedCap > 0 {
 				wipCap = resolvedCap
@@ -191,9 +208,9 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 			waveFailures []activities.WaveFailureItem
 		)
 		if !liveControl {
-			waveResults, waveFailures = runWaveBatch(ctx, shortCtx, actRef, in, waveRepos, concurrency, hooksEnabled)
+			waveResults, waveFailures = runWaveBatch(ctx, extCtx, actRef, in, waveRepos, concurrency, hooksEnabled)
 		} else {
-			waveResults, waveFailures = runWaveBatchControlled(ctx, shortCtx, actRef, in, waveRepos, concurrency, hooksEnabled, &snap, &rolloutAborted, &rolloutFrozen, rolloutPauseCh, rolloutResumeCh, rolloutAbortCh)
+			waveResults, waveFailures = runWaveBatchControlled(ctx, extCtx, actRef, in, waveRepos, concurrency, hooksEnabled, &snap, &rolloutAborted, &rolloutFrozen, rolloutPauseCh, rolloutResumeCh, rolloutAbortCh)
 		}
 		for _, r := range waveResults {
 			snap.Completed++
@@ -264,7 +281,7 @@ func mergePromptContext(parts ...string) string {
 
 func runWaveBatch(
 	ctx workflow.Context,
-	shortCtx workflow.Context,
+	extCtx workflow.Context,
 	actRef *activities.Activities,
 	in FleetRolloutInput,
 	waveRepos []string,
@@ -292,7 +309,7 @@ func runWaveBatch(
 			var poolRef string
 			if hooksEnabled {
 				var selected string
-				if err := workflow.ExecuteActivity(shortCtx, actRef.SelectSandboxPool, activities.SelectSandboxPoolRequest{
+				if err := workflow.ExecuteActivity(extCtx, actRef.SelectSandboxPool, activities.SelectSandboxPoolRequest{
 					RepoPath: repo,
 				}).Get(ctx, &selected); err == nil {
 					poolRef = strings.TrimSpace(selected)
@@ -347,7 +364,7 @@ func runWaveBatch(
 
 func runWaveBatchControlled(
 	ctx workflow.Context,
-	shortCtx workflow.Context,
+	extCtx workflow.Context,
 	actRef *activities.Activities,
 	in FleetRolloutInput,
 	waveRepos []string,
@@ -402,7 +419,7 @@ func runWaveBatchControlled(
 			var poolRef string
 			if hooksEnabled {
 				var selected string
-				if err := workflow.ExecuteActivity(shortCtx, actRef.SelectSandboxPool, activities.SelectSandboxPoolRequest{
+				if err := workflow.ExecuteActivity(extCtx, actRef.SelectSandboxPool, activities.SelectSandboxPoolRequest{
 					RepoPath: repo,
 				}).Get(ctx, &selected); err == nil {
 					poolRef = strings.TrimSpace(selected)
@@ -632,6 +649,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 	shortCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 30 * time.Second,
 	})
+	extCtx := extensionHookContext(ctx)
 
 	if workflow.GetVersion(ctx, "factory-run-data-region", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
 		if region := strings.TrimSpace(in.Order.DataRegion); region != "" {
@@ -681,7 +699,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 			return
 		}
 		if hooksEnabled {
-			_ = workflow.ExecuteActivity(shortCtx, actRef.TrainOnPause, converge.TrainStepHookRequest{
+			_ = workflow.ExecuteActivity(extCtx, actRef.TrainOnPause, converge.TrainStepHookRequest{
 				RunID:      in.Order.RunID,
 				Team:       in.Order.Team,
 				TrainMode:  in.TrainMode,
@@ -834,7 +852,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 					extraPromptContext = mergePromptContext(promptParts...)
 
 					var selected string
-					if err := workflow.ExecuteActivity(shortCtx, actRef.SelectSandboxPool, activities.SelectSandboxPoolRequest{
+					if err := workflow.ExecuteActivity(extCtx, actRef.SelectSandboxPool, activities.SelectSandboxPoolRequest{
 						RepoPath: step.RepoPath,
 						BaseSHA:  repoHeadSHA[step.RepoPath],
 					}).Get(ctx, &selected); err == nil {
@@ -842,7 +860,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 					}
 
 					var beforeRes converge.TrainStepHookResult
-					if err := workflow.ExecuteActivity(shortCtx, actRef.TrainBeforeStep, converge.TrainStepHookRequest{
+					if err := workflow.ExecuteActivity(extCtx, actRef.TrainBeforeStep, converge.TrainStepHookRequest{
 						RunID:         subOrder.RunID,
 						Team:          in.Order.Team,
 						RepoPath:      step.RepoPath,
@@ -891,7 +909,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 					sortedDeps := append([]string(nil), batch[idx].DependsOn...)
 					sort.Strings(sortedDeps)
 					var afterRes converge.TrainStepHookResult
-					if err := workflow.ExecuteActivity(shortCtx, actRef.TrainAfterStep, converge.TrainStepHookRequest{
+					if err := workflow.ExecuteActivity(extCtx, actRef.TrainAfterStep, converge.TrainStepHookRequest{
 						RunID:      subOrders[idx].RunID,
 						Team:       in.Order.Team,
 						RepoPath:   repo,
@@ -1056,7 +1074,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 	}
 
 	if hooksEnabled {
-		_ = workflow.ExecuteActivity(shortCtx, actRef.TrainOnComplete, converge.TrainStepHookRequest{
+		_ = workflow.ExecuteActivity(extCtx, actRef.TrainOnComplete, converge.TrainStepHookRequest{
 			RunID:      in.Order.RunID,
 			Team:       in.Order.Team,
 			TrainMode:  in.TrainMode,

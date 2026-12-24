@@ -251,6 +251,11 @@ type ExternalChangeHydrator interface {
 
 // ChildTaskRouter overrides the child workflow type name and optional ID prefix
 // used when orchestrators dispatch per-repository tasks.
+//
+// Callers configuring WorkflowType must ensure the replacement workflow accepts
+// the same input/result schema and honors the orchestrator's live-control
+// signal contract (pause, resume, and abort external signals sent to the
+// routed child workflow ID).
 type ChildTaskRouter struct {
 	WorkflowType string `json:"workflowType,omitempty"`
 	IDPrefix     string `json:"idPrefix,omitempty"`
