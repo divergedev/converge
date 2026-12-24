@@ -1,0 +1,204 @@
+name: "Converge Verify Change"
+description: "Run standalone converge-cli verify-change against a pull request or merge request without requiring control-plane infrastructure."
+
+inputs:
+  provider:
+    description: "VCS provider passed to --provider (github or gitlab)."
+    required: false
+    default: "github"
+  repo:
+    description: "Repository path passed to --repo (for example, owner/repo or group/project)."
+    required: false
+    default: ${{ github.repository }}
+  change-id:
+    description: "Pull request number (mapped to --pr for github) or merge request IID (mapped to --mr for gitlab)."
+    required: false
+    default: ${{ github.event.pull_request.number }}
+  policy:
+    description: "Optional path to a JSON RepoPolicy file passed to --policy."
+    required: false
+    default: ""
+  format:
+    description: "Output format passed to --format (json or markdown)."
+    required: false
+    default: "json"
+  version:
+    description: "Release tag of converge-cli to download (for example, v0.1.0 or latest) when binary is not set and converge-cli is not on PATH."
+    required: false
+    default: "latest"
+  binary:
+    description: "Optional path to a pre-installed converge-cli binary."
+    required: false
+    default: ""
+  strict:
+    description: "When true, fail the step if verification reports unproven criteria. Usage and runtime errors always fail."
+    required: false
+    default: "true"
+  report-path:
+    description: "Optional path where the CLI report will be written."
+    required: false
+    default: ""
+
+outputs:
+  all-proven:
+    description: "Whether all verification checks passed (true or false)."
+    value: ${{ steps.verify.outputs.all-proven }}
+  report-path:
+    description: "Filesystem path to the generated verification report."
+    value: ${{ steps.verify.outputs.report-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run converge-cli verify-change
+      id: verify
+      shell: bash
+      env:
+        INPUT_PROVIDER: ${{ inputs.provider }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_CHANGE_ID: ${{ inputs.change-id }}
+        INPUT_POLICY: ${{ inputs.policy }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_BINARY: ${{ inputs.binary }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_REPORT_PATH: ${{ inputs.report-path }}
+      run: |
+        set -euo pipefail
+
+        provider="$(printf '%s' "${INPUT_PROVIDER}" | tr '[:upper:]' '[:lower:]' | xargs)"
+        repo="$(printf '%s' "${INPUT_REPO}" | xargs)"
+        change_id="$(printf '%s' "${INPUT_CHANGE_ID}" | xargs)"
+        format="$(printf '%s' "${INPUT_FORMAT}" | tr '[:upper:]' '[:lower:]' | xargs)"
+        strict="$(printf '%s' "${INPUT_STRICT}" | tr '[:upper:]' '[:lower:]' | xargs)"
+
+        if [ "${provider}" != "github" ] && [ "${provider}" != "gitlab" ]; then
+          echo "::error::Unsupported provider '${provider}' (expected github or gitlab)." >&2
+          exit 2
+        fi
+        if [ -z "${repo}" ] || [ -z "${change_id}" ]; then
+          echo "::error::Both 'repo' and 'change-id' inputs are required." >&2
+          exit 2
+        fi
+        if [ "${format}" != "json" ] && [ "${format}" != "markdown" ]; then
+          echo "::error::Unsupported format '${format}' (expected json or markdown)." >&2
+          exit 2
+        fi
+        if [ "${strict}" != "true" ] && [ "${strict}" != "false" ]; then
+          echo "::error::Input 'strict' must be 'true' or 'false'." >&2
+          exit 2
+        fi
+
+        report_path="${INPUT_REPORT_PATH}"
+        if [ -z "${report_path}" ]; then
+          if [ "${format}" = "markdown" ]; then
+            report_path="converge-verify-change.md"
+          else
+            report_path="converge-verify-change.json"
+          fi
+        fi
+
+        bin="${INPUT_BINARY}"
+        if [ -n "${bin}" ]; then
+          if [ ! -x "${bin}" ]; then
+            echo "::error::Configured binary '${bin}' is not executable." >&2
+            exit 1
+          fi
+        elif command -v converge-cli >/dev/null 2>&1; then
+          bin="$(command -v converge-cli)"
+        else
+          case "$(uname -s)" in
+            Linux) os="linux" ;;
+            Darwin) os="darwin" ;;
+            *)
+              echo "::error::Unsupported OS '$(uname -s)' for automatic converge-cli download." >&2
+              exit 1
+              ;;
+          esac
+          case "$(uname -m)" in
+            x86_64|amd64) arch="amd64" ;;
+            aarch64|arm64) arch="arm64" ;;
+            *)
+              echo "::error::Unsupported architecture '$(uname -m)' for automatic converge-cli download." >&2
+              exit 1
+              ;;
+          esac
+
+          asset="converge-cli_${os}_${arch}"
+          version="${INPUT_VERSION:-latest}"
+          if [ "${version}" = "latest" ]; then
+            base_url="https://github.com/divergedev/converge/releases/latest/download"
+          else
+            base_url="https://github.com/divergedev/converge/releases/download/${version}"
+          fi
+
+          dl_dir="$(mktemp -d)"
+          bin="${dl_dir}/converge-cli"
+          curl -fsSL "${base_url}/${asset}" -o "${bin}"
+          curl -fsSL "${base_url}/checksums.txt" -o "${dl_dir}/checksums.txt"
+          expected="$(awk -v name="${asset}" '$2 == name || $2 == "*" name { print $1 }' "${dl_dir}/checksums.txt")"
+          if [ -z "${expected}" ]; then
+            echo "::error::No checksum entry found for ${asset} in checksums.txt." >&2
+            exit 1
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            actual="$(sha256sum "${bin}" | awk '{ print $1 }')"
+          else
+            actual="$(shasum -a 256 "${bin}" | awk '{ print $1 }')"
+          fi
+          if [ "${actual}" != "${expected}" ]; then
+            echo "::error::Checksum mismatch for ${asset}." >&2
+            exit 1
+          fi
+          chmod +x "${bin}"
+        fi
+
+        args=(verify-change --provider "${provider}" --repo "${repo}" --format "${format}")
+        if [ "${provider}" = "gitlab" ]; then
+          args+=(--mr "${change_id}")
+        else
+          args+=(--pr "${change_id}")
+        fi
+        if [ -n "${INPUT_POLICY}" ]; then
+          args+=(--policy "${INPUT_POLICY}")
+        fi
+
+        mkdir -p "$(dirname "${report_path}")"
+
+        set +e
+        "${bin}" "${args[@]}" > "${report_path}"
+        rc=$?
+        set -e
+
+        all_proven=""
+        if [ "${rc}" -eq 0 ]; then
+          all_proven="true"
+        elif [ "${rc}" -eq 1 ]; then
+          if [ "${format}" = "json" ]; then
+            if [ -s "${report_path}" ] && command -v jq >/dev/null 2>&1; then
+              parsed="$(jq -r 'if has("allProven") then (.allProven | tostring) else "" end' "${report_path}" 2>/dev/null || true)"
+              if [ "${parsed}" = "false" ] || [ "${parsed}" = "true" ]; then
+                all_proven="${parsed}"
+              fi
+            elif [ -s "${report_path}" ] && grep -q '"allProven"' "${report_path}"; then
+              all_proven="false"
+            fi
+          elif [ -s "${report_path}" ] && grep -q '<!-- converge-receipt -->' "${report_path}"; then
+            all_proven="false"
+          fi
+        fi
+
+        if [ -z "${all_proven}" ]; then
+          echo "::error::converge-cli verify-change failed with exit code ${rc}." >&2
+          exit "${rc}"
+        fi
+
+        {
+          echo "all-proven=${all_proven}"
+          echo "report-path=${report_path}"
+        } >> "${GITHUB_OUTPUT}"
+
+        if [ "${all_proven}" = "false" ] && [ "${strict}" = "true" ]; then
+          echo "::error::Verification reported unproven criteria (see ${report_path})." >&2
+          exit 1
+        fi
