@@ -685,10 +685,14 @@ func (e *PolicyEngine) freshAuthWindowMinutes(action Action, tier converge.Auton
 
 func (e *PolicyEngine) hasTenantOrGlobalAccess(p Principal, tenantID string, action Action, isRead bool) bool {
 	if roleName, ok := p.ScopedRoles["tenant:"+tenantID]; ok && roleName != "" {
-		return true
+		if _, exists := e.roles[roleName]; exists {
+			return true
+		}
 	}
 	if roleName, ok := p.ScopedRoles["tenant:*"]; ok && roleName != "" {
-		return true
+		if _, exists := e.roles[roleName]; exists {
+			return true
+		}
 	}
 	for _, gr := range p.GlobalRoles {
 		if isRead {
@@ -845,7 +849,7 @@ func (e *PolicyEngine) ReadScope(_ context.Context, p Principal) (ReadScope, err
 	}
 	for k, roleName := range p.ScopedRoles {
 		cr, ok := e.roles[roleName]
-		if ok && !roleAllowsAction(cr, ActionMissionRead) && !roleAllowsAction(cr, ActionRunRead) {
+		if !ok || (!roleAllowsAction(cr, ActionMissionRead) && !roleAllowsAction(cr, ActionRunRead)) {
 			continue
 		}
 		switch {
@@ -871,7 +875,9 @@ func (e *PolicyEngine) ReadScopeForAction(_ context.Context, p Principal, action
 	}
 	teamSet := make(map[string]struct{})
 	tenantSet := make(map[string]struct{})
+	nonRestrictedTenantSet := make(map[string]struct{})
 	envSet := make(map[string]struct{})
+	hasGlobalActionRole := false
 	for _, gr := range p.GlobalRoles {
 		cr, ok := e.roles[gr]
 		if containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
@@ -883,11 +889,18 @@ func (e *PolicyEngine) ReadScopeForAction(_ context.Context, p Principal, action
 		}
 		if ok && cr.scope == "global" && roleAllowsAction(cr, action) {
 			teamSet["*"] = struct{}{}
+			hasGlobalActionRole = true
 		}
 	}
 	for k, roleName := range p.ScopedRoles {
 		cr, ok := e.roles[roleName]
-		if ok && !roleAllowsAction(cr, action) {
+		if !ok {
+			continue
+		}
+		if !roleAllowsAction(cr, action) {
+			if hasGlobalActionRole && strings.HasPrefix(k, "tenant:") {
+				nonRestrictedTenantSet[strings.TrimPrefix(k, "tenant:")] = struct{}{}
+			}
 			continue
 		}
 		switch {
@@ -899,8 +912,12 @@ func (e *PolicyEngine) ReadScopeForAction(_ context.Context, p Principal, action
 			envSet[strings.TrimPrefix(k, "env:")] = struct{}{}
 		}
 	}
+	for tn := range tenantSet {
+		delete(nonRestrictedTenantSet, tn)
+	}
 	scope.ReadableTeams = sortedKeys(teamSet)
 	scope.ReadableTenants = sortedKeys(tenantSet)
+	scope.NonRestrictedTenants = sortedKeys(nonRestrictedTenantSet)
 	scope.ReadableEnvs = sortedKeys(envSet)
 	return scope, nil
 }

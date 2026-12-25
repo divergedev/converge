@@ -368,7 +368,7 @@ func (s *Server) ListRuns(ctx context.Context, req *connect.Request[convergev1.L
 	if msg == nil {
 		msg = &convergev1.ListRunsRequest{}
 	}
-	if !scope.GlobalRead && len(scope.ReadableTeams) == 0 && len(scope.ReadableTenants) == 0 {
+	if !scope.GlobalRead && len(scope.ReadableTeams) == 0 && len(scope.ReadableTenants) == 0 && len(scope.NonRestrictedTenants) == 0 {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("caller has no readable team or tenant scopes"))
 	}
 
@@ -693,7 +693,7 @@ func (s *Server) GetFactorySummary(ctx context.Context, req *connect.Request[con
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
-	if !scope.GlobalRead && len(scope.ReadableTeams) == 0 && len(scope.ReadableTenants) == 0 {
+	if !scope.GlobalRead && len(scope.ReadableTeams) == 0 && len(scope.ReadableTenants) == 0 && len(scope.NonRestrictedTenants) == 0 {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("FORBIDDEN: principal lacks run:read scope"))
 	}
 	var sumTeam, sumTenant, sumRegion string

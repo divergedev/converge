@@ -146,12 +146,13 @@ type Decision struct {
 
 // ReadScope describes the visibility and multi-tenant boundaries pushed down to read queries.
 type ReadScope struct {
-	GlobalRead        bool     `json:"globalRead"`
-	DefaultVisibility string   `json:"defaultVisibility,omitempty"`
-	ReadableTeams     []string `json:"readableTeams,omitempty"`
-	ReadableTenants   []string `json:"readableTenants,omitempty"`
-	ReadableEnvs      []string `json:"readableEnvs,omitempty"`
-	AllowedRegions    []string `json:"allowedRegions,omitempty"`
+	GlobalRead           bool     `json:"globalRead"`
+	DefaultVisibility    string   `json:"defaultVisibility,omitempty"`
+	ReadableTeams        []string `json:"readableTeams,omitempty"`
+	ReadableTenants      []string `json:"readableTenants,omitempty"`
+	NonRestrictedTenants []string `json:"nonRestrictedTenants,omitempty"`
+	ReadableEnvs         []string `json:"readableEnvs,omitempty"`
+	AllowedRegions       []string `json:"allowedRegions,omitempty"`
 }
 
 // Capabilities summarizes UI-safe action permissions and ceilings for an authenticated Principal.

@@ -1486,4 +1486,40 @@ func TestScopeAllowsAndSQLite_RestrictedExplicitTenantGrant(t *testing.T) {
 	if !strings.Contains(pgWhere, "TRIM(tenant_id)") {
 		t.Fatalf("expected Postgres BuildRunScopeWhere to use TRIM(tenant_id), got %s", pgWhere)
 	}
+
+	// NonRestrictedTenants grants access to non-restricted records in that tenant while denying restricted ones.
+	if err := store.UpsertRun(ctx, RunRecord{
+		WorkflowID: "wf-tenant-a-nonrestricted", RunID: "r5", DataRegion: "us",
+		Team: "payments", TenantID: "hosp-a", Visibility: auth.VisibilityTeamScoped, State: "RUNNING", UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRun(ctx, RunRecord{
+		WorkflowID: "wf-tenant-b-nonrestricted", RunID: "r6", DataRegion: "us",
+		Team: "payments", TenantID: "hosp-b", Visibility: auth.VisibilityTeamScoped, State: "RUNNING", UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nrScope := auth.ReadScope{
+		GlobalRead:           false,
+		ReadableTeams:        []string{"*"},
+		NonRestrictedTenants: []string{"hosp-a"},
+		AllowedRegions:       []string{"us"},
+	}
+	nrPage, err := store.ListRuns(ctx, nrScope, ListRunsFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nrPage.Runs) != 1 || nrPage.Runs[0].WorkflowID != "wf-tenant-a-nonrestricted" {
+		t.Fatalf("expected only wf-tenant-a-nonrestricted, got %+v", nrPage.Runs)
+	}
+	if !ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "hosp-a", Visibility: auth.VisibilityTeamScoped}) {
+		t.Fatal("expected ScopeAllows true for non-restricted hosp-a under NonRestrictedTenants")
+	}
+	if ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "hosp-a", Visibility: auth.VisibilityRestricted}) {
+		t.Fatal("expected ScopeAllows false for restricted hosp-a under NonRestrictedTenants only")
+	}
+	if ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "hosp-b", Visibility: auth.VisibilityTeamScoped}) {
+		t.Fatal("expected ScopeAllows false for ungranted hosp-b")
+	}
 }

@@ -1586,4 +1586,48 @@ func TestPolicyEngine_RunOnlyGlobalRoleNoMissionWildcard(t *testing.T) {
 	if specRunScope.GlobalRead || len(specRunScope.ReadableTenants) != 0 || len(specRunScope.ReadableTeams) != 0 {
 		t.Fatalf("expected tenant spec-contributor to have no run:read scope, got %+v", specRunScope)
 	}
+
+	// Undefined scoped roles must fail closed in both ReadScope and ReadScopeForAction.
+	unknownScoped := Principal{
+		ID:      "stale@example.com",
+		Kind:    PrincipalHuman,
+		Channel: ChannelWebInteractive,
+		ScopedRoles: map[string]string{
+			"tenant:hosp-a": "removed-role",
+			"team:platform": "removed-role",
+		},
+	}
+	unknownRS, err := eng.ReadScope(t.Context(), unknownScoped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unknownRS.GlobalRead || len(unknownRS.ReadableTenants) != 0 || len(unknownRS.ReadableTeams) != 0 || len(unknownRS.NonRestrictedTenants) != 0 {
+		t.Fatalf("expected undefined scoped roles to yield empty ReadScope, got %+v", unknownRS)
+	}
+	unknownActionRS, err := eng.ReadScopeForAction(t.Context(), unknownScoped, ActionMissionRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unknownActionRS.GlobalRead || len(unknownActionRS.ReadableTenants) != 0 || len(unknownActionRS.ReadableTeams) != 0 || len(unknownActionRS.NonRestrictedTenants) != 0 {
+		t.Fatalf("expected undefined scoped roles to yield empty ReadScopeForAction, got %+v", unknownActionRS)
+	}
+
+	// Combined global sre + tenant spec-contributor preserves non-restricted hosp-a access for run:read
+	// without granting restricted access.
+	combined := Principal{
+		ID:          "sre-spec@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		GlobalRoles: []string{"sre"},
+		ScopedRoles: map[string]string{"tenant:hosp-a": "spec-contributor"},
+	}
+	combinedRunRS, err := eng.ReadScopeForAction(t.Context(), combined, ActionRunRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(combinedRunRS.ReadableTeams) != 1 || combinedRunRS.ReadableTeams[0] != "*" ||
+		len(combinedRunRS.ReadableTenants) != 0 ||
+		len(combinedRunRS.NonRestrictedTenants) != 1 || combinedRunRS.NonRestrictedTenants[0] != "hosp-a" {
+		t.Fatalf("unexpected combined run:read scope: %+v", combinedRunRS)
+	}
 }

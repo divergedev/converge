@@ -103,6 +103,29 @@ func hasWildcard(list []string) bool {
 	return slices.ContainsFunc(list, func(s string) bool { return strings.TrimSpace(s) == "*" })
 }
 
+func combinedTenants(scope auth.ReadScope) []string {
+	if len(scope.NonRestrictedTenants) == 0 {
+		return scope.ReadableTenants
+	}
+	seen := make(map[string]struct{}, len(scope.ReadableTenants)+len(scope.NonRestrictedTenants))
+	out := make([]string, 0, len(scope.ReadableTenants)+len(scope.NonRestrictedTenants))
+	for _, list := range [][]string{scope.ReadableTenants, scope.NonRestrictedTenants} {
+		for _, t := range list {
+			trimmed := strings.TrimSpace(t)
+			key := strings.ToLower(trimmed)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
 // ScopeAllows reports whether rec is readable under scope using identical rules to SQL pushdown.
 func ScopeAllows(scope auth.ReadScope, rec RunRecord) bool {
 	if len(scope.AllowedRegions) > 0 && !hasWildcard(scope.AllowedRegions) {
@@ -113,8 +136,10 @@ func ScopeAllows(scope auth.ReadScope, rec RunRecord) bool {
 	if scope.GlobalRead {
 		return true
 	}
-	if strings.TrimSpace(rec.TenantID) != "" {
-		if !containsWildcardOrFold(scope.ReadableTenants, rec.TenantID) {
+	allTenants := combinedTenants(scope)
+	tenant := strings.TrimSpace(rec.TenantID)
+	if tenant != "" {
+		if !containsWildcardOrFold(allTenants, tenant) {
 			return false
 		}
 	}
@@ -122,13 +147,13 @@ func ScopeAllows(scope auth.ReadScope, rec RunRecord) bool {
 	if vis == "" {
 		vis = effectiveDefaultVisibility(scope)
 	}
-	if vis == auth.VisibilityRestricted && strings.TrimSpace(rec.TenantID) == "" {
+	if vis == auth.VisibilityRestricted && (tenant == "" || !containsWildcardOrFold(scope.ReadableTenants, tenant)) {
 		return false
 	}
 	if vis == auth.VisibilityOrgWide {
 		return true
 	}
-	if strings.TrimSpace(rec.TenantID) != "" && containsWildcardOrFold(scope.ReadableTenants, rec.TenantID) {
+	if tenant != "" && containsWildcardOrFold(allTenants, tenant) {
 		return true
 	}
 	if strings.TrimSpace(rec.Team) != "" && containsWildcardOrFold(scope.ReadableTeams, rec.Team) {
@@ -157,12 +182,13 @@ func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) 
 	}
 
 	if !scope.GlobalRead {
-		if !hasWildcard(scope.ReadableTenants) {
-			if len(scope.ReadableTenants) == 0 {
+		allTenants := combinedTenants(scope)
+		if !hasWildcard(allTenants) {
+			if len(allTenants) == 0 {
 				clauses = append(clauses, "TRIM(tenant_id) = ''")
 			} else {
-				phs := make([]string, 0, len(scope.ReadableTenants))
-				for _, t := range scope.ReadableTenants {
+				phs := make([]string, 0, len(allTenants))
+				for _, t := range allTenants {
 					phs = append(phs, dialect.placeholder(argIdx))
 					args = append(args, strings.ToLower(strings.TrimSpace(t)))
 					argIdx++
@@ -175,7 +201,19 @@ func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) 
 		visExpr := fmt.Sprintf("COALESCE(NULLIF(LOWER(visibility), ''), %s)", dialect.placeholder(argIdx))
 		args = append(args, defVis)
 		argIdx++
-		clauses = append(clauses, "("+visExpr+" != 'restricted' OR TRIM(tenant_id) != '')")
+		if len(scope.NonRestrictedTenants) == 0 || hasWildcard(scope.ReadableTenants) {
+			clauses = append(clauses, "("+visExpr+" != 'restricted' OR TRIM(tenant_id) != '')")
+		} else if len(scope.ReadableTenants) == 0 {
+			clauses = append(clauses, visExpr+" != 'restricted'")
+		} else {
+			phs := make([]string, 0, len(scope.ReadableTenants))
+			for _, tn := range scope.ReadableTenants {
+				phs = append(phs, dialect.placeholder(argIdx))
+				args = append(args, strings.ToLower(strings.TrimSpace(tn)))
+				argIdx++
+			}
+			clauses = append(clauses, "("+visExpr+" != 'restricted' OR (TRIM(tenant_id) != '' AND LOWER(TRIM(tenant_id)) IN ("+strings.Join(phs, ", ")+")))")
+		}
 
 		if !hasWildcard(scope.ReadableTeams) {
 			visOrgExpr := fmt.Sprintf("COALESCE(NULLIF(LOWER(visibility), ''), %s) = 'org_wide'", dialect.placeholder(argIdx))
@@ -191,11 +229,11 @@ func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) 
 				}
 				orBranches = append(orBranches, "LOWER(team) IN ("+strings.Join(phs, ", ")+")")
 			}
-			if hasWildcard(scope.ReadableTenants) {
+			if hasWildcard(allTenants) {
 				orBranches = append(orBranches, "TRIM(tenant_id) != ''")
-			} else if len(scope.ReadableTenants) > 0 {
-				phs := make([]string, 0, len(scope.ReadableTenants))
-				for _, tn := range scope.ReadableTenants {
+			} else if len(allTenants) > 0 {
+				phs := make([]string, 0, len(allTenants))
+				for _, tn := range allTenants {
 					phs = append(phs, dialect.placeholder(argIdx))
 					args = append(args, strings.ToLower(strings.TrimSpace(tn)))
 					argIdx++

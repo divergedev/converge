@@ -601,6 +601,26 @@ func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
 			name: "index_gitlink_mode",
 			diff: "diff --git a/sub b/sub\nindex 1111111..2222222 160000\n--- a/sub\n+++ b/sub\n@@ -1 +1 @@\n-Subproject commit 1111111\n+Subproject commit 2222222\n",
 		},
+		{
+			name: "index_noncanonical_symlink_mode",
+			diff: "diff --git a/link b/link\nindex 1111111..2222222 0120000\n--- a/link\n+++ b/link\n@@ -1 +1 @@\n-old\n+/etc/passwd\n",
+		},
+		{
+			name: "new_file_noncanonical_symlink_mode",
+			diff: "diff --git a/link b/link\nnew file mode 0120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+/etc/passwd\n",
+		},
+		{
+			name: "index_trailing_token",
+			diff: "diff --git a/link b/link\nindex 1111111..2222222 120000 trailing\n--- a/link\n+++ b/link\n@@ -1 +1 @@\n-old\n+/etc/passwd\n",
+		},
+		{
+			name: "new_file_mode_trailing_token",
+			diff: "diff --git a/a.txt b/a.txt\nnew file mode 100644 trailing\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+hi\n",
+		},
+		{
+			name: "bare_blank_context_hunk_escape",
+			diff: "diff --git a/ok.txt b/ok.txt\n--- a/ok.txt\n+++ b/ok.txt\n@@ -1,2 +1,2 @@\n-old\n+new\n\n--- \"a/\\056gitlab-ci.yml\"\n+++ \"b/\\056gitlab-ci.yml\"\n@@ -1 +1 @@\n-a\n+b\n",
+		},
 	}
 
 	ctx := t.Context()
@@ -631,6 +651,12 @@ func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
 	valid := []byte("diff --git a/doc.md b/doc.md\nindex 1111111..2222222 100644\n--- a/doc.md\n+++ b/doc.md\n@@ -1 +1 @@\n-old\n+Binary files are not allowed\n")
 	if err := ValidateUntrustedUnifiedDiff(valid); err != nil {
 		t.Fatalf("expected valid hunk text containing 'Binary files ' to pass, got %v", err)
+	}
+
+	// Valid hunk with bare empty context line and no-newline marker must pass.
+	validBlank := []byte("diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1,2 +1,2 @@\n-old\n+new\n\n\\ No newline at end of file\n")
+	if err := ValidateUntrustedUnifiedDiff(validBlank); err != nil {
+		t.Fatalf("expected valid bare blank context hunk to pass, got %v", err)
 	}
 
 	// Copy headers must be reported by ExtractChangedFiles so protected-path checks see the destination.
@@ -673,5 +699,70 @@ func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
 		if isRemoteGitURL(local) {
 			t.Fatalf("expected isRemoteGitURL(%q)=false", local)
 		}
+	}
+}
+
+func TestLocalGitBranchPusher_RejectsOmittedModeSymlinkEdit(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	bare := filepath.Join(tmp, "bare.git")
+	work := filepath.Join(tmp, "work")
+	runCmd := func(dir string, name string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=tester",
+			"GIT_AUTHOR_EMAIL=tester@example.invalid",
+			"GIT_COMMITTER_NAME=tester",
+			"GIT_COMMITTER_EMAIL=tester@example.invalid",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %v failed: %v\n%s", name, args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	runCmd(tmp, "git", "init", "--bare", bare)
+	runCmd(tmp, "git", "clone", bare, work)
+	if err := os.Symlink("safe.txt", filepath.Join(work, "link")); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(work, "git", "add", "link")
+	runCmd(work, "git", "commit", "-m", "add symlink")
+	baseSHA := runCmd(work, "git", "rev-parse", "HEAD")
+	runCmd(work, "git", "push", "origin", "HEAD:refs/heads/main")
+
+	// Omitted-mode patch modifying the existing symlink target.
+	patch := []byte("diff --git a/link b/link\n--- a/link\n+++ b/link\n@@ -1 +1 @@\n-safe.txt\n\\ No newline at end of file\n+/etc/passwd\n\\ No newline at end of file\n")
+	if err := ValidateUntrustedUnifiedDiff(patch); err != nil {
+		t.Fatalf("expected header-only validator not to fail omitted-mode fixture, got %v", err)
+	}
+	sum := sha256.Sum256(patch)
+	insp := &PatchInspector{
+		Fetcher: stubFetcher{data: patch},
+		Pusher: &LocalGitBranchPusher{
+			RepoURLFor:  func(string) string { return bare },
+			AuthorName:  "bot",
+			AuthorEmail: "bot@example.invalid",
+		},
+	}
+	_, err := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{
+		RunID:               "r-symlink",
+		RepoPath:            "org/repo",
+		BaseSHA:             baseSHA,
+		WorkingBranch:       "fix/symlink",
+		CommitTitle:         "edit symlink",
+		PatchURI:            "mem://symlink",
+		ExpectedPatchSHA256: hex.EncodeToString(sum[:]),
+	})
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != "ERR_POLICY" || !appErr.NonRetryable() {
+		t.Fatalf("expected non-retryable ERR_POLICY rejecting staged symlink edit, got %v", err)
+	}
+	refs := runCmd(bare, "git", "for-each-ref", "refs/heads/fix/symlink")
+	if refs != "" {
+		t.Fatalf("expected branch fix/symlink not to be pushed, got %q", refs)
 	}
 }

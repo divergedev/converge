@@ -110,16 +110,25 @@ func ValidateUntrustedUnifiedDiff(diff []byte) error {
 		return nil
 	}
 
+	rawLines := bytes.Split(diff, []byte{'\n'})
+	if len(rawLines) > 0 && len(rawLines[len(rawLines)-1]) == 0 {
+		rawLines = rawLines[:len(rawLines)-1]
+	}
+
 	inHunk := false
 	oldRem, newRem := 0, 0
-	for _, rawLine := range bytes.Split(diff, []byte{'\n'}) {
+	for _, rawLine := range rawLines {
 		trimmedBytes := bytes.TrimSuffix(rawLine, []byte{'\r'})
-		if len(trimmedBytes) == 0 {
-			continue
-		}
 		line := string(trimmedBytes)
 		if inHunk {
 			switch {
+			case len(trimmedBytes) == 0:
+				oldRem--
+				newRem--
+				if oldRem <= 0 && newRem <= 0 {
+					inHunk = false
+				}
+				continue
 			case strings.HasPrefix(line, `\`):
 				continue
 			case strings.HasPrefix(line, " "):
@@ -144,6 +153,9 @@ func ValidateUntrustedUnifiedDiff(diff []byte) error {
 			default:
 				inHunk = false
 			}
+		}
+		if len(trimmedBytes) == 0 {
+			continue
 		}
 		if strings.HasPrefix(line, "@@ ") {
 			var err error
@@ -179,12 +191,8 @@ func ValidateUntrustedUnifiedDiff(diff []byte) error {
 			strings.HasPrefix(line, "new mode "),
 			strings.HasPrefix(line, "deleted file mode "),
 			strings.HasPrefix(line, "index "):
-			fields := strings.Fields(line)
-			if len(fields) > 0 {
-				mode := fields[len(fields)-1]
-				if mode == "120000" || mode == "160000" {
-					return fmt.Errorf("forbidden git mode %s in diff header", mode)
-				}
+			if err := validateDiffModeHeader(line); err != nil {
+				return err
 			}
 		case strings.HasPrefix(line, "diff --git "):
 			rest := strings.TrimPrefix(line, "diff --git ")
@@ -757,6 +765,9 @@ func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPus
 			return "", nil, fmt.Errorf("git apply: %w", err)
 		}
 	}
+	if err := validateStagedGitModes(ctx, tmpDir, authorName, authorEmail); err != nil {
+		return "", nil, err
+	}
 	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, "",
 		"-c", "user.name="+authorName,
 		"-c", "user.email="+authorEmail,
@@ -786,6 +797,77 @@ func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPus
 		}
 	}
 	return strings.TrimSpace(out), cumulative, nil
+}
+
+func validateDiffModeHeader(line string) error {
+	if rest, ok := strings.CutPrefix(line, "index "); ok {
+		fields := strings.Fields(rest)
+		if len(fields) != 1 && len(fields) != 2 {
+			return errors.New("malformed index header in diff")
+		}
+		if len(fields) == 2 {
+			return validateRegularFileMode(fields[1])
+		}
+		return nil
+	}
+	for _, prefix := range []string{"new file mode ", "old mode ", "new mode ", "deleted file mode "} {
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
+			fields := strings.Fields(rest)
+			if len(fields) != 1 {
+				return errors.New("malformed mode header in diff")
+			}
+			return validateRegularFileMode(fields[0])
+		}
+	}
+	return nil
+}
+
+func validateRegularFileMode(raw string) error {
+	modeVal, err := strconv.ParseUint(raw, 8, 32)
+	if err != nil {
+		return errors.New("invalid octal git mode in diff header")
+	}
+	if (modeVal & 0o170000) != 0o100000 {
+		return errors.New("forbidden git mode in diff header")
+	}
+	return nil
+}
+
+func validateStagedGitModes(ctx context.Context, dir, authorName, authorEmail string) error {
+	out, err := runGitOutput(ctx, dir, authorName, authorEmail, "", "diff", "--cached", "--raw", "-z")
+	if err != nil {
+		return fmt.Errorf("git diff --cached --raw: %w", err)
+	}
+	tokens := strings.Split(out, "\x00")
+	for i := 0; i < len(tokens); i++ {
+		hdr := tokens[i]
+		if hdr == "" {
+			continue
+		}
+		if !strings.HasPrefix(hdr, ":") {
+			return temporal.NewNonRetryableApplicationError("malformed staged git diff mode record", "ERR_POLICY", nil)
+		}
+		fields := strings.Fields(hdr[1:])
+		if len(fields) < 5 {
+			return temporal.NewNonRetryableApplicationError("malformed staged git diff mode record", "ERR_POLICY", nil)
+		}
+		for _, modeStr := range fields[:2] {
+			modeVal, parseErr := strconv.ParseUint(modeStr, 8, 32)
+			if parseErr != nil {
+				return temporal.NewNonRetryableApplicationError("invalid octal mode in staged git diff", "ERR_POLICY", nil)
+			}
+			if modeVal != 0 && (modeVal&0o170000) != 0o100000 {
+				return temporal.NewNonRetryableApplicationError("staged diff modifies forbidden git mode (symlink or gitlink)", "ERR_POLICY", nil)
+			}
+		}
+		status := fields[4]
+		if strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C") {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	return nil
 }
 
 func isRemoteGitURL(raw string) bool {
