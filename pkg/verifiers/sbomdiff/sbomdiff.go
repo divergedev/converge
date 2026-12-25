@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -49,7 +50,10 @@ func (s *BlobSource) LoadComponents(ctx context.Context, repoPath, ref string) (
 	for _, file := range files {
 		raw, err := s.Reader.GetFileAtRef(ctx, repoPath, ref, file)
 		if err != nil {
-			continue
+			if errors.Is(err, converge.ErrBlobNotFound) {
+				continue
+			}
+			return nil, fmt.Errorf("sbomdiff: read %s at %s: %w", file, ref, err)
 		}
 		base := strings.ToLower(path.Base(file))
 		switch {

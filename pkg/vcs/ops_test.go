@@ -2,6 +2,7 @@ package vcs
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/converge"
 )
 
 func TestGitLabOps_RebaseRevertStickyAndSweep(t *testing.T) {
@@ -640,4 +642,89 @@ func TestGitHubHydrateExternalChange(t *testing.T) {
 	if len(details.CommitAuthors) != 1 || details.CommitAuthors[0] != "dependabot[bot]" {
 		t.Fatalf("unexpected CommitAuthors: %v", details.CommitAuthors)
 	}
+}
+
+func TestGetFileAtRef_WrapsNotFoundOnly(t *testing.T) {
+	t.Run("gitlab", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/org/svc/repository/files/missing.mod/raw":
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"404 File Not Found"}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/org/svc/repository/files/boom.mod/raw":
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"boom"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		gl, err := NewGitLabProvider(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = gl.GetFileAtRef(t.Context(), "org/svc", "main", "missing.mod")
+		if !errors.Is(err, converge.ErrBlobNotFound) {
+			t.Fatalf("expected 404 to wrap converge.ErrBlobNotFound, got %v", err)
+		}
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected APIError 404 preserved, got %v", err)
+		}
+
+		_, err = gl.GetFileAtRef(t.Context(), "org/svc", "main", "boom.mod")
+		if err == nil || errors.Is(err, converge.ErrBlobNotFound) {
+			t.Fatalf("expected 500 not to wrap converge.ErrBlobNotFound, got %v", err)
+		}
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("expected APIError 500, got %v", err)
+		}
+	})
+
+	t.Run("github", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/contents/go.mod":
+				_, _ = w.Write([]byte("module example.com/gh\n"))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/contents/missing.mod":
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/contents/boom.mod":
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"boom"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		gh, err := NewGitHubProvider(GitHubConfig{BaseURL: srv.URL, Token: "gh-tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data, err := gh.GetFileAtRef(t.Context(), "org/svc", "main", "go.mod")
+		if err != nil || string(data) != "module example.com/gh\n" {
+			t.Fatalf("unexpected 200 body=%q err=%v", string(data), err)
+		}
+
+		_, err = gh.GetFileAtRef(t.Context(), "org/svc", "main", "missing.mod")
+		if !errors.Is(err, converge.ErrBlobNotFound) {
+			t.Fatalf("expected 404 to wrap converge.ErrBlobNotFound, got %v", err)
+		}
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected APIError 404 preserved, got %v", err)
+		}
+
+		_, err = gh.GetFileAtRef(t.Context(), "org/svc", "main", "boom.mod")
+		if err == nil || errors.Is(err, converge.ErrBlobNotFound) {
+			t.Fatalf("expected 500 not to wrap converge.ErrBlobNotFound, got %v", err)
+		}
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("expected APIError 500, got %v", err)
+		}
+	})
 }

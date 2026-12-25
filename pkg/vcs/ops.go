@@ -324,7 +324,11 @@ func (g *GitLabProvider) GetFileAtRef(ctx context.Context, repoPath, ref, filePa
 		return nil, err
 	}
 	endpoint := g.projectAPI(repoPath, "/repository/files/"+url.PathEscape(cleanPath)+"/raw?ref="+url.QueryEscape(cleanRef))
-	return doRawRequest(ctx, g.client, "gitlab", endpoint, g.headers(), defaultMaxBlobReadBytes)
+	data, err := doRawRequest(ctx, g.client, "gitlab", endpoint, g.headers(), defaultMaxBlobReadBytes)
+	if err != nil {
+		return nil, wrapBlobNotFound(err)
+	}
+	return data, nil
 }
 
 // ApproveChange approves a GitLab merge request pinned to headSHA when provided.
@@ -847,7 +851,19 @@ func (g *GitHubProvider) GetFileAtRef(ctx context.Context, repoPath, ref, filePa
 	endpoint := g.repoAPI(repoPath, "/contents/"+strings.Join(parts, "/")+"?ref="+url.QueryEscape(cleanRef))
 	hdrs := g.headers()
 	hdrs["Accept"] = "application/vnd.github.raw+json"
-	return doRawRequest(ctx, g.client, "github", endpoint, hdrs, defaultMaxBlobReadBytes)
+	data, err := doRawRequest(ctx, g.client, "github", endpoint, hdrs, defaultMaxBlobReadBytes)
+	if err != nil {
+		return nil, wrapBlobNotFound(err)
+	}
+	return data, nil
+}
+
+func wrapBlobNotFound(err error) error {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("%w: %w", converge.ErrBlobNotFound, err)
+	}
+	return err
 }
 
 // ApproveChange submits an APPROVE review on a GitHub pull request pinned to headSHA when provided.
