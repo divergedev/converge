@@ -993,6 +993,13 @@ func (s *Server) LegacyWorkOrderHandler() http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed json"})
 			return
 		}
+		if (req.Fleet != nil && req.Fleet.ChildRouter != nil) || (req.Factory != nil && req.Factory.ChildRouter != nil) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error":   "child_router_not_allowed",
+				"message": "childRouter is not permitted on API submissions",
+			})
+			return
+		}
 
 		s.applySubmitDefaults(&req)
 		order, err := extractWorkOrder(req)

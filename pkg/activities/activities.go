@@ -176,6 +176,9 @@ type Activities struct {
 	MissionIndex             index.MissionIndex
 	MissionStream            index.MissionStreamBroker
 	Milestones               MilestoneNotifier
+	SandboxPoolSelector      converge.SandboxPoolSelector
+	TeamWIPCapResolver       converge.TeamWIPCapResolver
+	TrainLifecycleHook       converge.TrainLifecycleHook
 	Verifiers                []converge.ProofVerifier
 	ScopeExceptions          []converge.ScopeExceptionEvaluator
 	SoakVerifiers            []converge.SoakVerifier
@@ -905,4 +908,63 @@ func (a *Activities) ReplaceBranchWithLease(ctx context.Context, req ReplaceBran
 		return "", temporal.NewNonRetryableApplicationError("branch replacer not configured", "ERR_UNSUPPORTED", nil)
 	}
 	return replacer.ReplaceBranchWithLease(ctx, req.RepoPath, req.Branch, req.ExpectedHeadSHA, req.BaseSHA, req.PatchURI, req.PatchSHA256)
+}
+
+// SelectSandboxPoolRequest identifies the repository and optional base SHA for pool selection.
+type SelectSandboxPoolRequest struct {
+	RepoPath string `json:"repoPath"`
+	BaseSHA  string `json:"baseSha,omitempty"`
+}
+
+// SelectSandboxPool resolves an optional sandbox pool reference (returns "" when unconfigured).
+func (a *Activities) SelectSandboxPool(ctx context.Context, req SelectSandboxPoolRequest) (string, error) {
+	if a.SandboxPoolSelector == nil {
+		return "", nil
+	}
+	return a.SandboxPoolSelector.SelectPool(ctx, req.RepoPath, req.BaseSHA)
+}
+
+// ResolveTeamWIPCapRequest scopes dynamic WIP cap resolution by team.
+type ResolveTeamWIPCapRequest struct {
+	Team string `json:"team"`
+}
+
+// ResolveTeamWIPCap resolves an optional team-specific human review WIP cap (returns 0 when unconfigured).
+func (a *Activities) ResolveTeamWIPCap(ctx context.Context, req ResolveTeamWIPCapRequest) (int, error) {
+	if a.TeamWIPCapResolver == nil {
+		return 0, nil
+	}
+	return a.TeamWIPCapResolver.ResolveWIPCap(ctx, req.Team)
+}
+
+// TrainBeforeStep invokes TrainLifecycleHook.BeforeStep (no-op when unconfigured).
+func (a *Activities) TrainBeforeStep(ctx context.Context, req converge.TrainStepHookRequest) (converge.TrainStepHookResult, error) {
+	if a.TrainLifecycleHook == nil {
+		return converge.TrainStepHookResult{}, nil
+	}
+	return a.TrainLifecycleHook.BeforeStep(ctx, req)
+}
+
+// TrainAfterStep invokes TrainLifecycleHook.AfterStep (no-op when unconfigured).
+func (a *Activities) TrainAfterStep(ctx context.Context, req converge.TrainStepHookRequest) (converge.TrainStepHookResult, error) {
+	if a.TrainLifecycleHook == nil {
+		return converge.TrainStepHookResult{}, nil
+	}
+	return a.TrainLifecycleHook.AfterStep(ctx, req)
+}
+
+// TrainOnPause invokes TrainLifecycleHook.OnPause (no-op when unconfigured).
+func (a *Activities) TrainOnPause(ctx context.Context, req converge.TrainStepHookRequest) error {
+	if a.TrainLifecycleHook == nil {
+		return nil
+	}
+	return a.TrainLifecycleHook.OnPause(ctx, req)
+}
+
+// TrainOnComplete invokes TrainLifecycleHook.OnComplete (no-op when unconfigured).
+func (a *Activities) TrainOnComplete(ctx context.Context, req converge.TrainStepHookRequest) error {
+	if a.TrainLifecycleHook == nil {
+		return nil
+	}
+	return a.TrainLifecycleHook.OnComplete(ctx, req)
 }

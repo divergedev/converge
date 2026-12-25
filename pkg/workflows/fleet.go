@@ -20,17 +20,34 @@ const (
 	defaultWaveConcurrency     = 6
 	defaultMaxWaveFailPercent  = 15
 	defaultMaxOpenHumanReviews = 5
+
+	extensionHookStartToCloseTimeout    = 5 * time.Second
+	extensionHookScheduleToCloseTimeout = 10 * time.Second
+	extensionHookMaxAttempts            = 2
 )
+
+// extensionHookContext bounds optional extension hook calls so slow or failing
+// adapters fall back promptly without stalling wave dispatch or control signals.
+func extensionHookContext(ctx workflow.Context) workflow.Context {
+	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout:    extensionHookStartToCloseTimeout,
+		ScheduleToCloseTimeout: extensionHookScheduleToCloseTimeout,
+		RetryPolicy: &temporal.RetryPolicy{
+			MaximumAttempts: extensionHookMaxAttempts,
+		},
+	})
+}
 
 // FleetRolloutInput configures a staged canary fleet rollout across a team's repositories.
 type FleetRolloutInput struct {
-	Order               converge.WorkOrder `json:"order"`
-	CodemodOnly         bool               `json:"codemodOnly"`
-	Command             string             `json:"command,omitempty"`
-	Model               string             `json:"model,omitempty"`
-	Concurrency         int                `json:"concurrency,omitempty"`
-	MaxWaveFailPercent  int                `json:"maxWaveFailPercent,omitempty"`
-	MaxOpenHumanReviews int                `json:"maxOpenHumanReviews,omitempty"`
+	Order               converge.WorkOrder        `json:"order"`
+	CodemodOnly         bool                      `json:"codemodOnly"`
+	Command             string                    `json:"command,omitempty"`
+	Model               string                    `json:"model,omitempty"`
+	Concurrency         int                       `json:"concurrency,omitempty"`
+	MaxWaveFailPercent  int                       `json:"maxWaveFailPercent,omitempty"`
+	MaxOpenHumanReviews int                       `json:"maxOpenHumanReviews,omitempty"`
+	ChildRouter         *converge.ChildTaskRouter `json:"childRouter,omitempty"`
 }
 
 // FleetRolloutResult summarizes wave outcomes and any consolidated failure digest issue.
@@ -49,6 +66,7 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 	shortCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 30 * time.Second,
 	})
+	extCtx := extensionHookContext(ctx)
 
 	if workflow.GetVersion(ctx, "fleet-rollout-data-region", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
 		if region := strings.TrimSpace(in.Order.DataRegion); region != "" {
@@ -78,9 +96,18 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 	if maxFailPct <= 0 {
 		maxFailPct = defaultMaxWaveFailPercent
 	}
+	hooksEnabled := workflow.GetVersion(ctx, "rollout-extension-hooks-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion
 	wipCap := in.MaxOpenHumanReviews
 	if wipCap <= 0 {
 		wipCap = defaultMaxOpenHumanReviews
+		if hooksEnabled {
+			var resolvedCap int
+			if err := workflow.ExecuteActivity(extCtx, actRef.ResolveTeamWIPCap, activities.ResolveTeamWIPCapRequest{
+				Team: in.Order.Team,
+			}).Get(ctx, &resolvedCap); err == nil && resolvedCap > 0 {
+				wipCap = resolvedCap
+			}
+		}
 	}
 
 	snap := RolloutStateSnapshot{
@@ -181,9 +208,9 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 			waveFailures []activities.WaveFailureItem
 		)
 		if !liveControl {
-			waveResults, waveFailures = runWaveBatch(ctx, in, waveRepos, concurrency)
+			waveResults, waveFailures = runWaveBatch(ctx, extCtx, actRef, in, waveRepos, concurrency, hooksEnabled)
 		} else {
-			waveResults, waveFailures = runWaveBatchControlled(ctx, in, waveRepos, concurrency, &snap, &rolloutAborted, &rolloutFrozen, rolloutPauseCh, rolloutResumeCh, rolloutAbortCh)
+			waveResults, waveFailures = runWaveBatchControlled(ctx, extCtx, actRef, in, waveRepos, concurrency, hooksEnabled, &snap, &rolloutAborted, &rolloutFrozen, rolloutPauseCh, rolloutResumeCh, rolloutAbortCh)
 		}
 		for _, r := range waveResults {
 			snap.Completed++
@@ -227,7 +254,40 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 	return out, nil
 }
 
-func runWaveBatch(ctx workflow.Context, in FleetRolloutInput, waveRepos []string, concurrency int) ([]RepoTaskResult, []activities.WaveFailureItem) {
+func resolveChildTaskTarget(router *converge.ChildTaskRouter, defaultID string) (workflowType any, workflowID string) {
+	workflowType = RepoTaskWorkflow
+	workflowID = defaultID
+	if router == nil {
+		return workflowType, workflowID
+	}
+	if wt := strings.TrimSpace(router.WorkflowType); wt != "" {
+		workflowType = wt
+	}
+	if prefix := strings.TrimSpace(router.IDPrefix); prefix != "" {
+		workflowID = prefix + defaultID
+	}
+	return workflowType, workflowID
+}
+
+func mergePromptContext(parts ...string) string {
+	var nonEmpty []string
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			nonEmpty = append(nonEmpty, trimmed)
+		}
+	}
+	return strings.Join(nonEmpty, "\n\n")
+}
+
+func runWaveBatch(
+	ctx workflow.Context,
+	extCtx workflow.Context,
+	actRef *activities.Activities,
+	in FleetRolloutInput,
+	waveRepos []string,
+	concurrency int,
+	hooksEnabled bool,
+) ([]RepoTaskResult, []activities.WaveFailureItem) {
 	results := make([]RepoTaskResult, 0, len(waveRepos))
 	var failures []activities.WaveFailureItem
 
@@ -246,18 +306,30 @@ func runWaveBatch(ctx workflow.Context, in FleetRolloutInput, waveRepos []string
 			subOrder.TargetRepos = []string{repo}
 			subOrders[i] = subOrder
 
+			var poolRef string
+			if hooksEnabled {
+				var selected string
+				if err := workflow.ExecuteActivity(extCtx, actRef.SelectSandboxPool, activities.SelectSandboxPoolRequest{
+					RepoPath: repo,
+				}).Get(ctx, &selected); err == nil {
+					poolRef = strings.TrimSpace(selected)
+				}
+			}
+
+			childType, childID := resolveChildTaskTarget(in.ChildRouter, subOrder.RunID)
 			cwo := workflow.ChildWorkflowOptions{
-				WorkflowID:        subOrder.RunID,
+				WorkflowID:        childID,
 				ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 			}
 			cCtx := workflow.WithChildOptions(ctx, cwo)
-			futures[i] = workflow.ExecuteChildWorkflow(cCtx, RepoTaskWorkflow, RepoTaskInput{
-				Order:         subOrder,
-				RepoPath:      repo,
-				EffectiveTier: converge.AutonomyTier0Automated,
-				CodemodOnly:   in.CodemodOnly,
-				Command:       in.Command,
-				Model:         in.Model,
+			futures[i] = workflow.ExecuteChildWorkflow(cCtx, childType, RepoTaskInput{
+				Order:          subOrder,
+				RepoPath:       repo,
+				EffectiveTier:  converge.AutonomyTier0Automated,
+				CodemodOnly:    in.CodemodOnly,
+				Command:        in.Command,
+				Model:          in.Model,
+				SandboxPoolRef: poolRef,
 			})
 		}
 
@@ -292,9 +364,12 @@ func runWaveBatch(ctx workflow.Context, in FleetRolloutInput, waveRepos []string
 
 func runWaveBatchControlled(
 	ctx workflow.Context,
+	extCtx workflow.Context,
+	actRef *activities.Activities,
 	in FleetRolloutInput,
 	waveRepos []string,
 	concurrency int,
+	hooksEnabled bool,
 	snap *RolloutStateSnapshot,
 	rolloutAborted *bool,
 	rolloutFrozen *bool,
@@ -333,6 +408,7 @@ func runWaveBatchControlled(
 
 		futures := make([]workflow.ChildWorkflowFuture, len(chunk))
 		subOrders := make([]converge.WorkOrder, len(chunk))
+		childIDs := make([]string, len(chunk))
 		settled := make([]bool, len(chunk))
 		for i, repo := range chunk {
 			subOrder := in.Order
@@ -340,18 +416,31 @@ func runWaveBatchControlled(
 			subOrder.TargetRepos = []string{repo}
 			subOrders[i] = subOrder
 
+			var poolRef string
+			if hooksEnabled {
+				var selected string
+				if err := workflow.ExecuteActivity(extCtx, actRef.SelectSandboxPool, activities.SelectSandboxPoolRequest{
+					RepoPath: repo,
+				}).Get(ctx, &selected); err == nil {
+					poolRef = strings.TrimSpace(selected)
+				}
+			}
+
+			childType, childID := resolveChildTaskTarget(in.ChildRouter, subOrder.RunID)
+			childIDs[i] = childID
 			cwo := workflow.ChildWorkflowOptions{
-				WorkflowID:        subOrder.RunID,
+				WorkflowID:        childID,
 				ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 			}
 			cCtx := workflow.WithChildOptions(ctx, cwo)
-			futures[i] = workflow.ExecuteChildWorkflow(cCtx, RepoTaskWorkflow, RepoTaskInput{
-				Order:         subOrder,
-				RepoPath:      repo,
-				EffectiveTier: converge.AutonomyTier0Automated,
-				CodemodOnly:   in.CodemodOnly,
-				Command:       in.Command,
-				Model:         in.Model,
+			futures[i] = workflow.ExecuteChildWorkflow(cCtx, childType, RepoTaskInput{
+				Order:          subOrder,
+				RepoPath:       repo,
+				EffectiveTier:  converge.AutonomyTier0Automated,
+				CodemodOnly:    in.CodemodOnly,
+				Command:        in.Command,
+				Model:          in.Model,
+				SandboxPoolRef: poolRef,
 			})
 		}
 
@@ -396,7 +485,7 @@ func runWaveBatchControlled(
 					*rolloutFrozen = true
 					for i := range futures {
 						if !settled[i] {
-							_ = workflow.SignalExternalWorkflow(ctx, subOrders[i].RunID, "", SignalTaskPause, PauseSignal{
+							_ = workflow.SignalExternalWorkflow(ctx, childIDs[i], "", SignalTaskPause, PauseSignal{
 								Reason: sig.Reason,
 								Actor:  sig.Actor,
 							}).Get(ctx, nil)
@@ -412,7 +501,7 @@ func runWaveBatchControlled(
 					*rolloutFrozen = false
 					for i := range futures {
 						if !settled[i] {
-							_ = workflow.SignalExternalWorkflow(ctx, subOrders[i].RunID, "", SignalTaskResume, ResumeSignal{
+							_ = workflow.SignalExternalWorkflow(ctx, childIDs[i], "", SignalTaskResume, ResumeSignal{
 								Reason: sig.Reason,
 								Actor:  sig.Actor,
 							}).Get(ctx, nil)
@@ -429,7 +518,7 @@ func runWaveBatchControlled(
 					snap.HaltedReason = "operator_abort"
 					for i := range futures {
 						if !settled[i] {
-							_ = workflow.SignalExternalWorkflow(ctx, subOrders[i].RunID, "", SignalAbort, AbortSignal{
+							_ = workflow.SignalExternalWorkflow(ctx, childIDs[i], "", SignalAbort, AbortSignal{
 								Reason: sig.Reason,
 								Actor:  sig.Actor,
 							}).Get(ctx, nil)
@@ -518,16 +607,17 @@ const DefaultFactoryRunConcurrency = 6
 
 // FactoryRunInput describes a dependency-ordered multi-repo ExecutionPlan run.
 type FactoryRunInput struct {
-	Order              converge.WorkOrder    `json:"order"`
-	EffectiveTier      converge.AutonomyTier `json:"effectiveTier"`
-	Steps              []converge.RepoStep   `json:"steps"`
-	CodemodOnly        bool                  `json:"codemodOnly"`
-	Command            string                `json:"command,omitempty"`
-	Model              string                `json:"model,omitempty"`
-	Concurrency        int                   `json:"concurrency,omitempty"`
-	TrainMode          string                `json:"trainMode,omitempty"`
-	StepPromptContexts map[string]string     `json:"stepPromptContexts,omitempty"`
-	TaskQueues         TaskQueues            `json:"taskQueues,omitempty"`
+	Order              converge.WorkOrder        `json:"order"`
+	EffectiveTier      converge.AutonomyTier     `json:"effectiveTier"`
+	Steps              []converge.RepoStep       `json:"steps"`
+	CodemodOnly        bool                      `json:"codemodOnly"`
+	Command            string                    `json:"command,omitempty"`
+	Model              string                    `json:"model,omitempty"`
+	Concurrency        int                       `json:"concurrency,omitempty"`
+	TrainMode          string                    `json:"trainMode,omitempty"`
+	StepPromptContexts map[string]string         `json:"stepPromptContexts,omitempty"`
+	TaskQueues         TaskQueues                `json:"taskQueues,omitempty"`
+	ChildRouter        *converge.ChildTaskRouter `json:"childRouter,omitempty"`
 }
 
 // FactoryRunResult summarizes a DAG execution, including cancelled downstream steps if an upstream failed.
@@ -559,6 +649,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 	shortCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 30 * time.Second,
 	})
+	extCtx := extensionHookContext(ctx)
 
 	if workflow.GetVersion(ctx, "factory-run-data-region", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
 		if region := strings.TrimSpace(in.Order.DataRegion); region != "" {
@@ -573,11 +664,13 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 	repoOutcome := make(map[string]string, len(in.Steps))
 	repoChangeRef := make(map[string]string, len(in.Steps))
 	repoHeadSHA := make(map[string]string, len(in.Steps))
+	downstreamPromptContexts := make(map[string]string, len(in.Steps))
 	var results []RepoTaskResult
 	batchVersion := workflow.GetVersion(ctx, "factory-run-concurrency-batching", workflow.DefaultVersion, 1)
 	draftTrainVersion := workflow.GetVersion(ctx, "factory-run-draft-train", workflow.DefaultVersion, 1)
 	rolloutControlVer := workflow.GetVersion(ctx, "rollout-live-control-v1", workflow.DefaultVersion, 1)
 	liveControl := rolloutControlVer != workflow.DefaultVersion
+	hooksEnabled := workflow.GetVersion(ctx, "rollout-extension-hooks-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion
 	var (
 		rolloutPauseCh  workflow.ReceiveChannel
 		rolloutResumeCh workflow.ReceiveChannel
@@ -604,6 +697,17 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 	waitIfFactoryPaused := func() {
 		if !liveControl || !snap.Paused || rolloutAborted {
 			return
+		}
+		if hooksEnabled {
+			_ = workflow.ExecuteActivity(extCtx, actRef.TrainOnPause, converge.TrainStepHookRequest{
+				RunID:      in.Order.RunID,
+				Team:       in.Order.Team,
+				TrainMode:  in.TrainMode,
+				Completed:  snap.Completed,
+				Failed:     snap.Failed,
+				Cancelled:  snap.Cancelled,
+				TotalRepos: snap.TotalRepos,
+			}).Get(ctx, nil)
 		}
 		for snap.Paused && !rolloutAborted {
 			sel := workflow.NewSelector(ctx)
@@ -714,6 +818,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 
 			futures := make([]workflow.ChildWorkflowFuture, len(batch))
 			subOrders := make([]converge.WorkOrder, len(batch))
+			childIDs := make([]string, len(batch))
 			upstreamSnapshot := make(map[string]map[string]string, len(batch))
 			for i, step := range batch {
 				subOrder := in.Order
@@ -728,24 +833,67 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 					upstreamSnapshot[step.RepoPath] = depSHAs
 				}
 
-				cwo := workflow.ChildWorkflowOptions{
-					WorkflowID:        subOrder.RunID,
-					ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
-				}
-				cCtx := workflow.WithChildOptions(ctx, cwo)
 				var dependsOnChanges []string
 				var extraPromptContext string
 				if draftTrainVersion != workflow.DefaultVersion {
 					dependsOnChanges = buildDependsOnChanges(step.DependsOn, repoChangeRef)
 					extraPromptContext = in.StepPromptContexts[step.RepoPath]
 				}
-				futures[i] = workflow.ExecuteChildWorkflow(cCtx, RepoTaskWorkflow, RepoTaskInput{
+				var poolRef string
+				if hooksEnabled {
+					sortedDeps := append([]string(nil), step.DependsOn...)
+					sort.Strings(sortedDeps)
+					promptParts := []string{extraPromptContext}
+					for _, dep := range sortedDeps {
+						if propagated := downstreamPromptContexts[dep]; propagated != "" {
+							promptParts = append(promptParts, propagated)
+						}
+					}
+					extraPromptContext = mergePromptContext(promptParts...)
+
+					var selected string
+					if err := workflow.ExecuteActivity(extCtx, actRef.SelectSandboxPool, activities.SelectSandboxPoolRequest{
+						RepoPath: step.RepoPath,
+						BaseSHA:  repoHeadSHA[step.RepoPath],
+					}).Get(ctx, &selected); err == nil {
+						poolRef = strings.TrimSpace(selected)
+					}
+
+					var beforeRes converge.TrainStepHookResult
+					if err := workflow.ExecuteActivity(extCtx, actRef.TrainBeforeStep, converge.TrainStepHookRequest{
+						RunID:         subOrder.RunID,
+						Team:          in.Order.Team,
+						RepoPath:      step.RepoPath,
+						TrainMode:     in.TrainMode,
+						DependsOn:     sortedDeps,
+						PromptContext: extraPromptContext,
+						Completed:     snap.Completed,
+						Failed:        snap.Failed,
+						Cancelled:     snap.Cancelled,
+						TotalRepos:    snap.TotalRepos,
+					}).Get(ctx, &beforeRes); err == nil {
+						extraPromptContext = mergePromptContext(extraPromptContext, beforeRes.ExtraPromptContext)
+						if overridePool := strings.TrimSpace(beforeRes.SandboxPoolRef); overridePool != "" {
+							poolRef = overridePool
+						}
+					}
+				}
+
+				childType, childID := resolveChildTaskTarget(in.ChildRouter, subOrder.RunID)
+				childIDs[i] = childID
+				cwo := workflow.ChildWorkflowOptions{
+					WorkflowID:        childID,
+					ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+				}
+				cCtx := workflow.WithChildOptions(ctx, cwo)
+				futures[i] = workflow.ExecuteChildWorkflow(cCtx, childType, RepoTaskInput{
 					Order:              subOrder,
 					RepoPath:           step.RepoPath,
 					EffectiveTier:      in.EffectiveTier,
 					CodemodOnly:        in.CodemodOnly,
 					Command:            in.Command,
 					Model:              in.Model,
+					SandboxPoolRef:     poolRef,
 					DependsOnChanges:   dependsOnChanges,
 					ExtraPromptContext: extraPromptContext,
 					TaskQueues:         in.TaskQueues,
@@ -754,6 +902,33 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 
 			recordChild := func(idx int, r RepoTaskResult, childErr error) {
 				repo := batch[idx].RepoPath
+				callAfterStep := func(outcome, changeID, headSHA, reason string) {
+					if !hooksEnabled {
+						return
+					}
+					sortedDeps := append([]string(nil), batch[idx].DependsOn...)
+					sort.Strings(sortedDeps)
+					var afterRes converge.TrainStepHookResult
+					if err := workflow.ExecuteActivity(extCtx, actRef.TrainAfterStep, converge.TrainStepHookRequest{
+						RunID:      subOrders[idx].RunID,
+						Team:       in.Order.Team,
+						RepoPath:   repo,
+						TrainMode:  in.TrainMode,
+						DependsOn:  sortedDeps,
+						Outcome:    outcome,
+						ChangeID:   changeID,
+						HeadSHA:    headSHA,
+						Reason:     reason,
+						Completed:  snap.Completed,
+						Failed:     snap.Failed,
+						Cancelled:  snap.Cancelled,
+						TotalRepos: snap.TotalRepos,
+					}).Get(ctx, &afterRes); err == nil {
+						if propagated := strings.TrimSpace(afterRes.DownstreamPromptContext); propagated != "" {
+							downstreamPromptContexts[repo] = propagated
+						}
+					}
+				}
 				if childErr != nil {
 					repoOutcome[repo] = "FAILED"
 					snap.Completed++
@@ -764,6 +939,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 						Outcome:  "FAILED",
 						Reason:   childErr.Error(),
 					})
+					callAfterStep("FAILED", "", "", childErr.Error())
 					return
 				}
 				repoOutcome[repo] = r.Outcome
@@ -805,6 +981,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 					snap.Failed++
 				}
 				results = append(results, r)
+				callAfterStep(r.Outcome, r.ChangeID, r.HeadSHA, r.Reason)
 			}
 
 			if !liveControl {
@@ -844,7 +1021,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 						rolloutFrozen = true
 						for i := range futures {
 							if !settled[i] {
-								_ = workflow.SignalExternalWorkflow(ctx, subOrders[i].RunID, "", SignalTaskPause, PauseSignal{
+								_ = workflow.SignalExternalWorkflow(ctx, childIDs[i], "", SignalTaskPause, PauseSignal{
 									Reason: sig.Reason,
 									Actor:  sig.Actor,
 								}).Get(ctx, nil)
@@ -860,7 +1037,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 						rolloutFrozen = false
 						for i := range futures {
 							if !settled[i] {
-								_ = workflow.SignalExternalWorkflow(ctx, subOrders[i].RunID, "", SignalTaskResume, ResumeSignal{
+								_ = workflow.SignalExternalWorkflow(ctx, childIDs[i], "", SignalTaskResume, ResumeSignal{
 									Reason: sig.Reason,
 									Actor:  sig.Actor,
 								}).Get(ctx, nil)
@@ -877,7 +1054,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 						snap.HaltedReason = "operator_abort"
 						for i := range futures {
 							if !settled[i] {
-								_ = workflow.SignalExternalWorkflow(ctx, subOrders[i].RunID, "", SignalAbort, AbortSignal{
+								_ = workflow.SignalExternalWorkflow(ctx, childIDs[i], "", SignalAbort, AbortSignal{
 									Reason: sig.Reason,
 									Actor:  sig.Actor,
 								}).Get(ctx, nil)
@@ -894,6 +1071,19 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 				break
 			}
 		}
+	}
+
+	if hooksEnabled {
+		_ = workflow.ExecuteActivity(extCtx, actRef.TrainOnComplete, converge.TrainStepHookRequest{
+			RunID:      in.Order.RunID,
+			Team:       in.Order.Team,
+			TrainMode:  in.TrainMode,
+			Reason:     snap.HaltedReason,
+			Completed:  snap.Completed,
+			Failed:     snap.Failed,
+			Cancelled:  snap.Cancelled,
+			TotalRepos: snap.TotalRepos,
+		}).Get(ctx, nil)
 	}
 
 	return FactoryRunResult{

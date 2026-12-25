@@ -248,3 +248,58 @@ type ExternalChangeDetails struct {
 type ExternalChangeHydrator interface {
 	HydrateExternalChange(ctx context.Context, repoPath, changeID string) (ExternalChangeDetails, error)
 }
+
+// ChildTaskRouter overrides the child workflow type name and optional ID prefix
+// used when orchestrators dispatch per-repository tasks.
+//
+// Callers configuring WorkflowType must ensure the replacement workflow accepts
+// the same input/result schema and honors the orchestrator's live-control
+// signal contract (pause, resume, and abort external signals sent to the
+// routed child workflow ID).
+type ChildTaskRouter struct {
+	WorkflowType string `json:"workflowType,omitempty"`
+	IDPrefix     string `json:"idPrefix,omitempty"`
+}
+
+// SandboxPoolSelector selects an isolated sandbox pool reference for a repository and base commit.
+type SandboxPoolSelector interface {
+	SelectPool(ctx context.Context, repoPath, baseSHA string) (string, error)
+}
+
+// TeamWIPCapResolver resolves a team-specific maximum open human review WIP cap.
+type TeamWIPCapResolver interface {
+	ResolveWIPCap(ctx context.Context, team string) (int, error)
+}
+
+// TrainStepHookRequest supplies bounded metadata to TrainLifecycleHook callbacks.
+type TrainStepHookRequest struct {
+	RunID         string   `json:"runId"`
+	Team          string   `json:"team,omitempty"`
+	RepoPath      string   `json:"repoPath,omitempty"`
+	TrainMode     string   `json:"trainMode,omitempty"`
+	DependsOn     []string `json:"dependsOn,omitempty"`
+	Outcome       string   `json:"outcome,omitempty"`
+	ChangeID      string   `json:"changeId,omitempty"`
+	HeadSHA       string   `json:"headSha,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	PromptContext string   `json:"promptContext,omitempty"`
+	Completed     int      `json:"completed,omitempty"`
+	Failed        int      `json:"failed,omitempty"`
+	Cancelled     int      `json:"cancelled,omitempty"`
+	TotalRepos    int      `json:"totalRepos,omitempty"`
+}
+
+// TrainStepHookResult carries optional overrides and context propagation returned by train hooks.
+type TrainStepHookResult struct {
+	SandboxPoolRef          string `json:"sandboxPoolRef,omitempty"`
+	ExtraPromptContext      string `json:"extraPromptContext,omitempty"`
+	DownstreamPromptContext string `json:"downstreamPromptContext,omitempty"`
+}
+
+// TrainLifecycleHook receives optional lifecycle callbacks during multi-repo train execution.
+type TrainLifecycleHook interface {
+	BeforeStep(ctx context.Context, req TrainStepHookRequest) (TrainStepHookResult, error)
+	AfterStep(ctx context.Context, req TrainStepHookRequest) (TrainStepHookResult, error)
+	OnPause(ctx context.Context, req TrainStepHookRequest) error
+	OnComplete(ctx context.Context, req TrainStepHookRequest) error
+}

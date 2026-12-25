@@ -1141,6 +1141,48 @@ repos:
 	if legacyResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden on legacy factory targeting octane repo, got %d", legacyResp.StatusCode)
 	}
+
+	// 6. Legacy /api/v1/workorders rejects untrusted childRouter overrides on fleet and factory payloads.
+	for _, tc := range []struct {
+		name string
+		body SubmitRequest
+	}{
+		{
+			name: "fleet",
+			body: SubmitRequest{
+				Kind: "fleet",
+				Fleet: &workflows.FleetRolloutInput{
+					Order:       converge.WorkOrder{RunID: "legacy-fleet-router", Team: "platform", TargetRepos: []string{"acme/plat-a"}},
+					ChildRouter: &converge.ChildTaskRouter{WorkflowType: "ArbitraryWorkflow", IDPrefix: "x-"},
+				},
+			},
+		},
+		{
+			name: "factory",
+			body: SubmitRequest{
+				Kind: "factory",
+				Factory: &workflows.FactoryRunInput{
+					Order:       converge.WorkOrder{RunID: "legacy-fac-router", Team: "platform"},
+					Steps:       []converge.RepoStep{{RepoPath: "acme/plat-a"}},
+					ChildRouter: &converge.ChildTaskRouter{WorkflowType: "ArbitraryWorkflow"},
+				},
+			},
+		},
+	} {
+		raw, _ := json.Marshal(tc.body)
+		r, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/workorders", bytes.NewReader(raw))
+		signGW(r.Header, "admin@example.com", "platform-admin")
+		resp, err := ts.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var errBody map[string]string
+		_ = json.NewDecoder(resp.Body).Decode(&errBody)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || errBody["error"] != "child_router_not_allowed" {
+			t.Fatalf("%s: expected 400 child_router_not_allowed, got status=%d body=%v", tc.name, resp.StatusCode, errBody)
+		}
+	}
 }
 
 func TestServer_GatewaySSO_CSRF_And_Read404Masking(t *testing.T) {

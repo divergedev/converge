@@ -415,3 +415,307 @@ func TestFactoryRunWorkflow_DraftTrainMode(t *testing.T) {
 		}
 	})
 }
+
+func TestFleetRolloutWorkflow_ExtensionHooks(t *testing.T) {
+	t.Run("ChildRouter, SelectSandboxPool, and ResolveTeamWIPCap customize dispatch", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.RegisterActivity(acts)
+
+		var gotChildID string
+		var gotInput RepoTaskInput
+		customChild := func(ctx workflow.Context, in RepoTaskInput) (RepoTaskResult, error) {
+			gotChildID = workflow.GetInfo(ctx).WorkflowExecution.ID
+			gotInput = in
+			return RepoTaskResult{
+				RunID:    in.Order.RunID,
+				RepoPath: in.RepoPath,
+				Outcome:  "MERGED",
+			}, nil
+		}
+		env.RegisterWorkflowWithOptions(customChild, workflow.RegisterOptions{Name: "CustomRepoTaskWorkflow"})
+
+		env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+		env.OnActivity(acts.ResolveTeamWIPCap, mock.Anything, activities.ResolveTeamWIPCapRequest{Team: "team-x"}).Return(4, nil)
+		env.OnActivity(acts.CountOpenHumanReviews, mock.Anything, activities.CountOpenHumanReviewsRequest{Team: "team-x"}).Return(2, nil)
+		env.OnActivity(acts.SelectSandboxPool, mock.Anything, activities.SelectSandboxPoolRequest{RepoPath: "team-x/svc-a"}).Return("pool-gpu-1", nil)
+
+		env.ExecuteWorkflow(FleetRolloutWorkflow, FleetRolloutInput{
+			Order: converge.WorkOrder{
+				RunID:          "hook-fleet-1",
+				Team:           "team-x",
+				Priority:       converge.PriorityP1Fleet,
+				AllowAutoMerge: false,
+				TargetRepos:    []string{"team-x/svc-a"},
+			},
+			ChildRouter: &converge.ChildTaskRouter{
+				WorkflowType: "CustomRepoTaskWorkflow",
+				IDPrefix:     "custom-",
+			},
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		var res FleetRolloutResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Snapshot.Merged != 1 {
+			t.Fatalf("expected 1 merged, got %+v", res.Snapshot)
+		}
+		if gotChildID != "custom-hook-fleet-1/0" {
+			t.Fatalf("child workflow ID = %q, want %q", gotChildID, "custom-hook-fleet-1/0")
+		}
+		if gotInput.SandboxPoolRef != "pool-gpu-1" {
+			t.Fatalf("SandboxPoolRef = %q, want %q", gotInput.SandboxPoolRef, "pool-gpu-1")
+		}
+	})
+
+	t.Run("ResolveTeamWIPCap halts rollout when open reviews meet dynamic cap", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.RegisterActivity(acts)
+
+		env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+		env.OnActivity(acts.ResolveTeamWIPCap, mock.Anything, activities.ResolveTeamWIPCapRequest{Team: "team-y"}).Return(2, nil)
+		env.OnActivity(acts.CountOpenHumanReviews, mock.Anything, activities.CountOpenHumanReviewsRequest{Team: "team-y"}).Return(2, nil)
+
+		env.ExecuteWorkflow(FleetRolloutWorkflow, FleetRolloutInput{
+			Order: converge.WorkOrder{
+				RunID:       "hook-fleet-wip",
+				Team:        "team-y",
+				Priority:    converge.PriorityP1Fleet,
+				TargetRepos: []string{"team-y/svc-a"},
+			},
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		var res FleetRolloutResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Snapshot.HaltedReason != "human_review_wip_cap_reached:2>=2" {
+			t.Fatalf("HaltedReason = %q, want human_review_wip_cap_reached:2>=2", res.Snapshot.HaltedReason)
+		}
+		if res.Snapshot.Completed != 0 {
+			t.Fatalf("expected 0 completed repos, got %+v", res.Snapshot)
+		}
+	})
+
+	t.Run("ResolveTeamWIPCap falls back to default cap on error", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.RegisterActivity(acts)
+
+		env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+		env.OnActivity(acts.ResolveTeamWIPCap, mock.Anything, activities.ResolveTeamWIPCapRequest{Team: "team-z"}).Return(0, errors.New("resolver down"))
+		env.OnActivity(acts.CountOpenHumanReviews, mock.Anything, activities.CountOpenHumanReviewsRequest{Team: "team-z"}).Return(defaultMaxOpenHumanReviews, nil)
+
+		env.ExecuteWorkflow(FleetRolloutWorkflow, FleetRolloutInput{
+			Order: converge.WorkOrder{
+				RunID:       "hook-fleet-wip-fallback",
+				Team:        "team-z",
+				Priority:    converge.PriorityP1Fleet,
+				TargetRepos: []string{"team-z/svc-a"},
+			},
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		var res FleetRolloutResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		wantReason := fmt.Sprintf("human_review_wip_cap_reached:%d>=%d", defaultMaxOpenHumanReviews, defaultMaxOpenHumanReviews)
+		if res.Snapshot.HaltedReason != wantReason {
+			t.Fatalf("HaltedReason = %q, want %q", res.Snapshot.HaltedReason, wantReason)
+		}
+	})
+}
+
+func TestFactoryRunWorkflow_ExtensionHooks(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	acts := &activities.Activities{}
+	env.RegisterActivity(acts)
+
+	var (
+		mu          sync.Mutex
+		childIDs    = make(map[string]string)
+		childInputs = make(map[string]RepoTaskInput)
+		hookEvents  []string
+	)
+	recordEvent := func(ev string) {
+		mu.Lock()
+		hookEvents = append(hookEvents, ev)
+		mu.Unlock()
+	}
+
+	customChild := func(ctx workflow.Context, in RepoTaskInput) (RepoTaskResult, error) {
+		mu.Lock()
+		childIDs[in.RepoPath] = workflow.GetInfo(ctx).WorkflowExecution.ID
+		childInputs[in.RepoPath] = in
+		mu.Unlock()
+		if in.RepoPath == "org/upstream" {
+			_ = workflow.Sleep(ctx, 20*time.Second)
+		}
+		return RepoTaskResult{
+			RunID:    in.Order.RunID,
+			RepoPath: in.RepoPath,
+			Outcome:  "MERGED",
+			ChangeID: "77",
+			HeadSHA:  "sha-" + in.RepoPath,
+		}, nil
+	}
+	env.RegisterWorkflowWithOptions(customChild, workflow.RegisterOptions{Name: "CustomTrainChildWorkflow"})
+
+	env.OnActivity(acts.SelectSandboxPool, mock.Anything, mock.MatchedBy(func(req activities.SelectSandboxPoolRequest) bool {
+		return req.RepoPath == "org/upstream"
+	})).Return("pool-upstream", nil)
+	env.OnActivity(acts.SelectSandboxPool, mock.Anything, mock.MatchedBy(func(req activities.SelectSandboxPoolRequest) bool {
+		return req.RepoPath == "org/downstream"
+	})).Return("pool-downstream", nil)
+
+	env.OnActivity(acts.TrainBeforeStep, mock.Anything, mock.MatchedBy(func(req converge.TrainStepHookRequest) bool {
+		return req.RepoPath == "org/upstream"
+	})).Run(func(mock.Arguments) {
+		recordEvent("before:org/upstream")
+	}).Return(converge.TrainStepHookResult{
+		ExtraPromptContext: "upstream hook context",
+	}, nil)
+	env.OnActivity(acts.TrainBeforeStep, mock.Anything, mock.MatchedBy(func(req converge.TrainStepHookRequest) bool {
+		return req.RepoPath == "org/downstream"
+	})).Run(func(args mock.Arguments) {
+		req := args.Get(1).(converge.TrainStepHookRequest)
+		recordEvent("before:org/downstream:" + req.PromptContext)
+	}).Return(converge.TrainStepHookResult{
+		SandboxPoolRef:     "pool-downstream-override",
+		ExtraPromptContext: "downstream hook context",
+	}, nil)
+
+	env.OnActivity(acts.TrainAfterStep, mock.Anything, mock.MatchedBy(func(req converge.TrainStepHookRequest) bool {
+		return req.RepoPath == "org/upstream"
+	})).Run(func(mock.Arguments) {
+		recordEvent("after:org/upstream")
+	}).Return(converge.TrainStepHookResult{
+		DownstreamPromptContext: "propagated from upstream",
+	}, nil)
+	env.OnActivity(acts.TrainAfterStep, mock.Anything, mock.MatchedBy(func(req converge.TrainStepHookRequest) bool {
+		return req.RepoPath == "org/downstream"
+	})).Run(func(mock.Arguments) {
+		recordEvent("after:org/downstream")
+	}).Return(converge.TrainStepHookResult{}, nil)
+
+	var pauseReq converge.TrainStepHookRequest
+	env.OnActivity(acts.TrainOnPause, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		pauseReq = args.Get(1).(converge.TrainStepHookRequest)
+		recordEvent("pause")
+	}).Return(nil)
+
+	var completeReq converge.TrainStepHookRequest
+	env.OnActivity(acts.TrainOnComplete, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		completeReq = args.Get(1).(converge.TrainStepHookRequest)
+		recordEvent("complete")
+	}).Return(nil)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalRolloutPause, RolloutControlSignal{Reason: "check", Actor: "op"})
+	}, 10*time.Second)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalRolloutResume, RolloutControlSignal{Reason: "continue", Actor: "op"})
+	}, 30*time.Second)
+
+	env.ExecuteWorkflow(FactoryRunWorkflow, FactoryRunInput{
+		Order:         converge.WorkOrder{RunID: "train-hooks-1", Team: "platform"},
+		EffectiveTier: converge.AutonomyTier2MultiRepo,
+		TrainMode:     "draft_train",
+		Steps: []converge.RepoStep{
+			{RepoPath: "org/upstream"},
+			{RepoPath: "org/downstream", DependsOn: []string{"org/upstream"}},
+		},
+		StepPromptContexts: map[string]string{
+			"org/downstream": "static downstream context",
+		},
+		ChildRouter: &converge.ChildTaskRouter{
+			WorkflowType: "CustomTrainChildWorkflow",
+			IDPrefix:     "tr-",
+		},
+	})
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	var res FactoryRunResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Snapshot.Merged != 2 {
+		t.Fatalf("expected 2 merged, got %+v", res.Snapshot)
+	}
+	if childIDs["org/upstream"] != "tr-train-hooks-1/org/upstream" || childIDs["org/downstream"] != "tr-train-hooks-1/org/downstream" {
+		t.Fatalf("unexpected child IDs: %+v", childIDs)
+	}
+	if childInputs["org/upstream"].SandboxPoolRef != "pool-upstream" {
+		t.Fatalf("upstream SandboxPoolRef = %q, want pool-upstream", childInputs["org/upstream"].SandboxPoolRef)
+	}
+	if childInputs["org/upstream"].ExtraPromptContext != "upstream hook context" {
+		t.Fatalf("upstream ExtraPromptContext = %q, want upstream hook context", childInputs["org/upstream"].ExtraPromptContext)
+	}
+	if childInputs["org/downstream"].SandboxPoolRef != "pool-downstream-override" {
+		t.Fatalf("downstream SandboxPoolRef = %q, want pool-downstream-override", childInputs["org/downstream"].SandboxPoolRef)
+	}
+	wantDownstreamPrompt := "static downstream context\n\npropagated from upstream\n\ndownstream hook context"
+	if childInputs["org/downstream"].ExtraPromptContext != wantDownstreamPrompt {
+		t.Fatalf("downstream ExtraPromptContext = %q, want %q", childInputs["org/downstream"].ExtraPromptContext, wantDownstreamPrompt)
+	}
+	if pauseReq.RunID != "train-hooks-1" || pauseReq.Completed != 1 {
+		t.Fatalf("unexpected TrainOnPause req: %+v", pauseReq)
+	}
+	if completeReq.RunID != "train-hooks-1" || completeReq.Completed != 2 || completeReq.TotalRepos != 2 {
+		t.Fatalf("unexpected TrainOnComplete req: %+v", completeReq)
+	}
+	wantEvents := []string{
+		"before:org/upstream",
+		"after:org/upstream",
+		"pause",
+		"before:org/downstream:static downstream context\n\npropagated from upstream",
+		"after:org/downstream",
+		"complete",
+	}
+	if !slices.Equal(hookEvents, wantEvents) {
+		t.Fatalf("hookEvents = %v, want %v", hookEvents, wantEvents)
+	}
+}
+
+func TestExtensionHookContext_BoundsTimeoutsAndRetries(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+
+	var (
+		gotStartToClose    time.Duration
+		gotScheduleToClose time.Duration
+	)
+	wf := func(ctx workflow.Context) error {
+		extCtx := extensionHookContext(ctx)
+		opts := workflow.GetActivityOptions(extCtx)
+		gotStartToClose = opts.StartToCloseTimeout
+		gotScheduleToClose = opts.ScheduleToCloseTimeout
+		if opts.RetryPolicy == nil || opts.RetryPolicy.MaximumAttempts != extensionHookMaxAttempts {
+			return fmt.Errorf("unexpected RetryPolicy: %+v", opts.RetryPolicy)
+		}
+		return nil
+	}
+	env.ExecuteWorkflow(wf)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if gotStartToClose != extensionHookStartToCloseTimeout {
+		t.Fatalf("StartToCloseTimeout = %v, want %v", gotStartToClose, extensionHookStartToCloseTimeout)
+	}
+	if gotScheduleToClose != extensionHookScheduleToCloseTimeout {
+		t.Fatalf("ScheduleToCloseTimeout = %v, want %v", gotScheduleToClose, extensionHookScheduleToCloseTimeout)
+	}
+}
