@@ -2,6 +2,9 @@ package sbomdiff
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -18,12 +21,17 @@ func (s *stubSource) LoadComponents(_ context.Context, _, ref string) ([]Compone
 
 type stubBlobReader struct {
 	files map[string]string
+	errs  map[string]error
 }
 
 func (b *stubBlobReader) GetFileAtRef(_ context.Context, _, ref, filePath string) ([]byte, error) {
-	data, ok := b.files[ref+":"+filePath]
+	key := ref + ":" + filePath
+	if err, ok := b.errs[key]; ok {
+		return nil, err
+	}
+	data, ok := b.files[key]
 	if !ok {
-		return nil, context.DeadlineExceeded
+		return nil, fmt.Errorf("%w: %s", converge.ErrBlobNotFound, key)
 	}
 	return []byte(data), nil
 }
@@ -101,6 +109,73 @@ func TestVerifier_VerifyAndParsers(t *testing.T) {
 		}
 		if comps[0].CriticalUnfixedVulns != 1 || comps[0].License != "MIT" {
 			t.Fatalf("unexpected CycloneDX component: %+v", comps[0])
+		}
+	})
+
+	t.Run("blob source skips wrapped ErrBlobNotFound", func(t *testing.T) {
+		bs := &BlobSource{
+			Reader: &stubBlobReader{files: map[string]string{
+				"r1:go.mod": "module example.com/app\n\nrequire example.com/only v1.0.0\n",
+			}},
+		}
+		comps, err := bs.LoadComponents(t.Context(), "org/app", "r1")
+		if err != nil {
+			t.Fatalf("expected nil error for absent manifests, got %v", err)
+		}
+		if len(comps) != 1 || comps[0].Name != "example.com/only" {
+			t.Fatalf("unexpected components: %+v", comps)
+		}
+	})
+
+	t.Run("blob source fails closed on deadline exceeded", func(t *testing.T) {
+		bs := &BlobSource{
+			Reader: &stubBlobReader{
+				files: map[string]string{
+					"r1:go.mod": "module example.com/app\n",
+				},
+				errs: map[string]error{
+					"r1:sbom.cdx.json": context.DeadlineExceeded,
+				},
+			},
+		}
+		_, err := bs.LoadComponents(t.Context(), "org/app", "r1")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+		}
+	})
+
+	t.Run("blob source fails closed on unexpected server error", func(t *testing.T) {
+		serverErr := errors.New("gitlab API error (HTTP 500): internal error")
+		bs := &BlobSource{
+			Reader: &stubBlobReader{
+				errs: map[string]error{
+					"r1:package.json": serverErr,
+				},
+			},
+		}
+		_, err := bs.LoadComponents(t.Context(), "org/app", "r1")
+		if !errors.Is(err, serverErr) {
+			t.Fatalf("expected server error propagated, got %v", err)
+		}
+		if errors.Is(err, converge.ErrBlobNotFound) {
+			t.Fatalf("unexpected ErrBlobNotFound wrapping server error: %v", err)
+		}
+	})
+
+	t.Run("verifier propagates non-not-found blob read error", func(t *testing.T) {
+		upstreamErr := fmt.Errorf("upstream status %d", http.StatusInternalServerError)
+		v := &Verifier{
+			Source: &BlobSource{
+				Reader: &stubBlobReader{
+					errs: map[string]error{
+						"base:go.mod": upstreamErr,
+					},
+				},
+			},
+		}
+		_, err := v.Verify(t.Context(), vc)
+		if !errors.Is(err, upstreamErr) {
+			t.Fatalf("expected Verify to propagate upstream error, got %v", err)
 		}
 	})
 }

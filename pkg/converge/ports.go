@@ -2,6 +2,7 @@ package converge
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -203,7 +204,13 @@ type CASRebaser interface {
 	RebaseChangeWithCAS(ctx context.Context, repoPath, changeID, expectedHeadSHA string) (RebaseResult, error)
 }
 
+// ErrBlobNotFound indicates that the requested file does not exist at the specified Git ref.
+var ErrBlobNotFound = errors.New("blob not found")
+
 // BlobReader reads raw file contents at a specific Git ref from the VCS forge.
+// Implementations must wrap or return ErrBlobNotFound when the requested file does
+// not exist at the ref so callers can distinguish absent files from transient,
+// authentication, or server failures.
 type BlobReader interface {
 	GetFileAtRef(ctx context.Context, repoPath, ref, filePath string) ([]byte, error)
 }
