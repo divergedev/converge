@@ -1527,3 +1527,27 @@ func TestPolicyEngine_AllowAutoMergeRequestConstraint(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyEngine_RunOnlyGlobalRoleNoMissionWildcard(t *testing.T) {
+	pol := DefaultPolicy()
+	pol.Roles["run-only-viewer"] = RolePolicy{
+		Scope: "global",
+		Allow: []string{"run:read"},
+	}
+	eng, err := NewPolicyEngine(pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := eng.ReadScope(t.Context(), Principal{
+		ID:          "run-viewer@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		GlobalRoles: []string{"run-only-viewer"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs.GlobalRead || len(rs.ReadableTeams) != 0 {
+		t.Fatalf("run-only global role must not gain GlobalRead or ReadableTeams, got %+v", rs)
+	}
+}

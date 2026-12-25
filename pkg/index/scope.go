@@ -119,7 +119,7 @@ func ScopeAllows(scope auth.ReadScope, rec RunRecord) bool {
 	if vis == "" {
 		vis = effectiveDefaultVisibility(scope)
 	}
-	if vis == auth.VisibilityRestricted {
+	if vis == auth.VisibilityRestricted && strings.TrimSpace(rec.TenantID) == "" {
 		return false
 	}
 	if vis == auth.VisibilityOrgWide {
@@ -172,7 +172,7 @@ func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) 
 		visExpr := fmt.Sprintf("COALESCE(NULLIF(LOWER(visibility), ''), %s)", dialect.placeholder(argIdx))
 		args = append(args, defVis)
 		argIdx++
-		clauses = append(clauses, visExpr+" != 'restricted'")
+		clauses = append(clauses, "("+visExpr+" != 'restricted' OR tenant_id != '')")
 
 		if !hasWildcard(scope.ReadableTeams) {
 			visOrgExpr := fmt.Sprintf("COALESCE(NULLIF(LOWER(visibility), ''), %s) = 'org_wide'", dialect.placeholder(argIdx))

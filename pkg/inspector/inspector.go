@@ -13,6 +13,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/divergedev/converge/pkg/activities"
@@ -110,6 +111,7 @@ func ValidateUntrustedUnifiedDiff(diff []byte) error {
 	}
 
 	inHunk := false
+	oldRem, newRem := 0, 0
 	for _, rawLine := range bytes.Split(diff, []byte{'\n'}) {
 		trimmedBytes := bytes.TrimSuffix(rawLine, []byte{'\r'})
 		if len(trimmedBytes) == 0 {
@@ -117,13 +119,39 @@ func ValidateUntrustedUnifiedDiff(diff []byte) error {
 		}
 		line := string(trimmedBytes)
 		if inHunk {
-			if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-") || strings.HasPrefix(line, `\`) {
+			switch {
+			case strings.HasPrefix(line, `\`):
 				continue
+			case strings.HasPrefix(line, " "):
+				oldRem--
+				newRem--
+				if oldRem <= 0 && newRem <= 0 {
+					inHunk = false
+				}
+				continue
+			case strings.HasPrefix(line, "-"):
+				oldRem--
+				if oldRem <= 0 && newRem <= 0 {
+					inHunk = false
+				}
+				continue
+			case strings.HasPrefix(line, "+"):
+				newRem--
+				if oldRem <= 0 && newRem <= 0 {
+					inHunk = false
+				}
+				continue
+			default:
+				inHunk = false
 			}
-			inHunk = false
 		}
 		if strings.HasPrefix(line, "@@ ") {
-			inHunk = true
+			var err error
+			oldRem, newRem, err = parseDiffHunkCounts(line)
+			if err != nil {
+				return fmt.Errorf("malformed hunk header %q: %w", line, err)
+			}
+			inHunk = oldRem > 0 || newRem > 0
 			continue
 		}
 		isHeader := strings.HasPrefix(line, "diff --git ") ||
@@ -131,6 +159,8 @@ func ValidateUntrustedUnifiedDiff(diff []byte) error {
 			strings.HasPrefix(line, "+++ ") ||
 			strings.HasPrefix(line, "rename from ") ||
 			strings.HasPrefix(line, "rename to ") ||
+			strings.HasPrefix(line, "copy from ") ||
+			strings.HasPrefix(line, "copy to ") ||
 			strings.HasPrefix(line, "new file mode ") ||
 			strings.HasPrefix(line, "old mode ") ||
 			strings.HasPrefix(line, "new mode ") ||
@@ -180,9 +210,51 @@ func ValidateUntrustedUnifiedDiff(diff []byte) error {
 			if err := checkHeaderPath(strings.TrimPrefix(line, "rename to ")); err != nil {
 				return err
 			}
+		case strings.HasPrefix(line, "copy from "):
+			if err := checkHeaderPath(strings.TrimPrefix(line, "copy from ")); err != nil {
+				return err
+			}
+		case strings.HasPrefix(line, "copy to "):
+			if err := checkHeaderPath(strings.TrimPrefix(line, "copy to ")); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+func parseDiffHunkCounts(line string) (oldCount, newCount int, err error) {
+	end := strings.Index(line[3:], " @@")
+	if end < 0 {
+		return 0, 0, errors.New("missing closing @@")
+	}
+	ranges := strings.Fields(line[3 : 3+end])
+	if len(ranges) < 2 || !strings.HasPrefix(ranges[0], "-") || !strings.HasPrefix(ranges[1], "+") {
+		return 0, 0, errors.New("invalid hunk ranges")
+	}
+	oldCount, err = parseDiffHunkSpan(ranges[0][1:])
+	if err != nil {
+		return 0, 0, err
+	}
+	newCount, err = parseDiffHunkSpan(ranges[1][1:])
+	if err != nil {
+		return 0, 0, err
+	}
+	return oldCount, newCount, nil
+}
+
+func parseDiffHunkSpan(spec string) (int, error) {
+	if comma := strings.IndexByte(spec, ','); comma >= 0 {
+		n, err := strconv.Atoi(spec[comma+1:])
+		if err != nil || n < 0 {
+			return 0, fmt.Errorf("invalid count %q", spec)
+		}
+		return n, nil
+	}
+	if _, err := strconv.Atoi(spec); err != nil {
+		return 0, fmt.Errorf("invalid start %q", spec)
+	}
+	return 1, nil
 }
 
 // ExtractChangedFiles parses unified diff headers to collect every created, modified,
@@ -224,6 +296,10 @@ func ExtractChangedFiles(diff []byte) []string {
 			addPath(strings.TrimPrefix(line, "rename from "))
 		case strings.HasPrefix(line, "rename to "):
 			addPath(strings.TrimPrefix(line, "rename to "))
+		case strings.HasPrefix(line, "copy from "):
+			addPath(strings.TrimPrefix(line, "copy from "))
+		case strings.HasPrefix(line, "copy to "):
+			addPath(strings.TrimPrefix(line, "copy to "))
 		}
 	}
 

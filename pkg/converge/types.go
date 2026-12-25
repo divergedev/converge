@@ -116,6 +116,9 @@ func ValidateSandboxPreverifyCmd(cmd string) error {
 			default:
 				return fmt.Errorf("sandbox preverify command %q subcommand %q is not allowlisted", bin, fields[1])
 			}
+			if err := validateGoPreverifyFlags(fields[2:]); err != nil {
+				return err
+			}
 		case "golangci-lint", "govulncheck", "gosec", "staticcheck", "workflowcheck",
 			"tsc", "eslint", "prettier", "vitest", "jest", "pytest", "ruff", "mypy":
 		case "buf":
@@ -154,6 +157,39 @@ func ValidateSandboxPreverifyCmd(cmd string) error {
 			}
 		default:
 			return fmt.Errorf("sandbox preverify command %q is not allowlisted", bin)
+		}
+	}
+	return nil
+}
+
+func validateGoPreverifyFlags(args []string) error {
+	forbidden := map[string]struct{}{
+		"exec":     {},
+		"toolexec": {},
+		"vettool":  {},
+		"ldflags":  {},
+		"overlay":  {},
+		"modfile":  {},
+		"pkgdir":   {},
+	}
+	for _, raw := range args {
+		tok := strings.Trim(strings.TrimSpace(raw), `"'`)
+		if tok == "" {
+			continue
+		}
+		lower := strings.ToLower(tok)
+		if strings.Contains(lower, "extld") {
+			return fmt.Errorf("sandbox preverify go flag %q is forbidden", raw)
+		}
+		if !strings.HasPrefix(lower, "-") {
+			continue
+		}
+		name := strings.TrimLeft(lower, "-")
+		if eq := strings.IndexByte(name, '='); eq >= 0 {
+			name = name[:eq]
+		}
+		if _, banned := forbidden[name]; banned {
+			return fmt.Errorf("sandbox preverify go flag %q is forbidden", raw)
 		}
 	}
 	return nil

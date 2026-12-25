@@ -581,6 +581,18 @@ func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
 			name: "binary_files_marker",
 			diff: "Binary files a/a.bin and b/a.bin differ\n",
 		},
+		{
+			name: "quoted_header_after_completed_hunk",
+			diff: "diff --git a/ok.txt b/ok.txt\n--- a/ok.txt\n+++ b/ok.txt\n@@ -1 +1 @@\n-old\n+new\n--- \"a/\\056gitlab-ci.yml\"\n+++ \"b/\\056gitlab-ci.yml\"\n@@ -1 +1 @@\n-a\n+b\n",
+		},
+		{
+			name: "copy_to_traversal",
+			diff: "diff --git a/src.txt b/src.txt\nsimilarity index 100%\ncopy from src.txt\ncopy to ../evil.txt\n",
+		},
+		{
+			name: "copy_to_quoted_escape",
+			diff: "diff --git a/src.txt b/src.txt\nsimilarity index 100%\ncopy from src.txt\ncopy to \"\\056gitlab-ci.yml\"\n",
+		},
 	}
 
 	ctx := t.Context()
@@ -611,6 +623,16 @@ func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
 	valid := []byte("diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1 +1 @@\n-old\n+Binary files are not allowed\n")
 	if err := ValidateUntrustedUnifiedDiff(valid); err != nil {
 		t.Fatalf("expected valid hunk text containing 'Binary files ' to pass, got %v", err)
+	}
+
+	// Copy headers must be reported by ExtractChangedFiles so protected-path checks see the destination.
+	copyDiff := []byte("diff --git a/src.txt b/src.txt\nsimilarity index 100%\ncopy from src.txt\ncopy to .gitlab-ci.yml\n")
+	if err := ValidateUntrustedUnifiedDiff(copyDiff); err != nil {
+		t.Fatalf("expected clean copy diff to pass validator, got %v", err)
+	}
+	copyFiles := ExtractChangedFiles(copyDiff)
+	if !slices.Contains(copyFiles, ".gitlab-ci.yml") {
+		t.Fatalf("expected ExtractChangedFiles to include copy destination .gitlab-ci.yml, got %v", copyFiles)
 	}
 
 	// Sanitized gitEnv must not leak unrelated ambient env vars.

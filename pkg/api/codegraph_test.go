@@ -274,4 +274,40 @@ func TestCodeGraph_EnforcesCallerReadScope(t *testing.T) {
 			t.Fatalf("expected 403 for %s, got %d (%s)", repo, rec.Code, rec.Body.String())
 		}
 	}
+
+	// Environment-scoped viewer can query non-tenant repos in their environment, not tenant repos.
+	envDir := stubGraphDirectory{
+		scopes: map[string]auth.RepoScope{
+			"org/team-b-dev":     {Team: "team-b", Environment: "dev"},
+			"org/tenant-x-dev":   {Team: "team-b", Environment: "dev", TenantID: "tenant-x"},
+			"org/team-b-staging": {Team: "team-b", Environment: "staging"},
+		},
+	}
+	envSrv := NewServer(Config{
+		AuthToken: "test-token",
+		Directory: envDir,
+		Authorizer: stubGraphAuthorizer{
+			allowedActions: map[auth.Action]bool{auth.ActionMissionRead: true},
+			scope:          auth.ReadScope{ReadableEnvs: []string{"dev"}},
+		},
+		CodeGraph: graph,
+	})
+	envMux := http.NewServeMux()
+	envSrv.Register(envMux)
+	for _, tc := range []struct {
+		repo string
+		want int
+	}{
+		{"org/team-b-dev", http.StatusOK},
+		{"org/tenant-x-dev", http.StatusForbidden},
+		{"org/team-b-staging", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/code-graph/query?kind=summary&repo="+tc.repo, nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		rec := httptest.NewRecorder()
+		envMux.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("env:dev query %s: got %d, want %d (%s)", tc.repo, rec.Code, tc.want, rec.Body.String())
+		}
+	}
 }

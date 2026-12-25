@@ -187,8 +187,10 @@ func (s *Server) isCodeGraphRepoAllowed(ctx context.Context, scope auth.ReadScop
 			if !slicesContainsFoldOrWildcard(scope.ReadableTenants, repoScope.TenantID) {
 				return false
 			}
-		} else if repoScope.Team != "" {
-			if !slicesContainsFoldOrWildcard(scope.ReadableTeams, repoScope.Team) {
+		} else if repoScope.Team != "" || repoScope.Environment != "" {
+			teamOK := repoScope.Team != "" && slicesContainsFoldOrWildcard(scope.ReadableTeams, repoScope.Team)
+			envOK := repoScope.Environment != "" && slicesContainsFoldOrWildcard(scope.ReadableEnvs, repoScope.Environment)
+			if !teamOK && !envOK {
 				return false
 			}
 		}

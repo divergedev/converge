@@ -839,7 +839,7 @@ func (e *PolicyEngine) ReadScope(_ context.Context, p Principal) (ReadScope, err
 			scope.GlobalRead = true
 			break
 		}
-		if cr, ok := e.roles[gr]; ok && cr.scope == "global" && (roleAllowsAction(cr, ActionMissionRead) || roleAllowsAction(cr, ActionRunRead)) {
+		if cr, ok := e.roles[gr]; ok && cr.scope == "global" && roleAllowsAction(cr, ActionMissionRead) {
 			teamSet["*"] = struct{}{}
 		}
 	}

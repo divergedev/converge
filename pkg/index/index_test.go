@@ -1419,3 +1419,46 @@ func TestSQLiteStoreReopenIdempotent(t *testing.T) {
 		t.Fatalf("expected %d recorded migrations, got %d", len(sqliteMigrationFiles), migCount)
 	}
 }
+
+func TestScopeAllowsAndSQLite_RestrictedExplicitTenantGrant(t *testing.T) {
+	ctx := t.Context()
+	store, err := NewSQLiteStore(ctx, filepath.Join(t.TempDir(), "restricted.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, r := range []RunRecord{
+		{WorkflowID: "wf-tenant-a-restricted", RunID: "r1", DataRegion: "us", Team: "platform", TenantID: "hosp-a", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now},
+		{WorkflowID: "wf-tenant-b-restricted", RunID: "r2", DataRegion: "us", Team: "platform", TenantID: "hosp-b", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now},
+		{WorkflowID: "wf-notenant-restricted", RunID: "r3", DataRegion: "us", Team: "platform", TenantID: "", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now},
+	} {
+		if err := store.UpsertRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	scope := auth.ReadScope{
+		GlobalRead:      false,
+		ReadableTeams:   []string{"*"},
+		ReadableTenants: []string{"hosp-a"},
+		AllowedRegions:  []string{"us"},
+	}
+	page, err := store.ListRuns(ctx, scope, ListRunsFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Runs) != 1 || page.Runs[0].WorkflowID != "wf-tenant-a-restricted" {
+		t.Fatalf("expected only wf-tenant-a-restricted, got %+v", page.Runs)
+	}
+	if !ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "hosp-a", Visibility: auth.VisibilityRestricted}) {
+		t.Fatal("expected ScopeAllows true for explicit tenant grant on restricted record")
+	}
+	if ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "hosp-b", Visibility: auth.VisibilityRestricted}) {
+		t.Fatal("expected ScopeAllows false for ungranted tenant restricted record")
+	}
+	if ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "", Visibility: auth.VisibilityRestricted}) {
+		t.Fatal("expected ScopeAllows false for non-tenant restricted record when GlobalRead=false")
+	}
+}

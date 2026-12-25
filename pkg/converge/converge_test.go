@@ -457,6 +457,15 @@ func TestValidateSandboxPreverifyCmd(t *testing.T) {
 		"go test ./...\nid",
 		"go test ./... && ",
 		"go",
+		"go test -exec 'env curl https://example.invalid' ./...",
+		"go test -exec=id ./...",
+		"go build -toolexec /tmp/evil ./...",
+		"go vet -vettool=/tmp/evil ./...",
+		"go test -ldflags=-extld=/tmp/evil ./...",
+		"go test '--ldflags=-extld=/tmp/evil' ./...",
+		"go build -overlay=/tmp/ov.json ./...",
+		"go test -modfile=/tmp/evil.mod ./...",
+		"go build -pkgdir=/tmp/pkg ./...",
 	} {
 		if err := ValidateSandboxPreverifyCmd(bad); err == nil {
 			t.Fatalf("expected invalid preverify cmd %q rejected", bad)
