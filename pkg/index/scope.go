@@ -31,6 +31,9 @@ func normalizeRunRecord(rec RunRecord, now time.Time) RunRecord {
 	}
 	rec.WorkflowID = strings.TrimSpace(rec.WorkflowID)
 	rec.RunID = strings.TrimSpace(rec.RunID)
+	rec.TenantID = strings.TrimSpace(rec.TenantID)
+	rec.Team = strings.TrimSpace(rec.Team)
+	rec.DataRegion = strings.TrimSpace(rec.DataRegion)
 	rec.Visibility = strings.ToLower(strings.TrimSpace(rec.Visibility))
 	if rec.Visibility == "" {
 		rec.Visibility = auth.VisibilityTeamScoped
@@ -156,7 +159,7 @@ func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) 
 	if !scope.GlobalRead {
 		if !hasWildcard(scope.ReadableTenants) {
 			if len(scope.ReadableTenants) == 0 {
-				clauses = append(clauses, "tenant_id = ''")
+				clauses = append(clauses, "TRIM(tenant_id) = ''")
 			} else {
 				phs := make([]string, 0, len(scope.ReadableTenants))
 				for _, t := range scope.ReadableTenants {
@@ -164,7 +167,7 @@ func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) 
 					args = append(args, strings.ToLower(strings.TrimSpace(t)))
 					argIdx++
 				}
-				clauses = append(clauses, "(tenant_id = '' OR LOWER(tenant_id) IN ("+strings.Join(phs, ", ")+"))")
+				clauses = append(clauses, "(TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) IN ("+strings.Join(phs, ", ")+"))")
 			}
 		}
 
@@ -172,7 +175,7 @@ func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) 
 		visExpr := fmt.Sprintf("COALESCE(NULLIF(LOWER(visibility), ''), %s)", dialect.placeholder(argIdx))
 		args = append(args, defVis)
 		argIdx++
-		clauses = append(clauses, "("+visExpr+" != 'restricted' OR tenant_id != '')")
+		clauses = append(clauses, "("+visExpr+" != 'restricted' OR TRIM(tenant_id) != '')")
 
 		if !hasWildcard(scope.ReadableTeams) {
 			visOrgExpr := fmt.Sprintf("COALESCE(NULLIF(LOWER(visibility), ''), %s) = 'org_wide'", dialect.placeholder(argIdx))
@@ -189,7 +192,7 @@ func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) 
 				orBranches = append(orBranches, "LOWER(team) IN ("+strings.Join(phs, ", ")+")")
 			}
 			if hasWildcard(scope.ReadableTenants) {
-				orBranches = append(orBranches, "tenant_id != ''")
+				orBranches = append(orBranches, "TRIM(tenant_id) != ''")
 			} else if len(scope.ReadableTenants) > 0 {
 				phs := make([]string, 0, len(scope.ReadableTenants))
 				for _, tn := range scope.ReadableTenants {
@@ -197,7 +200,7 @@ func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) 
 					args = append(args, strings.ToLower(strings.TrimSpace(tn)))
 					argIdx++
 				}
-				orBranches = append(orBranches, "(tenant_id != '' AND LOWER(tenant_id) IN ("+strings.Join(phs, ", ")+"))")
+				orBranches = append(orBranches, "(TRIM(tenant_id) != '' AND LOWER(TRIM(tenant_id)) IN ("+strings.Join(phs, ", ")+"))")
 			}
 			clauses = append(clauses, "("+strings.Join(orBranches, " OR ")+")")
 		}
@@ -257,6 +260,9 @@ func normalizeMissionRecord(rec MissionRecord, now time.Time) MissionRecord {
 		now = time.Now().UTC()
 	}
 	rec.MissionID = strings.TrimSpace(rec.MissionID)
+	rec.TenantID = strings.TrimSpace(rec.TenantID)
+	rec.Team = strings.TrimSpace(rec.Team)
+	rec.DataRegion = strings.TrimSpace(rec.DataRegion)
 	rec.Visibility = strings.ToLower(strings.TrimSpace(rec.Visibility))
 	if rec.Visibility == "" {
 		rec.Visibility = auth.VisibilityTeamScoped

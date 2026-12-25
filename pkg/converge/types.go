@@ -164,13 +164,16 @@ func ValidateSandboxPreverifyCmd(cmd string) error {
 
 func validateGoPreverifyFlags(args []string) error {
 	forbidden := map[string]struct{}{
-		"exec":     {},
-		"toolexec": {},
-		"vettool":  {},
-		"ldflags":  {},
-		"overlay":  {},
-		"modfile":  {},
-		"pkgdir":   {},
+		"exec":       {},
+		"toolexec":   {},
+		"vettool":    {},
+		"ldflags":    {},
+		"gccgoflags": {},
+		"extld":      {},
+		"extldflags": {},
+		"overlay":    {},
+		"modfile":    {},
+		"pkgdir":     {},
 	}
 	for _, raw := range args {
 		tok := strings.Trim(strings.TrimSpace(raw), `"'`)
@@ -178,9 +181,6 @@ func validateGoPreverifyFlags(args []string) error {
 			continue
 		}
 		lower := strings.ToLower(tok)
-		if strings.Contains(lower, "extld") {
-			return fmt.Errorf("sandbox preverify go flag %q is forbidden", raw)
-		}
 		if !strings.HasPrefix(lower, "-") {
 			continue
 		}

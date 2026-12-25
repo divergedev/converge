@@ -165,6 +165,7 @@ func ValidateUntrustedUnifiedDiff(diff []byte) error {
 			strings.HasPrefix(line, "old mode ") ||
 			strings.HasPrefix(line, "new mode ") ||
 			strings.HasPrefix(line, "deleted file mode ") ||
+			strings.HasPrefix(line, "index ") ||
 			strings.HasPrefix(line, "GIT binary patch") ||
 			strings.HasPrefix(line, "Binary files ")
 		if isHeader && bytes.IndexByte(trimmedBytes, 0) >= 0 {
@@ -176,7 +177,8 @@ func ValidateUntrustedUnifiedDiff(diff []byte) error {
 		case strings.HasPrefix(line, "new file mode "),
 			strings.HasPrefix(line, "old mode "),
 			strings.HasPrefix(line, "new mode "),
-			strings.HasPrefix(line, "deleted file mode "):
+			strings.HasPrefix(line, "deleted file mode "),
+			strings.HasPrefix(line, "index "):
 			fields := strings.Fields(line)
 			if len(fields) > 0 {
 				mode := fields[len(fields)-1]

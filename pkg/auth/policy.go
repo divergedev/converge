@@ -863,6 +863,48 @@ func (e *PolicyEngine) ReadScope(_ context.Context, p Principal) (ReadScope, err
 	return scope, nil
 }
 
+// ReadScopeForAction computes the caller's visibility filters restricted to roles that permit action.
+func (e *PolicyEngine) ReadScopeForAction(_ context.Context, p Principal, action Action) (ReadScope, error) {
+	scope := ReadScope{
+		DefaultVisibility: e.policy.Visibility.DefaultMissionVisibility,
+		AllowedRegions:    slices.Clone(p.AllowedRegions),
+	}
+	teamSet := make(map[string]struct{})
+	tenantSet := make(map[string]struct{})
+	envSet := make(map[string]struct{})
+	for _, gr := range p.GlobalRoles {
+		cr, ok := e.roles[gr]
+		if containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
+			if !ok || roleAllowsAction(cr, action) {
+				scope.GlobalRead = true
+				break
+			}
+			continue
+		}
+		if ok && cr.scope == "global" && roleAllowsAction(cr, action) {
+			teamSet["*"] = struct{}{}
+		}
+	}
+	for k, roleName := range p.ScopedRoles {
+		cr, ok := e.roles[roleName]
+		if ok && !roleAllowsAction(cr, action) {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(k, "team:"):
+			teamSet[strings.TrimPrefix(k, "team:")] = struct{}{}
+		case strings.HasPrefix(k, "tenant:"):
+			tenantSet[strings.TrimPrefix(k, "tenant:")] = struct{}{}
+		case strings.HasPrefix(k, "env:"):
+			envSet[strings.TrimPrefix(k, "env:")] = struct{}{}
+		}
+	}
+	scope.ReadableTeams = sortedKeys(teamSet)
+	scope.ReadableTenants = sortedKeys(tenantSet)
+	scope.ReadableEnvs = sortedKeys(envSet)
+	return scope, nil
+}
+
 // Capabilities computes UI-safe action flags, ceilings, readable/writable scopes, and elevation hints.
 func (e *PolicyEngine) Capabilities(ctx context.Context, p Principal) (Capabilities, error) {
 	rs, err := e.ReadScope(ctx, p)

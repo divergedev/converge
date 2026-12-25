@@ -416,7 +416,7 @@ func TestPostgresQueryBuilders(t *testing.T) {
 		AllowedRegions:  []string{"us-central1"},
 	}
 	getSQL, getArgs := BuildPostgresGetRunQuery(scope, "wf-42")
-	if !strings.Contains(getSQL, "LOWER(data_region) IN ($1)") || !strings.Contains(getSQL, "LOWER(tenant_id) IN ($2)") || !strings.Contains(getSQL, "LOWER(team) IN ($5)") || !strings.Contains(getSQL, "workflow_id = $7") {
+	if !strings.Contains(getSQL, "LOWER(data_region) IN ($1)") || !strings.Contains(getSQL, "LOWER(TRIM(tenant_id)) IN ($2)") || !strings.Contains(getSQL, "LOWER(team) IN ($5)") || !strings.Contains(getSQL, "workflow_id = $7") {
 		t.Fatalf("unexpected GetRun SQL: %s (args=%v)", getSQL, getArgs)
 	}
 	if len(getArgs) != 7 || getArgs[0] != "us-central1" || getArgs[1] != "hosp-a" || getArgs[6] != "wf-42" {
@@ -1460,5 +1460,30 @@ func TestScopeAllowsAndSQLite_RestrictedExplicitTenantGrant(t *testing.T) {
 	}
 	if ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "", Visibility: auth.VisibilityRestricted}) {
 		t.Fatal("expected ScopeAllows false for non-tenant restricted record when GlobalRead=false")
+	}
+
+	// Whitespace-only tenant ID must be treated identically to empty in both ScopeAllows and SQL pushdown.
+	if err := store.UpsertRun(ctx, RunRecord{
+		WorkflowID: "wf-ws-tenant-restricted", RunID: "r4", DataRegion: "us",
+		Team: "platform", TenantID: "   ", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE runs SET tenant_id = '   ' WHERE workflow_id = 'wf-ws-tenant-restricted'`); err != nil {
+		t.Fatal(err)
+	}
+	if ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "   ", Visibility: auth.VisibilityRestricted}) {
+		t.Fatal("expected ScopeAllows false for whitespace-only tenant restricted record when GlobalRead=false")
+	}
+	wsPage, err := store.ListRuns(ctx, scope, ListRunsFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wsPage.Runs) != 1 || wsPage.Runs[0].WorkflowID != "wf-tenant-a-restricted" {
+		t.Fatalf("expected SQL pushdown to exclude whitespace-only tenant restricted record, got %+v", wsPage.Runs)
+	}
+	pgWhere, _, _ := BuildRunScopeWhere(DialectPostgres, scope, 1)
+	if !strings.Contains(pgWhere, "TRIM(tenant_id)") {
+		t.Fatalf("expected Postgres BuildRunScopeWhere to use TRIM(tenant_id), got %s", pgWhere)
 	}
 }

@@ -593,6 +593,14 @@ func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
 			name: "copy_to_quoted_escape",
 			diff: "diff --git a/src.txt b/src.txt\nsimilarity index 100%\ncopy from src.txt\ncopy to \"\\056gitlab-ci.yml\"\n",
 		},
+		{
+			name: "index_symlink_mode",
+			diff: "diff --git a/link b/link\nindex 1111111..2222222 120000\n--- a/link\n+++ b/link\n@@ -1 +1 @@\n-old\n+/etc/passwd\n",
+		},
+		{
+			name: "index_gitlink_mode",
+			diff: "diff --git a/sub b/sub\nindex 1111111..2222222 160000\n--- a/sub\n+++ b/sub\n@@ -1 +1 @@\n-Subproject commit 1111111\n+Subproject commit 2222222\n",
+		},
 	}
 
 	ctx := t.Context()
@@ -620,7 +628,7 @@ func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
 	}
 
 	// Valid diff adding a line containing "Binary files " inside hunk body must pass.
-	valid := []byte("diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1 +1 @@\n-old\n+Binary files are not allowed\n")
+	valid := []byte("diff --git a/doc.md b/doc.md\nindex 1111111..2222222 100644\n--- a/doc.md\n+++ b/doc.md\n@@ -1 +1 @@\n-old\n+Binary files are not allowed\n")
 	if err := ValidateUntrustedUnifiedDiff(valid); err != nil {
 		t.Fatalf("expected valid hunk text containing 'Binary files ' to pass, got %v", err)
 	}

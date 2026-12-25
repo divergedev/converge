@@ -1538,16 +1538,52 @@ func TestPolicyEngine_RunOnlyGlobalRoleNoMissionWildcard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs, err := eng.ReadScope(t.Context(), Principal{
+	p := Principal{
 		ID:          "run-viewer@example.com",
 		Kind:        PrincipalHuman,
 		Channel:     ChannelWebInteractive,
 		GlobalRoles: []string{"run-only-viewer"},
-	})
+	}
+	rs, err := eng.ReadScope(t.Context(), p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rs.GlobalRead || len(rs.ReadableTeams) != 0 {
 		t.Fatalf("run-only global role must not gain GlobalRead or ReadableTeams, got %+v", rs)
+	}
+	runScope, err := eng.ReadScopeForAction(t.Context(), p, ActionRunRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runScope.ReadableTeams) != 1 || runScope.ReadableTeams[0] != "*" {
+		t.Fatalf("expected global run-only role to get wildcard ReadableTeams for run:read, got %+v", runScope)
+	}
+	missionScope, err := eng.ReadScopeForAction(t.Context(), p, ActionMissionRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missionScope.GlobalRead || len(missionScope.ReadableTeams) != 0 {
+		t.Fatalf("expected global run-only role to have no mission:read scope, got %+v", missionScope)
+	}
+
+	specUser := Principal{
+		ID:          "spec@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		ScopedRoles: map[string]string{"tenant:hosp-a": "spec-contributor"},
+	}
+	specMissionScope, err := eng.ReadScopeForAction(t.Context(), specUser, ActionMissionRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(specMissionScope.ReadableTenants) != 1 || specMissionScope.ReadableTenants[0] != "hosp-a" {
+		t.Fatalf("expected tenant spec-contributor to read missions for hosp-a, got %+v", specMissionScope)
+	}
+	specRunScope, err := eng.ReadScopeForAction(t.Context(), specUser, ActionRunRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if specRunScope.GlobalRead || len(specRunScope.ReadableTenants) != 0 || len(specRunScope.ReadableTeams) != 0 {
+		t.Fatalf("expected tenant spec-contributor to have no run:read scope, got %+v", specRunScope)
 	}
 }
