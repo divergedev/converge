@@ -14,8 +14,12 @@
     CONVERGE_CLI_BIN: ""
     CONVERGE_CLI_VERSION: "latest"
     CONVERGE_PROVIDER: "gitlab"
-    CONVERGE_REPO: "$CI_PROJECT_PATH"
-    CONVERGE_CHANGE_ID: "$CI_MERGE_REQUEST_IID"
+    # Defaults at runtime to ${CI_MERGE_REQUEST_PROJECT_PATH:-$CI_PROJECT_PATH}.
+    CONVERGE_REPO: ""
+    # Defaults at runtime to $CI_MERGE_REQUEST_IID.
+    CONVERGE_CHANGE_ID: ""
+    # Defaults at runtime to ${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}.
+    CONVERGE_EXPECTED_SHA: ""
     CONVERGE_POLICY_PATH: ""
     CONVERGE_FORMAT: "json"
     CONVERGE_REPORT_PATH: "converge-verify-change.json"
@@ -25,6 +29,10 @@
   script:
     - |
       set -eu
+
+      repo="${CONVERGE_REPO:-${CI_MERGE_REQUEST_PROJECT_PATH:-${CI_PROJECT_PATH:-}}}"
+      change_id="${CONVERGE_CHANGE_ID:-${CI_MERGE_REQUEST_IID:-}}"
+      expected_sha="${CONVERGE_EXPECTED_SHA:-${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-${CI_COMMIT_SHA:-}}}"
 
       case "${CONVERGE_PROVIDER}" in
         gitlab|github) ;;
@@ -40,17 +48,26 @@
           exit 2
           ;;
       esac
-      if [ -z "${CONVERGE_REPO}" ] || [ -z "${CONVERGE_CHANGE_ID}" ]; then
-        echo "CONVERGE_REPO and CONVERGE_CHANGE_ID must be set." >&2
+      case "${CONVERGE_STRICT}" in
+        true|false) ;;
+        *)
+          echo "CONVERGE_STRICT must be 'true' or 'false'." >&2
+          exit 2
+          ;;
+      esac
+      if [ -z "${repo}" ] || [ -z "${change_id}" ]; then
+        echo "CONVERGE_REPO and CONVERGE_CHANGE_ID (or merge request CI variables) must be set." >&2
         exit 2
       fi
 
       BIN="${CONVERGE_CLI_BIN}"
       if [ -n "${BIN}" ]; then
-        if [ ! -x "${BIN}" ]; then
-          echo "Configured CONVERGE_CLI_BIN '${BIN}' is not executable." >&2
+        if [ ! -f "${BIN}" ] || [ ! -x "${BIN}" ]; then
+          echo "Configured CONVERGE_CLI_BIN '${BIN}' does not exist or is not executable." >&2
           exit 1
         fi
+        bin_dir="$(cd "$(dirname "${BIN}")" && pwd)"
+        BIN="${bin_dir}/$(basename "${BIN}")"
       elif command -v converge-cli >/dev/null 2>&1; then
         BIN="$(command -v converge-cli)"
       else
@@ -61,7 +78,7 @@
           Linux) os="linux" ;;
           Darwin) os="darwin" ;;
           *)
-            echo "Unsupported OS '$(uname -s)' for automatic converge-cli download." >&2
+            echo "Unsupported OS '$(uname -s)' for automatic converge-cli download. Pass a pre-installed binary via CONVERGE_CLI_BIN or add converge-cli to PATH." >&2
             exit 1
             ;;
         esac
@@ -69,7 +86,15 @@
           x86_64|amd64) arch="amd64" ;;
           aarch64|arm64) arch="arm64" ;;
           *)
-            echo "Unsupported architecture '$(uname -m)' for automatic converge-cli download." >&2
+            echo "Unsupported architecture '$(uname -m)' for automatic converge-cli download. Pass a pre-installed binary via CONVERGE_CLI_BIN or add converge-cli to PATH." >&2
+            exit 1
+            ;;
+        esac
+
+        case "${os}/${arch}" in
+          linux/amd64|linux/arm64|darwin/arm64) ;;
+          *)
+            echo "No prebuilt converge-cli release asset is published for '${os}/${arch}' (published: linux/amd64, linux/arm64, darwin/arm64). Pass a pre-installed binary via CONVERGE_CLI_BIN or add converge-cli to PATH." >&2
             exit 1
             ;;
         esac
@@ -82,6 +107,7 @@
         fi
 
         dl_dir="$(mktemp -d)"
+        trap 'rm -rf "${dl_dir}"' EXIT
         BIN="${dl_dir}/converge-cli"
         curl -fsSL "${base_url}/${asset}" -o "${BIN}"
         curl -fsSL "${base_url}/checksums.txt" -o "${dl_dir}/checksums.txt"
@@ -90,7 +116,11 @@
           echo "No checksum entry found for ${asset} in checksums.txt." >&2
           exit 1
         fi
-        actual="$(sha256sum "${BIN}" | awk '{ print $1 }')"
+        if command -v sha256sum >/dev/null 2>&1; then
+          actual="$(sha256sum "${BIN}" | awk '{ print $1 }')"
+        else
+          actual="$(shasum -a 256 "${BIN}" | awk '{ print $1 }')"
+        fi
         if [ "${actual}" != "${expected}" ]; then
           echo "Checksum mismatch for ${asset}." >&2
           exit 1
@@ -98,14 +128,20 @@
         chmod +x "${BIN}"
       fi
 
+      if [ "${CONVERGE_FORMAT}" = "json" ] && ! command -v jq >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
+        if command -v apk >/dev/null 2>&1; then
+          apk add --no-cache jq >/dev/null
+        fi
+      fi
+
       set -- verify-change \
         --provider "${CONVERGE_PROVIDER}" \
-        --repo "${CONVERGE_REPO}" \
+        --repo "${repo}" \
         --format "${CONVERGE_FORMAT}"
       if [ "${CONVERGE_PROVIDER}" = "gitlab" ]; then
-        set -- "$@" --mr "${CONVERGE_CHANGE_ID}"
+        set -- "$@" --mr "${change_id}"
       else
-        set -- "$@" --pr "${CONVERGE_CHANGE_ID}"
+        set -- "$@" --pr "${change_id}"
       fi
       if [ -n "${CONVERGE_POLICY_PATH}" ]; then
         set -- "$@" --policy "${CONVERGE_POLICY_PATH}"
@@ -119,20 +155,75 @@
       rc=$?
       set -e
 
-      if [ "${rc}" -eq 0 ]; then
+      if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 1 ]; then
+        echo "converge-cli verify-change failed with exit code ${rc}." >&2
+        exit "${rc}"
+      fi
+
+      if [ ! -s "${CONVERGE_REPORT_PATH}" ]; then
+        echo "converge-cli verify-change produced no report (exit code ${rc})." >&2
+        exit 1
+      fi
+
+      if [ "${CONVERGE_FORMAT}" = "json" ]; then
+        if command -v jq >/dev/null 2>&1; then
+          if ! jq -e 'type == "object" and has("allProven") and (.allProven | type == "boolean")' "${CONVERGE_REPORT_PATH}" >/dev/null 2>&1; then
+            echo "Verification JSON report is invalid or missing boolean 'allProven' field." >&2
+            exit 1
+          fi
+          all_proven="$(jq -r '.allProven | tostring' "${CONVERGE_REPORT_PATH}")"
+          report_sha="$(jq -r 'if (.headSha | type) == "string" then .headSha else "" end' "${CONVERGE_REPORT_PATH}")"
+        elif command -v python3 >/dev/null 2>&1; then
+          parsed="$(python3 -c 'import json, sys; data = json.load(open(sys.argv[1], "r", encoding="utf-8")); sys.exit(1) if not isinstance(data, dict) or not isinstance(data.get("allProven"), bool) else None; head = data.get("headSha") if isinstance(data.get("headSha"), str) else ""; print(("true" if data["allProven"] else "false") + " " + head)' "${CONVERGE_REPORT_PATH}" 2>/dev/null || true)"
+          if [ -z "${parsed}" ]; then
+            echo "Verification JSON report is invalid or missing boolean 'allProven' field." >&2
+            exit 1
+          fi
+          all_proven="${parsed%% *}"
+          report_sha="${parsed#* }"
+          if [ "${parsed}" = "${all_proven}" ]; then
+            report_sha=""
+          fi
+        else
+          echo "Neither jq nor python3 is available to validate the JSON verification report." >&2
+          exit 1
+        fi
+
+        if [ "${rc}" -eq 0 ] && [ "${all_proven}" != "true" ]; then
+          echo "Inconsistent verification result: exit code 0 but allProven=${all_proven}." >&2
+          exit 1
+        fi
+        if [ "${rc}" -eq 1 ] && [ "${all_proven}" != "false" ]; then
+          echo "Inconsistent verification result: exit code 1 but allProven=${all_proven}." >&2
+          exit 1
+        fi
+        if [ -n "${expected_sha}" ] && [ "${report_sha}" != "${expected_sha}" ]; then
+          echo "Verification report headSha '${report_sha}' does not match expected head SHA '${expected_sha}'." >&2
+          exit 1
+        fi
+      else
+        if ! grep -Fq '<!-- converge-receipt -->' "${CONVERGE_REPORT_PATH}"; then
+          echo "Verification markdown report is missing expected receipt marker." >&2
+          exit 1
+        fi
+        if [ -n "${expected_sha}" ] && ! grep -Fq "(\`${expected_sha}\`, codemod-only:" "${CONVERGE_REPORT_PATH}"; then
+          echo "Verification markdown report does not match expected head SHA '${expected_sha}'." >&2
+          exit 1
+        fi
+        if [ "${rc}" -eq 0 ]; then
+          all_proven="true"
+        else
+          all_proven="false"
+        fi
+      fi
+
+      if [ "${all_proven}" = "false" ] && [ "${CONVERGE_STRICT}" = "false" ]; then
+        echo "Warning: verification reported unproven criteria (CONVERGE_STRICT=false)." >&2
         exit 0
       fi
-      if [ "${CONVERGE_STRICT}" = "false" ] && [ "${rc}" -eq 1 ]; then
-        if [ "${CONVERGE_FORMAT}" = "json" ] && [ -s "${CONVERGE_REPORT_PATH}" ] && grep -q '"allProven"' "${CONVERGE_REPORT_PATH}"; then
-          echo "Warning: verification reported unproven criteria (CONVERGE_STRICT=false)." >&2
-          exit 0
-        fi
-        if [ "${CONVERGE_FORMAT}" = "markdown" ] && [ -s "${CONVERGE_REPORT_PATH}" ] && grep -q '<!-- converge-receipt -->' "${CONVERGE_REPORT_PATH}"; then
-          echo "Warning: verification reported unproven criteria (CONVERGE_STRICT=false)." >&2
-          exit 0
-        fi
+      if [ "${all_proven}" = "false" ]; then
+        exit 1
       fi
-      exit "${rc}"
   artifacts:
     when: always
     paths:

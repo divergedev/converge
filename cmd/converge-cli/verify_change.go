@@ -196,7 +196,7 @@ func runVerifyChange(args []string, stdout, stderr io.Writer) int {
 				notProven = append(notProven, line)
 			}
 		}
-		_, _ = io.WriteString(stdout, vcs.FormatProofReceipt(vcs.ProofReceiptInput{
+		if _, err := io.WriteString(stdout, vcs.FormatProofReceipt(vcs.ProofReceiptInput{
 			RunID:     fmt.Sprintf("verify-%s-%s", vc.RepoPath, vc.ChangeID),
 			Outcome:   outcome,
 			HeadSHA:   vc.HeadSHA,
@@ -204,11 +204,17 @@ func runVerifyChange(args []string, stdout, stderr io.Writer) int {
 			Proven:    proven,
 			NotProven: notProven,
 			Reason:    reason,
-		}))
+		})); err != nil {
+			printf(stderr, "write markdown report: %v\n", err)
+			return 1
+		}
 	} else {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(res)
+		if err := enc.Encode(res); err != nil {
+			printf(stderr, "write json report: %v\n", err)
+			return 1
+		}
 	}
 
 	if !allProven {

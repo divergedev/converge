@@ -14,6 +14,10 @@ inputs:
     description: "Pull request number (mapped to --pr for github) or merge request IID (mapped to --mr for gitlab)."
     required: false
     default: ${{ github.event.pull_request.number }}
+  expected-sha:
+    description: "Optional expected change head SHA validated against the verification report."
+    required: false
+    default: ${{ github.event.pull_request.head.sha }}
   policy:
     description: "Optional path to a JSON RepoPolicy file passed to --policy."
     required: false
@@ -57,6 +61,7 @@ runs:
         INPUT_PROVIDER: ${{ inputs.provider }}
         INPUT_REPO: ${{ inputs.repo }}
         INPUT_CHANGE_ID: ${{ inputs.change-id }}
+        INPUT_EXPECTED_SHA: ${{ inputs.expected-sha }}
         INPUT_POLICY: ${{ inputs.policy }}
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_VERSION: ${{ inputs.version }}
@@ -69,6 +74,7 @@ runs:
         provider="$(printf '%s' "${INPUT_PROVIDER}" | tr '[:upper:]' '[:lower:]' | xargs)"
         repo="$(printf '%s' "${INPUT_REPO}" | xargs)"
         change_id="$(printf '%s' "${INPUT_CHANGE_ID}" | xargs)"
+        expected_sha="$(printf '%s' "${INPUT_EXPECTED_SHA}" | xargs)"
         format="$(printf '%s' "${INPUT_FORMAT}" | tr '[:upper:]' '[:lower:]' | xargs)"
         strict="$(printf '%s' "${INPUT_STRICT}" | tr '[:upper:]' '[:lower:]' | xargs)"
 
@@ -100,10 +106,12 @@ runs:
 
         bin="${INPUT_BINARY}"
         if [ -n "${bin}" ]; then
-          if [ ! -x "${bin}" ]; then
-            echo "::error::Configured binary '${bin}' is not executable." >&2
+          if [ ! -f "${bin}" ] || [ ! -x "${bin}" ]; then
+            echo "::error::Configured binary '${bin}' does not exist or is not executable." >&2
             exit 1
           fi
+          bin_dir="$(cd "$(dirname "${bin}")" && pwd)"
+          bin="${bin_dir}/$(basename "${bin}")"
         elif command -v converge-cli >/dev/null 2>&1; then
           bin="$(command -v converge-cli)"
         else
@@ -111,7 +119,7 @@ runs:
             Linux) os="linux" ;;
             Darwin) os="darwin" ;;
             *)
-              echo "::error::Unsupported OS '$(uname -s)' for automatic converge-cli download." >&2
+              echo "::error::Unsupported OS '$(uname -s)' for automatic converge-cli download. Pass a pre-installed binary via 'binary' or add converge-cli to PATH." >&2
               exit 1
               ;;
           esac
@@ -119,7 +127,15 @@ runs:
             x86_64|amd64) arch="amd64" ;;
             aarch64|arm64) arch="arm64" ;;
             *)
-              echo "::error::Unsupported architecture '$(uname -m)' for automatic converge-cli download." >&2
+              echo "::error::Unsupported architecture '$(uname -m)' for automatic converge-cli download. Pass a pre-installed binary via 'binary' or add converge-cli to PATH." >&2
+              exit 1
+              ;;
+          esac
+
+          case "${os}/${arch}" in
+            linux/amd64|linux/arm64|darwin/arm64) ;;
+            *)
+              echo "::error::No prebuilt converge-cli release asset is published for '${os}/${arch}' (published: linux/amd64, linux/arm64, darwin/arm64). Pass a pre-installed binary via 'binary' or add converge-cli to PATH." >&2
               exit 1
               ;;
           esac
@@ -133,6 +149,7 @@ runs:
           fi
 
           dl_dir="$(mktemp -d)"
+          trap 'rm -rf "${dl_dir}"' EXIT
           bin="${dl_dir}/converge-cli"
           curl -fsSL "${base_url}/${asset}" -o "${bin}"
           curl -fsSL "${base_url}/checksums.txt" -o "${dl_dir}/checksums.txt"
@@ -170,27 +187,69 @@ runs:
         rc=$?
         set -e
 
-        all_proven=""
-        if [ "${rc}" -eq 0 ]; then
-          all_proven="true"
-        elif [ "${rc}" -eq 1 ]; then
-          if [ "${format}" = "json" ]; then
-            if [ -s "${report_path}" ] && command -v jq >/dev/null 2>&1; then
-              parsed="$(jq -r 'if has("allProven") then (.allProven | tostring) else "" end' "${report_path}" 2>/dev/null || true)"
-              if [ "${parsed}" = "false" ] || [ "${parsed}" = "true" ]; then
-                all_proven="${parsed}"
-              fi
-            elif [ -s "${report_path}" ] && grep -q '"allProven"' "${report_path}"; then
-              all_proven="false"
-            fi
-          elif [ -s "${report_path}" ] && grep -q '<!-- converge-receipt -->' "${report_path}"; then
-            all_proven="false"
-          fi
-        fi
-
-        if [ -z "${all_proven}" ]; then
+        if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 1 ]; then
           echo "::error::converge-cli verify-change failed with exit code ${rc}." >&2
           exit "${rc}"
+        fi
+
+        if [ ! -s "${report_path}" ]; then
+          echo "::error::converge-cli verify-change produced no report (exit code ${rc})." >&2
+          exit 1
+        fi
+
+        all_proven=""
+        report_sha=""
+        if [ "${format}" = "json" ]; then
+          if command -v jq >/dev/null 2>&1; then
+            if ! jq -e 'type == "object" and has("allProven") and (.allProven | type == "boolean")' "${report_path}" >/dev/null 2>&1; then
+              echo "::error::Verification JSON report is invalid or missing boolean 'allProven' field." >&2
+              exit 1
+            fi
+            all_proven="$(jq -r '.allProven | tostring' "${report_path}")"
+            report_sha="$(jq -r 'if (.headSha | type) == "string" then .headSha else "" end' "${report_path}")"
+          elif command -v python3 >/dev/null 2>&1; then
+            parsed="$(python3 -c 'import json, sys; data = json.load(open(sys.argv[1], "r", encoding="utf-8")); sys.exit(1) if not isinstance(data, dict) or not isinstance(data.get("allProven"), bool) else None; head = data.get("headSha") if isinstance(data.get("headSha"), str) else ""; print(("true" if data["allProven"] else "false") + " " + head)' "${report_path}" 2>/dev/null || true)"
+            if [ -z "${parsed}" ]; then
+              echo "::error::Verification JSON report is invalid or missing boolean 'allProven' field." >&2
+              exit 1
+            fi
+            all_proven="${parsed%% *}"
+            report_sha="${parsed#* }"
+            if [ "${parsed}" = "${all_proven}" ]; then
+              report_sha=""
+            fi
+          else
+            echo "::error::Neither jq nor python3 is available to validate the JSON verification report." >&2
+            exit 1
+          fi
+
+          if [ "${rc}" -eq 0 ] && [ "${all_proven}" != "true" ]; then
+            echo "::error::Inconsistent verification result: exit code 0 but allProven=${all_proven}." >&2
+            exit 1
+          fi
+          if [ "${rc}" -eq 1 ] && [ "${all_proven}" != "false" ]; then
+            echo "::error::Inconsistent verification result: exit code 1 but allProven=${all_proven}." >&2
+            exit 1
+          fi
+
+          if [ -n "${expected_sha}" ] && [ "${report_sha}" != "${expected_sha}" ]; then
+            echo "::error::Verification report headSha '${report_sha}' does not match expected head SHA '${expected_sha}'." >&2
+            exit 1
+          fi
+        else
+          if ! grep -Fq '<!-- converge-receipt -->' "${report_path}"; then
+            echo "::error::Verification markdown report is missing expected receipt marker." >&2
+            exit 1
+          fi
+          if [ -n "${expected_sha}" ] && ! grep -Fq "(\`${expected_sha}\`, codemod-only:" "${report_path}"; then
+            echo "::error::Verification markdown report does not match expected head SHA '${expected_sha}'." >&2
+            exit 1
+          fi
+          if [ "${rc}" -eq 0 ]; then
+            all_proven="true"
+          else
+            all_proven="false"
+          fi
         fi
 
         {
