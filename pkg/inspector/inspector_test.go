@@ -547,3 +547,101 @@ func TestPatchInspector_DLPGate(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
+	cases := []struct {
+		name string
+		diff string
+	}{
+		{
+			name: "nul_byte_in_header",
+			diff: "diff --git a/foo\x00.go b/foo.go\n--- a/foo.go\n+++ b/foo.go\n",
+		},
+		{
+			name: "quoted_backslash_escape",
+			diff: "diff --git \"a/\\056gitlab-ci.yml\" \"b/\\056gitlab-ci.yml\"\n--- \"a/\\056gitlab-ci.yml\"\n+++ \"b/\\056gitlab-ci.yml\"\n",
+		},
+		{
+			name: "path_traversal",
+			diff: "diff --git a/foo/../bar.go b/foo/../bar.go\n--- a/foo/../bar.go\n+++ b/foo/../bar.go\n",
+		},
+		{
+			name: "symlink_mode",
+			diff: "diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+/etc/passwd\n",
+		},
+		{
+			name: "gitlink_mode",
+			diff: "diff --git a/sub b/sub\nnew file mode 160000\n--- /dev/null\n+++ b/sub\n@@ -0,0 +1 @@\n+Subproject commit deadbeef\n",
+		},
+		{
+			name: "git_binary_patch",
+			diff: "diff --git a/a.bin b/a.bin\nGIT binary patch\nliteral 1\n",
+		},
+		{
+			name: "binary_files_marker",
+			diff: "Binary files a/a.bin and b/a.bin differ\n",
+		},
+	}
+
+	ctx := t.Context()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(tc.diff)
+			if err := ValidateUntrustedUnifiedDiff(raw); err == nil {
+				t.Fatalf("expected ValidateUntrustedUnifiedDiff to reject %s", tc.name)
+			}
+			sum := sha256.Sum256(raw)
+			insp := &PatchInspector{Fetcher: stubFetcher{data: raw}, Pusher: &stubPusher{sha: "never"}}
+			res, err := insp.ValidateCheckpoint(ctx, activities.ValidateCheckpointRequest{
+				CheckpointURI:  "mem://bad",
+				ExpectedSHA256: hex.EncodeToString(sum[:]),
+			})
+			if err != nil || res.Valid {
+				t.Fatalf("expected ValidateCheckpoint rejection, got res=%+v err=%v", res, err)
+			}
+			_, pushErr := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{RunID: "r-bad"})
+			var appErr *temporal.ApplicationError
+			if !errors.As(pushErr, &appErr) || appErr.Type() != "ERR_POLICY" || !appErr.NonRetryable() {
+				t.Fatalf("expected non-retryable ERR_POLICY from InspectAndPush, got %v", pushErr)
+			}
+		})
+	}
+
+	// Valid diff adding a line containing "Binary files " inside hunk body must pass.
+	valid := []byte("diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1 +1 @@\n-old\n+Binary files are not allowed\n")
+	if err := ValidateUntrustedUnifiedDiff(valid); err != nil {
+		t.Fatalf("expected valid hunk text containing 'Binary files ' to pass, got %v", err)
+	}
+
+	// Sanitized gitEnv must not leak unrelated ambient env vars.
+	t.Setenv("CONVERGE_TEST_AMBIENT_SECRET", "should-not-leak")
+	env := gitEnv("bot", "bot@example.invalid", "")
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "CONVERGE_TEST_AMBIENT_SECRET=") {
+			t.Fatalf("gitEnv leaked ambient env var: %s", entry)
+		}
+	}
+	for _, wantArg := range []string{
+		"core.hooksPath=/dev/null",
+		"core.symlinks=false",
+		"core.fsmonitor=false",
+		"protocol.file.allow=never",
+	} {
+		if !slices.Contains(safeGitArgs(false, "status"), wantArg) {
+			t.Fatalf("safeGitArgs(false) missing %q", wantArg)
+		}
+	}
+	if slices.Contains(safeGitArgs(true, "clone"), "protocol.file.allow=never") {
+		t.Fatal("safeGitArgs(true) must omit protocol.file.allow=never for local repo URLs")
+	}
+	for _, remote := range []string{"https://gitlab.com/org/repo.git", "http://example/repo.git", "ssh://git@host/repo.git", "git://host/repo.git", "git@gitlab.com:org/repo.git"} {
+		if !isRemoteGitURL(remote) {
+			t.Fatalf("expected isRemoteGitURL(%q)=true", remote)
+		}
+	}
+	for _, local := range []string{"/tmp/bare.git", "file:///tmp/bare.git", "./bare.git"} {
+		if isRemoteGitURL(local) {
+			t.Fatalf("expected isRemoteGitURL(%q)=false", local)
+		}
+	}
+}

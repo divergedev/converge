@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -238,7 +239,9 @@ func LoadPolicy(data []byte) (*AuthzPolicy, error) {
 		return nil, errors.New("empty authz policy")
 	}
 	var pol AuthzPolicy
-	if err := yaml.Unmarshal(data, &pol); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&pol); err != nil {
 		return nil, fmt.Errorf("parse authz policy: %w", err)
 	}
 	if err := validatePolicy(&pol); err != nil {
@@ -688,8 +691,11 @@ func (e *PolicyEngine) hasTenantOrGlobalAccess(p Principal, tenantID string, act
 		return true
 	}
 	for _, gr := range p.GlobalRoles {
-		if isRead && containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
-			return true
+		if isRead {
+			if containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
+				return true
+			}
+			continue
 		}
 		if cr, ok := e.roles[gr]; ok && cr.scope == "global" && roleAllowsAction(cr, action) {
 			return true
@@ -711,6 +717,19 @@ func (e *PolicyEngine) candidateRolesForRequest(p Principal, req AuthzRequest, e
 		}
 		seen[r] = struct{}{}
 		out = append(out, r)
+	}
+
+	if isRead && effVis == VisibilityRestricted {
+		for _, gr := range p.GlobalRoles {
+			if containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
+				add(gr)
+			}
+		}
+		if req.TenantID != "" {
+			add(p.ScopedRoles["tenant:"+req.TenantID])
+			add(p.ScopedRoles["tenant:*"])
+		}
+		return out
 	}
 
 	for _, gr := range p.GlobalRoles {
@@ -771,6 +790,13 @@ func checkRoleConstraints(cr compiledRole, req AuthzRequest) *Decision {
 			RuleMatched: "role:" + cr.name + ".constraints.max_planning_budget_cents_usd",
 		}
 	}
+	if req.AllowAutoMerge && cr.constraints.AllowAutoMergeRequest != nil && !*cr.constraints.AllowAutoMergeRequest {
+		return &Decision{
+			Code:        "AUTO_MERGE_DENIED",
+			Reason:      fmt.Sprintf("role %q does not permit allow_auto_merge requests", cr.name),
+			RuleMatched: "role:" + cr.name + ".constraints.allow_auto_merge_request",
+		}
+	}
 	return nil
 }
 
@@ -805,20 +831,18 @@ func (e *PolicyEngine) ReadScope(_ context.Context, p Principal) (ReadScope, err
 		DefaultVisibility: e.policy.Visibility.DefaultMissionVisibility,
 		AllowedRegions:    slices.Clone(p.AllowedRegions),
 	}
+	teamSet := make(map[string]struct{})
+	tenantSet := make(map[string]struct{})
+	envSet := make(map[string]struct{})
 	for _, gr := range p.GlobalRoles {
 		if containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
 			scope.GlobalRead = true
 			break
 		}
-		if cr, ok := e.roles[gr]; ok && cr.scope == "global" && roleAllowsAction(cr, ActionMissionRead) {
-			scope.GlobalRead = true
-			break
+		if cr, ok := e.roles[gr]; ok && cr.scope == "global" && (roleAllowsAction(cr, ActionMissionRead) || roleAllowsAction(cr, ActionRunRead)) {
+			teamSet["*"] = struct{}{}
 		}
 	}
-
-	teamSet := make(map[string]struct{})
-	tenantSet := make(map[string]struct{})
-	envSet := make(map[string]struct{})
 	for k, roleName := range p.ScopedRoles {
 		cr, ok := e.roles[roleName]
 		if ok && !roleAllowsAction(cr, ActionMissionRead) && !roleAllowsAction(cr, ActionRunRead) {

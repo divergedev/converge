@@ -125,6 +125,7 @@ type AuthzRequest struct {
 	Priority               converge.Priority
 	BudgetCentsUSD         int
 	PlanningBudgetCentsUSD int
+	AllowAutoMerge         bool
 	ProposerActor          string
 	AuthorActor            string
 	RequesterActor         string

@@ -212,11 +212,15 @@ func isSafeRelativeSymlink(relPath, linkTarget string) bool {
 // GitLabCommitPusher implements inspector.BranchPusher using GitLab REST commits API
 // with zero local git binary required.
 type GitLabCommitPusher struct {
-	provider         *GitLabProvider
-	authorName       string
-	authorEmail      string
-	branchNormalizer func(string) string
-	patchFetcher     inspector.PatchFetcher
+	provider          *GitLabProvider
+	authorName        string
+	authorEmail       string
+	branchNormalizer  func(string) string
+	patchFetcher      inspector.PatchFetcher
+	extraProtected    []string
+	immutablePrefixes []string
+	diffRules         []converge.DiffContentRule
+	dlpInspector      dlp.Inspector
 }
 
 var (
@@ -228,6 +232,18 @@ var (
 func (p *GitLabCommitPusher) WithPatchFetcher(f inspector.PatchFetcher) *GitLabCommitPusher {
 	if p != nil {
 		p.patchFetcher = f
+	}
+	return p
+}
+
+// WithPatchPolicy configures protected paths, immutable prefixes, diff content rules,
+// and DLP inspection for ReplaceBranchWithLease.
+func (p *GitLabCommitPusher) WithPatchPolicy(extraProtected, immutablePrefixes []string, diffRules []converge.DiffContentRule, dlpInspector dlp.Inspector) *GitLabCommitPusher {
+	if p != nil {
+		p.extraProtected = append([]string(nil), extraProtected...)
+		p.immutablePrefixes = append([]string(nil), immutablePrefixes...)
+		p.diffRules = append([]converge.DiffContentRule(nil), diffRules...)
+		p.dlpInspector = dlpInspector
 	}
 	return p
 }
@@ -456,14 +472,32 @@ func (p *GitLabCommitPusher) ReplaceBranchWithLease(
 	if err := inspector.VerifyPatchSHA256(patch, patchSHA256, true); err != nil {
 		return "", err
 	}
+	if err := inspector.ValidateUntrustedUnifiedDiff(patch); err != nil {
+		return "", fmt.Errorf("replacement patch rejected: %w", err)
+	}
 	files := inspector.ExtractChangedFiles(patch)
-	if hits := converge.CheckProtectedPaths(files, nil); len(hits) > 0 {
+	extra := append([]string(nil), p.extraProtected...)
+	for _, raw := range p.immutablePrefixes {
+		pref := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
+		if pref == "" {
+			continue
+		}
+		if !strings.HasSuffix(pref, "/") {
+			pref += "/"
+		}
+		extra = append(extra, pref)
+	}
+	if hits := converge.CheckProtectedPaths(files, extra); len(hits) > 0 {
 		return "", fmt.Errorf("replacement patch touches protected paths: %s", strings.Join(hits, ", "))
 	}
-	if hits := converge.CheckDiffContent(patch, inspector.DefaultDiffContentRules()); len(hits) > 0 {
+	rules := p.diffRules
+	if len(rules) == 0 {
+		rules = inspector.DefaultDiffContentRules()
+	}
+	if hits := converge.CheckDiffContent(patch, rules); len(hits) > 0 {
 		return "", fmt.Errorf("replacement patch violates diff guard rules: %d hit(s)", len(hits))
 	}
-	if dlpHits, dlpErr := dlp.CheckUnifiedDiff(ctx, nil, patch); dlpErr != nil || len(dlpHits) > 0 {
+	if dlpHits, dlpErr := dlp.CheckUnifiedDiff(ctx, p.dlpInspector, patch); dlpErr != nil || len(dlpHits) > 0 {
 		return "", fmt.Errorf("replacement patch blocked by DLP policy: %d file(s)", len(dlpHits))
 	}
 
@@ -857,6 +891,9 @@ type diffHunk struct {
 }
 
 func parseUnifiedDiff(diffBytes []byte) ([]filePatch, error) {
+	if err := inspector.ValidateUntrustedUnifiedDiff(diffBytes); err != nil {
+		return nil, err
+	}
 	rawLines := strings.Split(strings.TrimSuffix(string(diffBytes), "\n"), "\n")
 	var (
 		patches []filePatch
