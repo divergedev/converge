@@ -195,6 +195,12 @@ const (
 	// ConvergeServiceApplyRepoAutonomyActionProcedure is the fully-qualified name of the
 	// ConvergeService's ApplyRepoAutonomyAction RPC.
 	ConvergeServiceApplyRepoAutonomyActionProcedure = "/converge.v1.ConvergeService/ApplyRepoAutonomyAction"
+	// ConvergeServiceGetCompliancePostureProcedure is the fully-qualified name of the ConvergeService's
+	// GetCompliancePosture RPC.
+	ConvergeServiceGetCompliancePostureProcedure = "/converge.v1.ConvergeService/GetCompliancePosture"
+	// ConvergeServiceExportComplianceProofProcedure is the fully-qualified name of the
+	// ConvergeService's ExportComplianceProof RPC.
+	ConvergeServiceExportComplianceProofProcedure = "/converge.v1.ConvergeService/ExportComplianceProof"
 )
 
 // ConvergeServiceClient is a client for the converge.v1.ConvergeService service.
@@ -253,6 +259,8 @@ type ConvergeServiceClient interface {
 	ListRepoReadiness(context.Context, *connect.Request[v1.ListRepoReadinessRequest]) (*connect.Response[v1.ListRepoReadinessResponse], error)
 	GetRunAutoMergeExplanation(context.Context, *connect.Request[v1.GetRunAutoMergeExplanationRequest]) (*connect.Response[v1.GetRunAutoMergeExplanationResponse], error)
 	ApplyRepoAutonomyAction(context.Context, *connect.Request[v1.ApplyRepoAutonomyActionRequest]) (*connect.Response[v1.ApplyRepoAutonomyActionResponse], error)
+	GetCompliancePosture(context.Context, *connect.Request[v1.GetCompliancePostureRequest]) (*connect.Response[v1.GetCompliancePostureResponse], error)
+	ExportComplianceProof(context.Context, *connect.Request[v1.ExportComplianceProofRequest]) (*connect.Response[v1.ExportComplianceProofResponse], error)
 }
 
 // NewConvergeServiceClient constructs a client for the converge.v1.ConvergeService service. By
@@ -590,6 +598,18 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("ApplyRepoAutonomyAction")),
 			connect.WithClientOptions(opts...),
 		),
+		getCompliancePosture: connect.NewClient[v1.GetCompliancePostureRequest, v1.GetCompliancePostureResponse](
+			httpClient,
+			baseURL+ConvergeServiceGetCompliancePostureProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("GetCompliancePosture")),
+			connect.WithClientOptions(opts...),
+		),
+		exportComplianceProof: connect.NewClient[v1.ExportComplianceProofRequest, v1.ExportComplianceProofResponse](
+			httpClient,
+			baseURL+ConvergeServiceExportComplianceProofProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ExportComplianceProof")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -649,6 +669,8 @@ type convergeServiceClient struct {
 	listRepoReadiness          *connect.Client[v1.ListRepoReadinessRequest, v1.ListRepoReadinessResponse]
 	getRunAutoMergeExplanation *connect.Client[v1.GetRunAutoMergeExplanationRequest, v1.GetRunAutoMergeExplanationResponse]
 	applyRepoAutonomyAction    *connect.Client[v1.ApplyRepoAutonomyActionRequest, v1.ApplyRepoAutonomyActionResponse]
+	getCompliancePosture       *connect.Client[v1.GetCompliancePostureRequest, v1.GetCompliancePostureResponse]
+	exportComplianceProof      *connect.Client[v1.ExportComplianceProofRequest, v1.ExportComplianceProofResponse]
 }
 
 // SubmitWorkOrder calls converge.v1.ConvergeService.SubmitWorkOrder.
@@ -921,6 +943,16 @@ func (c *convergeServiceClient) ApplyRepoAutonomyAction(ctx context.Context, req
 	return c.applyRepoAutonomyAction.CallUnary(ctx, req)
 }
 
+// GetCompliancePosture calls converge.v1.ConvergeService.GetCompliancePosture.
+func (c *convergeServiceClient) GetCompliancePosture(ctx context.Context, req *connect.Request[v1.GetCompliancePostureRequest]) (*connect.Response[v1.GetCompliancePostureResponse], error) {
+	return c.getCompliancePosture.CallUnary(ctx, req)
+}
+
+// ExportComplianceProof calls converge.v1.ConvergeService.ExportComplianceProof.
+func (c *convergeServiceClient) ExportComplianceProof(ctx context.Context, req *connect.Request[v1.ExportComplianceProofRequest]) (*connect.Response[v1.ExportComplianceProofResponse], error) {
+	return c.exportComplianceProof.CallUnary(ctx, req)
+}
+
 // ConvergeServiceHandler is an implementation of the converge.v1.ConvergeService service.
 type ConvergeServiceHandler interface {
 	SubmitWorkOrder(context.Context, *connect.Request[v1.SubmitWorkOrderRequest]) (*connect.Response[v1.SubmitWorkOrderResponse], error)
@@ -977,6 +1009,8 @@ type ConvergeServiceHandler interface {
 	ListRepoReadiness(context.Context, *connect.Request[v1.ListRepoReadinessRequest]) (*connect.Response[v1.ListRepoReadinessResponse], error)
 	GetRunAutoMergeExplanation(context.Context, *connect.Request[v1.GetRunAutoMergeExplanationRequest]) (*connect.Response[v1.GetRunAutoMergeExplanationResponse], error)
 	ApplyRepoAutonomyAction(context.Context, *connect.Request[v1.ApplyRepoAutonomyActionRequest]) (*connect.Response[v1.ApplyRepoAutonomyActionResponse], error)
+	GetCompliancePosture(context.Context, *connect.Request[v1.GetCompliancePostureRequest]) (*connect.Response[v1.GetCompliancePostureResponse], error)
+	ExportComplianceProof(context.Context, *connect.Request[v1.ExportComplianceProofRequest]) (*connect.Response[v1.ExportComplianceProofResponse], error)
 }
 
 // NewConvergeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1310,6 +1344,18 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("ApplyRepoAutonomyAction")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceGetCompliancePostureHandler := connect.NewUnaryHandler(
+		ConvergeServiceGetCompliancePostureProcedure,
+		svc.GetCompliancePosture,
+		connect.WithSchema(convergeServiceMethods.ByName("GetCompliancePosture")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceExportComplianceProofHandler := connect.NewUnaryHandler(
+		ConvergeServiceExportComplianceProofProcedure,
+		svc.ExportComplianceProof,
+		connect.WithSchema(convergeServiceMethods.ByName("ExportComplianceProof")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/converge.v1.ConvergeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConvergeServiceSubmitWorkOrderProcedure:
@@ -1420,6 +1466,10 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceGetRunAutoMergeExplanationHandler.ServeHTTP(w, r)
 		case ConvergeServiceApplyRepoAutonomyActionProcedure:
 			convergeServiceApplyRepoAutonomyActionHandler.ServeHTTP(w, r)
+		case ConvergeServiceGetCompliancePostureProcedure:
+			convergeServiceGetCompliancePostureHandler.ServeHTTP(w, r)
+		case ConvergeServiceExportComplianceProofProcedure:
+			convergeServiceExportComplianceProofHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1643,4 +1693,12 @@ func (UnimplementedConvergeServiceHandler) GetRunAutoMergeExplanation(context.Co
 
 func (UnimplementedConvergeServiceHandler) ApplyRepoAutonomyAction(context.Context, *connect.Request[v1.ApplyRepoAutonomyActionRequest]) (*connect.Response[v1.ApplyRepoAutonomyActionResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ApplyRepoAutonomyAction is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) GetCompliancePosture(context.Context, *connect.Request[v1.GetCompliancePostureRequest]) (*connect.Response[v1.GetCompliancePostureResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetCompliancePosture is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ExportComplianceProof(context.Context, *connect.Request[v1.ExportComplianceProofRequest]) (*connect.Response[v1.ExportComplianceProofResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ExportComplianceProof is not implemented"))
 }

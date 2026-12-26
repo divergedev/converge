@@ -309,6 +309,14 @@ func (b *serverMCPBridge) ApplyRepoAutonomyAction(ctx context.Context, req *conv
 	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ApplyRepoAutonomyAction)
 }
 
+func (b *serverMCPBridge) GetCompliancePosture(ctx context.Context, req *convergev1.GetCompliancePostureRequest) (*convergev1.GetCompliancePostureResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetCompliancePosture)
+}
+
+func (b *serverMCPBridge) ExportComplianceProof(ctx context.Context, req *convergev1.ExportComplianceProofRequest) (*convergev1.ExportComplianceProofResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ExportComplianceProof)
+}
+
 // MCPHandler adapts Server onto the generated convergev1.ConvergeServiceMCPHandler interface.
 func (s *Server) MCPHandler(authToken string) convergev1.ConvergeServiceMCPHandler {
 	return &serverMCPBridge{srv: s, authToken: authToken}

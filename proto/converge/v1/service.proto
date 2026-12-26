@@ -121,4 +121,6 @@ service ConvergeService {
   rpc ListRepoReadiness(ListRepoReadinessRequest) returns (ListRepoReadinessResponse);
   rpc GetRunAutoMergeExplanation(GetRunAutoMergeExplanationRequest) returns (GetRunAutoMergeExplanationResponse);
   rpc ApplyRepoAutonomyAction(ApplyRepoAutonomyActionRequest) returns (ApplyRepoAutonomyActionResponse);
+  rpc GetCompliancePosture(GetCompliancePostureRequest) returns (GetCompliancePostureResponse);
+  rpc ExportComplianceProof(ExportComplianceProofRequest) returns (ExportComplianceProofResponse);
 }
