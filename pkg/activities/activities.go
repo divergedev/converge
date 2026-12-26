@@ -80,6 +80,7 @@ type EvaluateDiffCriticRequest struct {
 	RunID            string   `json:"runId"`
 	RepoPath         string   `json:"repoPath"`
 	PatchURI         string   `json:"patchUri"`
+	ParentPatchURI   string   `json:"parentPatchUri,omitempty"`
 	BuilderModel     string   `json:"builderModel"`
 	CriticModel      string   `json:"criticModel,omitempty"`
 	WorkOrderSummary string   `json:"workOrderSummary,omitempty"`

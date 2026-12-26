@@ -15,6 +15,7 @@ func TestExtractCitedContextPaths(t *testing.T) {
 {"tool":"read_file","path":".factory-context/skills/temporal-developer/SKILL.md"}
 {"tool":"read_file","text":"also checked .factory-context/skills/temporal-developer/SKILL.md, .skills/service/SKILL.md, and .converge-context/graph-summary.md."}
 {"tool":"read_file","path":".factory-context/../secret.env"}
+{"tool":"read_file","path":".factory-context/skills/testing/.."}
 `)
 	got := ExtractCitedContextPaths(transcript)
 	want := []string{
@@ -77,5 +78,32 @@ func TestSummarizeSkillCitations(t *testing.T) {
 		temporalStat.CitedFirstTryPassRate != 1.0 || temporalStat.UncitedFirstTryPassRate != 0.0 ||
 		temporalStat.AvgApproxTokens != 350 {
 		t.Fatalf("unexpected temporal stat: %+v", *temporalStat)
+	}
+
+	// Mixed corpus: citation-only run must not push CitationRate above 1.0.
+	mixed := Corpus{
+		Entries: []CorpusEntry{
+			{
+				RunID:  "m1",
+				Bucket: BucketFirstTryPass,
+				ContextManifest: []converge.ContextManifestEntry{
+					{Path: ".factory-context/skills/testing/SKILL.md", ApproxTokens: 100, Source: "skill"},
+				},
+				CitedContextPaths: []string{".factory-context/skills/testing/SKILL.md"},
+			},
+			{
+				RunID:             "m2",
+				Bucket:            BucketFirstTryPass,
+				CitedContextPaths: []string{".factory-context/skills/testing/SKILL.md"},
+			},
+		},
+	}
+	mixedReport := SummarizeSkillCitations(mixed)
+	for _, st := range mixedReport.Stats {
+		if st.Name == "skills/testing" {
+			if st.StagedRuns != 1 || st.CitedRuns != 2 || st.CitationRate != 1.0 {
+				t.Fatalf("expected stagedRuns=1 citedRuns=2 citationRate=1.0, got %+v", st)
+			}
+		}
 	}
 }

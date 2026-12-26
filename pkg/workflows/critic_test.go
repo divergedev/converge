@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/repair"
 )
 
 func setupCriticTestEnv(t *testing.T, ts *testsuite.WorkflowTestSuite) (*testsuite.TestWorkflowEnvironment, *activities.Activities) {
@@ -196,5 +198,210 @@ func TestRepoTaskWorkflow_PrePushCriticExhaustedEscalatesWithoutPush(t *testing.
 	}
 	if res.Proof.SpendCentsUSD != 6 {
 		t.Fatalf("expected critic cost accumulated (6), got %d", res.Proof.SpendCentsUSD)
+	}
+}
+
+func TestRepoTaskWorkflow_PrePushCriticBudgetCapStopsRetry(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env, acts := setupCriticTestEnv(t, &ts)
+
+	var seenMaxCost int
+	criticCalls := 0
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+		ExitCode:    0,
+		PatchURI:    "gs://bucket/patch.diff",
+		PatchSHA256: "sha256-cost",
+		MetaURI:     "gs://bucket/meta.json",
+	}, nil)
+	env.OnActivity(acts.EvaluateDiffCritic, mock.Anything, mock.Anything).Return(func(_ context.Context, req activities.EvaluateDiffCriticRequest) (activities.EvaluateDiffCriticResult, error) {
+		criticCalls++
+		seenMaxCost = req.MaxCostCents
+		return activities.EvaluateDiffCriticResult{
+			Approved:      false,
+			Feedback:      "<critic_feedback>\nverdict: REJECTED\n</critic_feedback>",
+			CostCents:     5,
+			BlockingCount: 1,
+		}, nil
+	})
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, RepoTaskInput{
+		Order: converge.WorkOrder{
+			RunID:             "critic-budget-1",
+			IntentSummary:     "Bounded critic spend",
+			MaxRepairAttempts: 3,
+			BudgetCentsUSD:    5,
+		},
+		RepoPath:            "org/svc",
+		EffectiveTier:       converge.AutonomyTier1Scoped,
+		Command:             "Do bounded change",
+		Model:               "gemini-2.5-flash",
+		PollInterval:        time.Second,
+		EnablePrePushCritic: true,
+		CriticModel:         "claude-3-7-sonnet",
+	})
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res RepoTaskResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatalf("GetWorkflowResult: %v", err)
+	}
+	if seenMaxCost != 5 || criticCalls != 1 || res.Outcome != "ESCALATED" || res.Reason != "budget_exhausted" {
+		t.Fatalf("expected maxCost=5 calls=1 ESCALATED/budget_exhausted, got maxCost=%d calls=%d outcome=%q reason=%q", seenMaxCost, criticCalls, res.Outcome, res.Reason)
+	}
+}
+
+func TestRepoTaskWorkflow_PrePushCriticPropagatesMarkChangeReadyError(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env, acts := setupCriticTestEnv(t, &ts)
+
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+		ExitCode:    0,
+		PatchURI:    "gs://bucket/patch.diff",
+		PatchSHA256: "sha256-bad",
+		MetaURI:     "gs://bucket/meta.json",
+	}, nil)
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{}, nil)
+	env.OnActivity(acts.EvaluateDiffCritic, mock.Anything, mock.Anything).Return(activities.EvaluateDiffCriticResult{
+		Approved:      false,
+		Feedback:      "<critic_feedback>\nverdict: REJECTED\n</critic_feedback>",
+		CostCents:     2,
+		BlockingCount: 1,
+	}, nil)
+	env.OnActivity(acts.MarkChangeReady, mock.Anything, mock.Anything).Return(errors.New("vcs unavailable"))
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, RepoTaskInput{
+		Order: converge.WorkOrder{
+			RunID:             "critic-vcs-err-1",
+			IntentSummary:     "Existing draft escalation",
+			MaxRepairAttempts: 1,
+		},
+		RepoPath:            "org/svc",
+		EffectiveTier:       converge.AutonomyTier1Scoped,
+		ExistingChangeID:    "99",
+		ExistingBranch:      "bot/existing",
+		ExpectedHeadSHA:     "head111",
+		Command:             "Fix existing draft",
+		Model:               "gemini-2.5-flash",
+		PollInterval:        time.Second,
+		EnablePrePushCritic: true,
+		CriticModel:         "claude-3-7-sonnet",
+	})
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() == nil || !strings.Contains(env.GetWorkflowError().Error(), "vcs unavailable") {
+		t.Fatalf("expected MarkChangeReady error propagated, got completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+}
+
+func TestRepoTaskWorkflow_PrePushCriticMarksRejectedCellDeadEndAndBlocksPromote(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env, acts := setupCriticTestEnv(t, &ts)
+
+	var rejectedCellID string
+	var promoteErr error
+	sbCall := 0
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(func(_ context.Context, _ converge.SandboxRequest) (converge.SandboxResult, error) {
+		sbCall++
+		if sbCall == 1 {
+			return converge.SandboxResult{
+				ExitCode:    0,
+				PatchURI:    "gs://bucket/bad-cell.diff",
+				PatchSHA256: "sha256-bad",
+				MetaURI:     "gs://bucket/meta.json",
+			}, nil
+		}
+		return converge.SandboxResult{
+			ExitCode:    0,
+			PatchURI:    "gs://bucket/good-cell.diff",
+			PatchSHA256: "sha256-good",
+			MetaURI:     "gs://bucket/meta.json",
+		}, nil
+	})
+	criticCalls := 0
+	env.OnActivity(acts.EvaluateDiffCritic, mock.Anything, mock.Anything).Return(func(_ context.Context, _ activities.EvaluateDiffCriticRequest) (activities.EvaluateDiffCriticResult, error) {
+		criticCalls++
+		if criticCalls == 1 {
+			return activities.EvaluateDiffCriticResult{
+				Approved:      false,
+				Feedback:      "<critic_feedback>\nverdict: REJECTED\n</critic_feedback>",
+				CostCents:     2,
+				BlockingCount: 1,
+			}, nil
+		}
+		return activities.EvaluateDiffCriticResult{Approved: true, CostCents: 1}, nil
+	})
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(activities.DiffInspectAndPushResult{
+		HeadSHA:           "head222",
+		ChangedFilesCount: 1,
+	}, nil)
+	env.OnSignalExternalWorkflow(
+		mock.Anything, mock.Anything, mock.Anything, SignalAcquireLease, mock.Anything,
+	).Return(func(_, _, _, _ string, _ interface{}) error {
+		env.SignalWorkflow(SignalLeaseGranted, LeaseGrant{Epoch: 1})
+		return nil
+	})
+	env.OnSignalExternalWorkflow(
+		mock.Anything, mock.Anything, mock.Anything, SignalReleaseLease, mock.Anything,
+	).Return(nil)
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{ChangeID: "77"}, nil)
+	env.OnActivity(acts.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{
+		CIFinished: false,
+	}, nil)
+
+	env.RegisterDelayedCallback(func() {
+		val, err := env.QueryWorkflow(QueryTaskState)
+		if err != nil {
+			t.Fatalf("QueryTaskState: %v", err)
+		}
+		var snap TaskStateSnapshot
+		if err := val.Get(&snap); err != nil {
+			t.Fatalf("decode snapshot: %v", err)
+		}
+		for _, c := range snap.ArchiveCells {
+			if c.PatchURI == "gs://bucket/bad-cell.diff" {
+				if c.Status != repair.CellDeadEnd || c.InspectorOK {
+					t.Fatalf("expected bad cell dead-end & InspectorOK=false, got %+v", c)
+				}
+				rejectedCellID = c.CellID
+			}
+		}
+		if rejectedCellID == "" {
+			t.Fatalf("did not find critic-rejected cell in archive: %+v", snap.ArchiveCells)
+		}
+		env.UpdateWorkflow(UpdateTaskControl, "u-promote-rejected", &testsuite.TestUpdateCallback{
+			OnReject:   func(err error) { promoteErr = err },
+			OnComplete: func(_ any, err error) { promoteErr = err },
+		}, TaskControlUpdateRequest{
+			Action:          "promote_cell",
+			CellID:          rejectedCellID,
+			ExpectedHeadSHA: "head222",
+			Actor:           "op",
+		})
+	}, 2*time.Second)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalAbort, AbortSignal{Reason: "done", Actor: "test"})
+	}, 3*time.Second)
+
+	env.OnActivity(acts.CloseChangeAndCleanup, mock.Anything, mock.Anything).Return(nil)
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, RepoTaskInput{
+		Order: converge.WorkOrder{
+			RunID:             "critic-promote-guard-1",
+			IntentSummary:     "Block promotion of critic-rejected cell",
+			MaxRepairAttempts: 2,
+		},
+		RepoPath:            "org/svc",
+		EffectiveTier:       converge.AutonomyTier1Scoped,
+		Command:             "Fix logging",
+		Model:               "gemini-2.5-flash",
+		PollInterval:        10 * time.Second,
+		EnablePrePushCritic: true,
+		CriticModel:         "claude-3-7-sonnet",
+	})
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	if promoteErr == nil || !strings.Contains(promoteErr.Error(), "not eligible for promotion") {
+		t.Fatalf("expected promote_cell rejected for critic-rejected cell, got err=%v", promoteErr)
 	}
 }

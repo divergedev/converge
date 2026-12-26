@@ -91,9 +91,6 @@ func WrapContextTarballStager(inner TarballStager, provider converge.RepoContext
 				return files[i].RelPath < files[j].RelPath
 			})
 		}
-		if cfg.OnManifest != nil {
-			cfg.OnManifest(runID, repoPath, BuildContextManifest(ctxDir, files))
-		}
 		out, injectErr := injectContextFiles(baseGz, ctxDir, files)
 		if injectErr != nil {
 			logger.Warn("context stager inject failed; returning base tarball", "repo", repoPath, "error", injectErr)
@@ -101,6 +98,9 @@ func WrapContextTarballStager(inner TarballStager, provider converge.RepoContext
 				cfg.OnWarning("inject", injectErr)
 			}
 			return baseGz, nil
+		}
+		if cfg.OnManifest != nil {
+			cfg.OnManifest(runID, repoPath, BuildContextManifest(ctxDir, files))
 		}
 		return out, nil
 	}

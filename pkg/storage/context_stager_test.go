@@ -206,6 +206,23 @@ func TestBuildContextManifestAndOnManifestCallback(t *testing.T) {
 			t.Fatalf("source for %s = %q, want %q (all=%+v)", p, sourceByPath[p], want, sourceByPath)
 		}
 	}
+
+	// Corrupt base tarball must NOT emit a manifest callback.
+	calledOnErr := false
+	errStager := WrapContextTarballStager(func(_ context.Context, _, _, _ string) ([]byte, error) {
+		return []byte("not-gzip"), nil
+	}, prov, ContextStagerConfig{
+		ContextDir: ".converge-context",
+		OnManifest: func(_, _ string, _ []converge.ContextManifestEntry) {
+			calledOnErr = true
+		},
+	})
+	if out, err := errStager(context.Background(), "run-bad", "org/svc", "abc123"); err != nil || string(out) != "not-gzip" {
+		t.Fatalf("expected fail-open returning raw base bytes, got out=%q err=%v", string(out), err)
+	}
+	if calledOnErr {
+		t.Fatal("OnManifest must not be called when injectContextFiles fails")
+	}
 }
 
 func TestCompositeContextProvider_MergesAndDLPFiltersSkillRules(t *testing.T) {

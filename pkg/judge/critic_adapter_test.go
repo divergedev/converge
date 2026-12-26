@@ -7,16 +7,23 @@ import (
 	"testing"
 
 	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/dlp"
 )
 
 type stubPatchReader struct {
 	data    []byte
+	byURI   map[string][]byte
 	err     error
 	lastMax int64
 }
 
-func (s *stubPatchReader) FetchPatch(_ context.Context, _ string, maxBytes int64) ([]byte, error) {
+func (s *stubPatchReader) FetchPatch(_ context.Context, uri string, maxBytes int64) ([]byte, error) {
 	s.lastMax = maxBytes
+	if s.byURI != nil {
+		if b, ok := s.byURI[uri]; ok {
+			return b, s.err
+		}
+	}
 	return s.data, s.err
 }
 
@@ -112,6 +119,72 @@ func TestActivitiesCriticAdapter(t *testing.T) {
 			CriticModel:  "claude-3-7-sonnet",
 		}); !errors.Is(err, ErrCriticSameModelFamily) {
 			t.Fatalf("expected ErrCriticSameModelFamily, got %v", err)
+		}
+	})
+
+	t.Run("composes parent and delta patches", func(t *testing.T) {
+		ev := &stubCriticEvaluator{verdict: CriticVerdict{Approved: true}}
+		ad := &ActivitiesCriticAdapter{
+			Evaluator: ev,
+			PatchReader: &stubPatchReader{
+				byURI: map[string][]byte{
+					"gs://bucket/parent.diff": []byte("diff --git a/p.go b/p.go\n+parent\n"),
+					"gs://bucket/delta.diff":  []byte("diff --git a/d.go b/d.go\n+delta\n"),
+				},
+			},
+			DefaultModel: "claude-3-7-sonnet",
+		}
+		res, err := ad.EvaluateDiff(t.Context(), activities.EvaluateDiffCriticRequest{
+			ParentPatchURI: "gs://bucket/parent.diff",
+			PatchURI:       "gs://bucket/delta.diff",
+			BuilderModel:   "gemini-2.5-flash",
+		})
+		if err != nil || !res.Approved {
+			t.Fatalf("expected approved composed evaluation, got res=%+v err=%v", res, err)
+		}
+		gotDiff := string(ev.lastReq.Diff)
+		if !strings.Contains(gotDiff, "+parent") || !strings.Contains(gotDiff, "+delta") {
+			t.Fatalf("expected both parent and delta patches in critic diff, got %q", gotDiff)
+		}
+	})
+
+	t.Run("blocks DLP-flagged diff before calling evaluator", func(t *testing.T) {
+		ev := &stubCriticEvaluator{verdict: CriticVerdict{Approved: true}}
+		ad := &ActivitiesCriticAdapter{
+			Evaluator:    ev,
+			PatchReader:  &stubPatchReader{data: []byte("diff --git a/a.go b/a.go\n+ssn := \"123-45-6789\"\n")},
+			DefaultModel: "claude-3-7-sonnet",
+		}
+		_, err := ad.EvaluateDiff(t.Context(), activities.EvaluateDiffCriticRequest{
+			PatchURI:     "gs://bucket/patch.diff",
+			BuilderModel: "gemini-2.5-flash",
+		})
+		if !errors.Is(err, ErrCriticDiffBlockedByDLP) {
+			t.Fatalf("expected ErrCriticDiffBlockedByDLP, got %v", err)
+		}
+		if len(ev.lastReq.Diff) != 0 {
+			t.Fatal("evaluator must not be called for DLP-blocked diff")
+		}
+
+		// Custom DLPInspector hit and error both fail closed.
+		ad.PatchReader = &stubPatchReader{data: []byte("diff --git a/a.go b/a.go\n+clean\n")}
+		ad.DLPInspector = dlp.InspectorFunc(func(_ context.Context, _ string) ([]string, error) {
+			return []string{"CUSTOM_PHI"}, nil
+		})
+		if _, err := ad.EvaluateDiff(t.Context(), activities.EvaluateDiffCriticRequest{
+			PatchURI:     "gs://bucket/patch.diff",
+			BuilderModel: "gemini-2.5-flash",
+		}); !errors.Is(err, ErrCriticDiffBlockedByDLP) {
+			t.Fatalf("expected ErrCriticDiffBlockedByDLP on custom hit, got %v", err)
+		}
+		ad.DLPInspector = dlp.InspectorFunc(func(_ context.Context, _ string) ([]string, error) {
+			return nil, errors.New("dlp offline")
+		})
+		if _, err := ad.EvaluateDiff(t.Context(), activities.EvaluateDiffCriticRequest{
+			PatchURI:     "gs://bucket/patch.diff",
+			BuilderModel: "gemini-2.5-flash",
+		}); !errors.Is(err, ErrCriticDiffBlockedByDLP) {
+			t.Fatalf("expected ErrCriticDiffBlockedByDLP on inspector error, got %v", err)
 		}
 	})
 }

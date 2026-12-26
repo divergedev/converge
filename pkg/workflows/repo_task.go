@@ -484,6 +484,13 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 								nil,
 							)
 						}
+						if target.Status == repair.CellDeadEnd || !target.InspectorOK {
+							return temporal.NewNonRetryableApplicationError(
+								fmt.Sprintf("cell %q is not eligible for promotion", cellID),
+								UpdateErrInvalidState,
+								nil,
+							)
+						}
 					}
 				default:
 					return temporal.NewNonRetryableApplicationError(
@@ -1267,7 +1274,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			}
 			if pendingPromote != nil {
 				target, ok := archive.ResolveCanonical(pendingPromote.CellID)
-				if !ok || target.Status == repair.CellStaleBase || strings.TrimSpace(target.PatchURI) == "" {
+				if !ok || target.Status == repair.CellStaleBase || target.Status == repair.CellDeadEnd || !target.InspectorOK || strings.TrimSpace(target.PatchURI) == "" {
 					continue
 				}
 				var live converge.MergeState
@@ -2031,8 +2038,46 @@ taskLoop:
 
 			if in.EnablePrePushCritic && !in.CodemodOnly && strings.TrimSpace(sbRes.PatchURI) != "" &&
 				workflow.GetVersion(ctx, "repo-task-pre-push-critic-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
-				var criticRes activities.EvaluateDiffCriticResult
-				if err := workflow.ExecuteActivity(shortCtx, actRef.EvaluateDiffCritic, activities.EvaluateDiffCriticRequest{
+				criticMaxCost := 0
+				if in.Order.BudgetCentsUSD > 0 {
+					criticMaxCost = in.Order.BudgetCentsUSD - proof.SpendCentsUSD
+					if criticMaxCost <= 0 {
+						if archiveEnabled {
+							_, _ = archive.Upsert(repair.AttemptCell{
+								Key:         dispatchCellKey,
+								DispatchSeq: dispatchSeq,
+								PatchURI:    sbRes.PatchURI,
+								PatchSHA256: sbRes.PatchSHA256,
+								InspectorOK: false,
+								Status:      repair.CellDeadEnd,
+							})
+							syncArchiveSnapshot()
+						}
+						if snap.ChangeID != "" {
+							if err := workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+								RepoPath:    in.RepoPath,
+								ChangeID:    snap.ChangeID,
+								ReviewerIDs: in.ReviewerIDs,
+							}).Get(ctx, nil); err != nil {
+								return RepoTaskResult{}, err
+							}
+						}
+						snap.State = "ESCALATED"
+						emitTrace(shortCtx, "EscalateDraft", "ESCALATED", attempt, 0)
+						res = RepoTaskResult{
+							RunID:    in.Order.RunID,
+							RepoPath: in.RepoPath,
+							Outcome:  "ESCALATED",
+							ChangeID: snap.ChangeID,
+							HeadSHA:  snap.HeadSHA,
+							Attempts: attempt,
+							Reason:   "budget_exhausted",
+							Proof:    proof,
+						}
+						return res, nil
+					}
+				}
+				criticReq := activities.EvaluateDiffCriticRequest{
 					RunID:            in.Order.RunID,
 					RepoPath:         in.RepoPath,
 					PatchURI:         sbRes.PatchURI,
@@ -2040,26 +2085,56 @@ taskLoop:
 					CriticModel:      in.CriticModel,
 					WorkOrderSummary: in.Order.IntentSummary,
 					SkillRules:       in.SkillRules,
-				}).Get(ctx, &criticRes); err != nil {
+					MaxCostCents:     criticMaxCost,
+				}
+				if activeCheckpoint != nil {
+					criticReq.ParentPatchURI = activeCheckpoint.URI
+				} else if archiveEnabled && activeParentCellID != repair.RootCellID && activeParentPatchURI != "" {
+					criticReq.ParentPatchURI = activeParentPatchURI
+				}
+				var criticRes activities.EvaluateDiffCriticResult
+				if err := workflow.ExecuteActivity(shortCtx, actRef.EvaluateDiffCritic, criticReq).Get(ctx, &criticRes); err != nil {
 					return RepoTaskResult{}, err
 				}
 				proof.SpendCentsUSD += criticRes.CostCents
+				if criticRes.Skipped {
+					workflow.GetLogger(ctx).Warn("pre-push critic skipped: no DiffCritic configured or no critic model", "runId", in.Order.RunID)
+				}
 				if !criticRes.Skipped && !criticRes.Approved {
+					if archiveEnabled {
+						_, _ = archive.Upsert(repair.AttemptCell{
+							Key:         dispatchCellKey,
+							DispatchSeq: dispatchSeq,
+							PatchURI:    sbRes.PatchURI,
+							PatchSHA256: sbRes.PatchSHA256,
+							InspectorOK: false,
+							SpendCents:  proof.SpendCentsUSD,
+							Status:      repair.CellDeadEnd,
+						})
+						syncArchiveSnapshot()
+					}
 					if strings.TrimSpace(criticRes.Feedback) != "" {
 						lastDiagnostic = criticRes.Feedback
 					} else {
 						lastDiagnostic = "Pre-push critic rejected patch with blocking findings."
 					}
 					lastFailureDigest = fmt.Sprintf("critic_rejected_%d", attempt)
-					if attempt < attemptLimit {
+					budgetRemaining := in.Order.BudgetCentsUSD <= 0 || proof.SpendCentsUSD < in.Order.BudgetCentsUSD
+					if attempt < attemptLimit && budgetRemaining {
 						continue
 					}
+					escReason := "critic_blocking_findings"
+					if !budgetRemaining {
+						escReason = "budget_exhausted"
+					}
 					if snap.ChangeID != "" {
-						_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+						if err := workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
 							RepoPath:    in.RepoPath,
 							ChangeID:    snap.ChangeID,
 							ReviewerIDs: in.ReviewerIDs,
-						}).Get(ctx, nil)
+						}).Get(ctx, nil); err != nil {
+							return RepoTaskResult{}, err
+						}
 					}
 					snap.State = "ESCALATED"
 					emitTrace(shortCtx, "EscalateDraft", "ESCALATED", attempt, 0)
@@ -2070,7 +2145,7 @@ taskLoop:
 						ChangeID: snap.ChangeID,
 						HeadSHA:  snap.HeadSHA,
 						Attempts: attempt,
-						Reason:   "critic_blocking_findings",
+						Reason:   escReason,
 						Proof:    proof,
 					}
 					return res, nil

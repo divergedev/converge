@@ -48,6 +48,9 @@ func ExtractCitedContextPaths(transcript []byte, contextDirs ...string) []string
 	seen := make(map[string]struct{}, len(matches))
 	out := make([]string, 0, len(matches))
 	for _, raw := range matches {
+		if hasDotDotSegment(raw) {
+			continue
+		}
 		cleaned := strings.TrimRight(raw, ".,;:!?)'\"`]")
 		if cleaned == "" || hasDotDotSegment(cleaned) {
 			continue
@@ -99,6 +102,7 @@ type citationAccum struct {
 	name            string
 	source          string
 	stagedRuns      int
+	stagedCitedRuns int
 	citedRuns       int
 	citedFirstTry   int
 	uncitedRuns     int
@@ -155,6 +159,7 @@ func SummarizeSkillCitations(corpus Corpus) SkillCitationReport {
 			acc.totalTokens += tokens
 			acc.tokenSamples++
 			if _, cited := citedSet[name]; cited {
+				acc.stagedCitedRuns++
 				acc.citedRuns++
 				if firstTry {
 					acc.citedFirstTry++
@@ -190,7 +195,7 @@ func SummarizeSkillCitations(corpus Corpus) SkillCitationReport {
 			CitedRuns:  acc.citedRuns,
 		}
 		if acc.stagedRuns > 0 {
-			st.CitationRate = float64(acc.citedRuns) / float64(acc.stagedRuns)
+			st.CitationRate = float64(acc.stagedCitedRuns) / float64(acc.stagedRuns)
 		}
 		if acc.citedRuns > 0 {
 			st.CitedFirstTryPassRate = float64(acc.citedFirstTry) / float64(acc.citedRuns)
