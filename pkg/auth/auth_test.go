@@ -1630,4 +1630,35 @@ func TestPolicyEngine_RunOnlyGlobalRoleNoMissionWildcard(t *testing.T) {
 		len(combinedRunRS.NonRestrictedTenants) != 1 || combinedRunRS.NonRestrictedTenants[0] != "hosp-a" {
 		t.Fatalf("unexpected combined run:read scope: %+v", combinedRunRS)
 	}
+
+	// Undefined role in global_read_roles must be rejected by validatePolicy/NewPolicyEngine.
+	badPol := DefaultPolicy()
+	badPol.Visibility.GlobalReadRoles = append(badPol.Visibility.GlobalReadRoles, "deleted-global-reader")
+	if _, err := NewPolicyEngine(badPol); err == nil {
+		t.Fatal("expected NewPolicyEngine to reject undefined role in global_read_roles")
+	}
+
+	// Even if a PolicyEngine directly holds an undefined global_read_roles entry, ReadScope and
+	// ReadScopeForAction must fail closed.
+	eng.policy.Visibility.GlobalReadRoles = append(eng.policy.Visibility.GlobalReadRoles, "deleted-global-reader")
+	staleGlobal := Principal{
+		ID:          "stale-global@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		GlobalRoles: []string{"deleted-global-reader"},
+	}
+	staleGlobalRS, err := eng.ReadScope(t.Context(), staleGlobal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staleGlobalRS.GlobalRead || len(staleGlobalRS.ReadableTeams) != 0 {
+		t.Fatalf("expected undefined global_read_roles entry to fail closed in ReadScope, got %+v", staleGlobalRS)
+	}
+	staleGlobalActionRS, err := eng.ReadScopeForAction(t.Context(), staleGlobal, ActionRunRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staleGlobalActionRS.GlobalRead || len(staleGlobalActionRS.ReadableTeams) != 0 {
+		t.Fatalf("expected undefined global_read_roles entry to fail closed in ReadScopeForAction, got %+v", staleGlobalActionRS)
+	}
 }

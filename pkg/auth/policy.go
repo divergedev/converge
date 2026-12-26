@@ -281,6 +281,11 @@ func validatePolicy(pol *AuthzPolicy) error {
 			return err
 		}
 	}
+	for _, gr := range pol.Visibility.GlobalReadRoles {
+		if _, exists := pol.Roles[gr]; !exists {
+			return fmt.Errorf("global_read_roles references unknown role %q", gr)
+		}
+	}
 	return nil
 }
 
@@ -839,11 +844,15 @@ func (e *PolicyEngine) ReadScope(_ context.Context, p Principal) (ReadScope, err
 	tenantSet := make(map[string]struct{})
 	envSet := make(map[string]struct{})
 	for _, gr := range p.GlobalRoles {
+		cr, ok := e.roles[gr]
+		if !ok {
+			continue
+		}
 		if containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
 			scope.GlobalRead = true
 			break
 		}
-		if cr, ok := e.roles[gr]; ok && cr.scope == "global" && roleAllowsAction(cr, ActionMissionRead) {
+		if cr.scope == "global" && roleAllowsAction(cr, ActionMissionRead) {
 			teamSet["*"] = struct{}{}
 		}
 	}
@@ -880,14 +889,17 @@ func (e *PolicyEngine) ReadScopeForAction(_ context.Context, p Principal, action
 	hasGlobalActionRole := false
 	for _, gr := range p.GlobalRoles {
 		cr, ok := e.roles[gr]
+		if !ok {
+			continue
+		}
 		if containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
-			if !ok || roleAllowsAction(cr, action) {
+			if roleAllowsAction(cr, action) {
 				scope.GlobalRead = true
 				break
 			}
 			continue
 		}
-		if ok && cr.scope == "global" && roleAllowsAction(cr, action) {
+		if cr.scope == "global" && roleAllowsAction(cr, action) {
 			teamSet["*"] = struct{}{}
 			hasGlobalActionRole = true
 		}

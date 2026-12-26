@@ -123,35 +123,39 @@ func ValidateUntrustedUnifiedDiff(diff []byte) error {
 		if inHunk {
 			switch {
 			case len(trimmedBytes) == 0:
-				oldRem--
-				newRem--
-				if oldRem <= 0 && newRem <= 0 {
-					inHunk = false
-				}
-				continue
+				return errors.New("bare empty line inside diff hunk rejected")
 			case strings.HasPrefix(line, `\`):
 				continue
 			case strings.HasPrefix(line, " "):
 				oldRem--
 				newRem--
-				if oldRem <= 0 && newRem <= 0 {
+				if oldRem < 0 || newRem < 0 {
+					return errors.New("hunk body exceeds header counts")
+				}
+				if oldRem == 0 && newRem == 0 {
 					inHunk = false
 				}
 				continue
 			case strings.HasPrefix(line, "-"):
 				oldRem--
-				if oldRem <= 0 && newRem <= 0 {
+				if oldRem < 0 {
+					return errors.New("hunk body exceeds header counts")
+				}
+				if oldRem == 0 && newRem == 0 {
 					inHunk = false
 				}
 				continue
 			case strings.HasPrefix(line, "+"):
 				newRem--
-				if oldRem <= 0 && newRem <= 0 {
+				if newRem < 0 {
+					return errors.New("hunk body exceeds header counts")
+				}
+				if oldRem == 0 && newRem == 0 {
 					inHunk = false
 				}
 				continue
 			default:
-				inHunk = false
+				return errors.New("unexpected line inside unfinished diff hunk")
 			}
 		}
 		if len(trimmedBytes) == 0 {

@@ -624,3 +624,30 @@ func TestParseUnifiedDiff_AndReplaceBranchWithLease_Hardening(t *testing.T) {
 		t.Fatalf("expected custom DLP rejection, got %v", err)
 	}
 }
+
+func TestParseUnifiedDiff_MatchesInspectorHunkRules(t *testing.T) {
+	// Hunk exceeding header counts with spoofed --- / +++ headers must be rejected.
+	spoof := []byte("diff --git a/a.txt b/a.txt\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,2 @@\n+a\n--- /dev/null\n+++ b/../x\n")
+	if _, err := parseUnifiedDiff(spoof); err == nil {
+		t.Fatal("expected parseUnifiedDiff to reject hunk exceeding header counts")
+	}
+
+	// Bare empty line inside unfinished hunk must be rejected.
+	bareBlank := []byte("diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1,2 +1,2 @@\n-old\n+new\n\n\\ No newline at end of file\n")
+	if _, err := parseUnifiedDiff(bareBlank); err == nil {
+		t.Fatal("expected parseUnifiedDiff to reject bare empty line inside hunk")
+	}
+
+	// Added line starting with "+++ " inside hunk header counts must remain content, never newPath.
+	contentHeader := []byte("diff --git a/doc.txt b/doc.txt\n--- a/doc.txt\n+++ b/doc.txt\n@@ -1 +1,2 @@\n-old\n+++ b/../x\n+y\n")
+	patches, err := parseUnifiedDiff(contentHeader)
+	if err != nil {
+		t.Fatalf("expected parseUnifiedDiff to accept '+++ ' added line inside hunk, got %v", err)
+	}
+	if len(patches) != 1 || patches[0].newPath != "doc.txt" || patches[0].oldPath != "doc.txt" {
+		t.Fatalf("expected doc.txt paths unaffected by hunk content, got %+v", patches)
+	}
+	if len(patches[0].hunks) != 1 || len(patches[0].hunks[0].lines) != 3 || patches[0].hunks[0].lines[1] != "+++ b/../x" {
+		t.Fatalf("expected '+++ b/../x' preserved as hunk line, got %+v", patches[0].hunks)
+	}
+}

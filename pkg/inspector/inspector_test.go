@@ -621,6 +621,14 @@ func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
 			name: "bare_blank_context_hunk_escape",
 			diff: "diff --git a/ok.txt b/ok.txt\n--- a/ok.txt\n+++ b/ok.txt\n@@ -1,2 +1,2 @@\n-old\n+new\n\n--- \"a/\\056gitlab-ci.yml\"\n+++ \"b/\\056gitlab-ci.yml\"\n@@ -1 +1 @@\n-a\n+b\n",
 		},
+		{
+			name: "bare_empty_line_in_hunk",
+			diff: "diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1,2 +1,2 @@\n-old\n+new\n\n\\ No newline at end of file\n",
+		},
+		{
+			name: "hunk_exceeds_header_counts_header_spoof",
+			diff: "diff --git a/a.txt b/a.txt\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,2 @@\n+a\n--- /dev/null\n+++ b/../x\n",
+		},
 	}
 
 	ctx := t.Context()
@@ -653,10 +661,16 @@ func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
 		t.Fatalf("expected valid hunk text containing 'Binary files ' to pass, got %v", err)
 	}
 
-	// Valid hunk with bare empty context line and no-newline marker must pass.
-	validBlank := []byte("diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1,2 +1,2 @@\n-old\n+new\n\n\\ No newline at end of file\n")
+	// Valid hunk with space-prefixed blank context line and no-newline marker must pass.
+	validBlank := []byte("diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1,2 +1,2 @@\n-old\n+new\n \n\\ No newline at end of file\n")
 	if err := ValidateUntrustedUnifiedDiff(validBlank); err != nil {
-		t.Fatalf("expected valid bare blank context hunk to pass, got %v", err)
+		t.Fatalf("expected valid space-prefixed blank context hunk to pass, got %v", err)
+	}
+
+	// Added line starting with "+++ " inside hunk header counts must pass as content.
+	validPlusHeaderContent := []byte("diff --git a/doc.txt b/doc.txt\n--- a/doc.txt\n+++ b/doc.txt\n@@ -1 +1,2 @@\n-old\n+++ b/../x\n+y\n")
+	if err := ValidateUntrustedUnifiedDiff(validPlusHeaderContent); err != nil {
+		t.Fatalf("expected added line starting with '+++ ' inside hunk counts to pass, got %v", err)
 	}
 
 	// Copy headers must be reported by ExtractChangedFiles so protected-path checks see the destination.
