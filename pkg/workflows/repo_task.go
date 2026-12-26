@@ -685,6 +685,9 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	outerLoopEnabled := outerLoopVer != workflow.DefaultVersion
 	archiveV2Ver := workflow.GetVersion(ctx, "repo-task-attempt-archive-v2", workflow.DefaultVersion, 1)
 	archiveV2Enabled = archiveV2Ver != workflow.DefaultVersion
+	l2MemoryEnabled := workflow.GetVersion(ctx, "repo-task-l2-failure-memory-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion
+	var appliedHintMemoryIDs []string
+	var attemptHistoricalHints string
 	var promoteCh workflow.ReceiveChannel
 	if archiveV2Enabled {
 		promoteCh = workflow.GetSignalChannel(ctx, SignalTaskPromoteCell)
@@ -1699,7 +1702,31 @@ taskLoop:
 				}
 
 				sbCtx, cancelSB := workflow.WithCancel(sandboxCtx)
+				attemptHistoricalHints = ""
+				if l2MemoryEnabled && attempt > 1 && !in.CodemodOnly && strings.TrimSpace(lastDiagnostic) != "" {
+					var hintRes activities.LookupFailureHintsResult
+					hintErr := workflow.ExecuteActivity(shortCtx, actRef.LookupFailureHints, activities.LookupFailureHintsRequest{
+						DataRegion:        strings.TrimSpace(in.Order.DataRegion),
+						RepoPath:          in.RepoPath,
+						ToolName:          "ci",
+						RawDiagnostic:     lastDiagnostic,
+						LockfileMajorHash: "default",
+						MaxTokens:         index.DefaultHistoricalHintsMaxTokens,
+					}).Get(ctx, &hintRes)
+					if hintErr != nil {
+						workflow.GetLogger(ctx).Warn("l2 failure memory lookup failed", "error", hintErr)
+						appliedHintMemoryIDs = nil
+					} else if strings.TrimSpace(hintRes.HintsBlock) != "" {
+						attemptHistoricalHints = hintRes.HintsBlock
+						appliedHintMemoryIDs = hintRes.MemoryIDs
+					} else {
+						appliedHintMemoryIDs = nil
+					}
+				} else if l2MemoryEnabled {
+					appliedHintMemoryIDs = nil
+				}
 				sbCmd := buildAttemptCommandWithArchive(in, lastDiagnostic, attempt, appliedSteers, activeParentCellID, activeStrategy, archiveEnabled)
+				sbCmd = appendHistoricalHintsTail(sbCmd, attemptHistoricalHints)
 				if resumedFromCheckpoint && !in.CodemodOnly {
 					sbCmd = strings.TrimSpace(sbCmd) + "\n# Resumed from paused checkpoint:\nA validated wip.patch from your prior paused attempt is already applied in the working tree. Review git diff and continue from this state."
 				}
@@ -2212,6 +2239,16 @@ taskLoop:
 			}
 
 			if ciPassed {
+				if l2MemoryEnabled && len(appliedHintMemoryIDs) > 0 {
+					if recErr := workflow.ExecuteActivity(shortCtx, actRef.RecordFailureMemoryOutcome, activities.RecordFailureMemoryOutcomeRequest{
+						DataRegion:     strings.TrimSpace(in.Order.DataRegion),
+						MemoryIDs:      appliedHintMemoryIDs,
+						PreventedRetry: true,
+					}).Get(ctx, nil); recErr != nil {
+						workflow.GetLogger(ctx).Warn("l2 failure memory outcome record failed", "error", recErr)
+					}
+					appliedHintMemoryIDs = nil
+				}
 				if ciSourceSHA != "" {
 					proof.CISourceSHA = ciSourceSHA
 				}
@@ -2225,6 +2262,16 @@ taskLoop:
 			}
 
 			// CI failed on this attempt: circuit-break identical failure hashes, auto-escalate if policy allows, or retry.
+			if l2MemoryEnabled && len(appliedHintMemoryIDs) > 0 {
+				if recErr := workflow.ExecuteActivity(shortCtx, actRef.RecordFailureMemoryOutcome, activities.RecordFailureMemoryOutcomeRequest{
+					DataRegion:     strings.TrimSpace(in.Order.DataRegion),
+					MemoryIDs:      appliedHintMemoryIDs,
+					PreventedRetry: false,
+				}).Get(ctx, nil); recErr != nil {
+					workflow.GetLogger(ctx).Warn("l2 failure memory outcome record failed", "error", recErr)
+				}
+				appliedHintMemoryIDs = nil
+			}
 			lastDiagnostic = ciDiag
 			stuck := false
 			var outFailureFP string
@@ -2775,6 +2822,20 @@ func buildAttemptCommandWithArchive(
 		}
 	}
 	return cmd
+}
+
+// appendHistoricalHintsTail appends DLP-clean <historical_hint> blocks strictly at
+// the prompt tail so frozen attempt-1 prefixes remain cache-stable.
+func appendHistoricalHintsTail(cmd, hints string) string {
+	trimmed := strings.TrimSpace(hints)
+	if trimmed == "" {
+		return cmd
+	}
+	block := "# Historical failure hints (verified on prior runs):\n" + trimmed
+	if strings.TrimSpace(cmd) == "" {
+		return block
+	}
+	return cmd + "\n" + block
 }
 
 func buildSandboxCommand(baseCmd, fixInstructions, priorDiag string, attempt int, codemodOnly bool) string {

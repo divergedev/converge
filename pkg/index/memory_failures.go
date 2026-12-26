@@ -193,3 +193,46 @@ func (s *MemoryStore) PruneExpiredFailureMemories(_ context.Context, now time.Ti
 	}
 	return deleted, nil
 }
+
+// ListFailureMemories returns unexpired failure memories in dataRegion optionally filtered by repoScope.
+func (s *MemoryStore) ListFailureMemories(_ context.Context, dataRegion, repoScope string, limit int) ([]FailureMemory, error) {
+	dataRegion = strings.ToLower(strings.TrimSpace(dataRegion))
+	if dataRegion == "" {
+		return nil, nil
+	}
+	repoScope = strings.TrimSpace(repoScope)
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	now := s.now()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []FailureMemory
+	for _, rec := range s.failureMemories {
+		if rec.DataRegion != dataRegion || !rec.ExpiresAt.After(now) {
+			continue
+		}
+		if repoScope != "" && !strings.EqualFold(rec.RepoScope, repoScope) {
+			continue
+		}
+		cp := rec
+		cp.ProvenanceRunIDs = slices.Clone(rec.ProvenanceRunIDs)
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].PreventedRetries != out[j].PreventedRetries {
+			return out[i].PreventedRetries > out[j].PreventedRetries
+		}
+		if !out[i].LastMatchedAt.Equal(out[j].LastMatchedAt) {
+			return out[i].LastMatchedAt.After(out[j].LastMatchedAt)
+		}
+		return out[i].MemoryID < out[j].MemoryID
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}

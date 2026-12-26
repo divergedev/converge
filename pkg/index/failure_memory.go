@@ -81,6 +81,12 @@ type FailureMemoryStore interface {
 	PruneExpiredFailureMemories(ctx context.Context, now time.Time) (int64, error)
 }
 
+// FailureMemoryLister is an optional extension to FailureMemoryStore for listing
+// active (unexpired) region-scoped failure memories in Studio APIs and dashboards.
+type FailureMemoryLister interface {
+	ListFailureMemories(ctx context.Context, dataRegion, repoScope string, limit int) ([]FailureMemory, error)
+}
+
 var (
 	fmTimestampRe = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
 	fmUUIDRe      = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)

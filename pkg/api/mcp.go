@@ -289,6 +289,14 @@ func (b *serverMCPBridge) UnregisterPushDevice(ctx context.Context, req *converg
 	return callMCP(ctx, b.srv, b.authToken, req, b.srv.UnregisterPushDevice)
 }
 
+func (b *serverMCPBridge) GetEconomicsRollup(ctx context.Context, req *convergev1.GetEconomicsRollupRequest) (*convergev1.GetEconomicsRollupResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetEconomicsRollup)
+}
+
+func (b *serverMCPBridge) ListFailureMemories(ctx context.Context, req *convergev1.ListFailureMemoriesRequest) (*convergev1.ListFailureMemoriesResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ListFailureMemories)
+}
+
 // MCPHandler adapts Server onto the generated convergev1.ConvergeServiceMCPHandler interface.
 func (s *Server) MCPHandler(authToken string) convergev1.ConvergeServiceMCPHandler {
 	return &serverMCPBridge{srv: s, authToken: authToken}
