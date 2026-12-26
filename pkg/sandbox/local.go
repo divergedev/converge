@@ -345,13 +345,13 @@ func (e *CommandSandboxExecutor) Execute(ctx context.Context, req converge.Sandb
 		if err := e.putArtifact(ctx, req.UploadPatchURL, patchBytes); err != nil {
 			return res, fmt.Errorf("upload patch artifact: %w", err)
 		}
-		res.PatchURI = relativeObjectKey(req.UploadPatchURL)
+		res.PatchURI = artifactRefOrURLKey(req.UploadPatchRef, req.UploadPatchURL)
 	}
 	if strings.TrimSpace(req.UploadMetaURL) != "" {
 		if err := e.putArtifact(ctx, req.UploadMetaURL, metaBytes); err != nil {
 			return res, fmt.Errorf("upload meta artifact: %w", err)
 		}
-		res.MetaURI = relativeObjectKey(req.UploadMetaURL)
+		res.MetaURI = artifactRefOrURLKey(req.UploadMetaRef, req.UploadMetaURL)
 	}
 	return res, nil
 }
@@ -450,6 +450,13 @@ func captureGitDiff(ctx context.Context, workDir string) ([]byte, error) {
 		return nil, fmt.Errorf("git diff HEAD: %w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.Bytes(), nil
+}
+
+func artifactRefOrURLKey(canonicalRef, uploadURL string) string {
+	if ref := strings.TrimSpace(canonicalRef); ref != "" {
+		return ref
+	}
+	return relativeObjectKey(uploadURL)
 }
 
 func relativeObjectKey(rawURL string) string {

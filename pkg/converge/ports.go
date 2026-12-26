@@ -27,6 +27,9 @@ type SandboxRequest struct {
 	UploadPatchURL          string
 	UploadMetaURL           string
 	UploadCheckpointURL     string `json:"uploadCheckpointUrl,omitempty"`
+	UploadPatchRef          string `json:"uploadPatchRef,omitempty"`
+	UploadMetaRef           string `json:"uploadMetaRef,omitempty"`
+	UploadCheckpointRef     string `json:"uploadCheckpointRef,omitempty"`
 	ProgressSinkURL         string `json:"progressSinkUrl,omitempty"`
 	CodemodOnly             bool
 	Driver                  string
@@ -113,6 +116,13 @@ type ObjectStore interface {
 // signed PUT URL for graceful wip.patch checkpoint uploads on sandbox interruption.
 type CheckpointURLMinter interface {
 	MintCheckpointUploadURL(ctx context.Context, runID string) (checkpointURL string, err error)
+}
+
+// ArtifactReferenceResolver is an optional extension to ObjectStore that returns
+// canonical, credential-free object keys (e.g. "<prefix>/runs/<runID>/<artifact>")
+// independently of temporary upload URLs such as staging proxy routes.
+type ArtifactReferenceResolver interface {
+	ArtifactObjectRef(runID, artifact string) (string, error)
 }
 
 // ParentPatchStager is an optional extension to ObjectStore that prepares a baseline

@@ -545,12 +545,12 @@ func (e *DivergeAgentTaskExecutor) evaluateTerminalState(name string, cur *agent
 			ExitCode:          exitCode,
 			TerminationReason: cur.Status.TerminationReason,
 			Checkpointed:      true,
-			CheckpointURI:     relativeObjectKey(req.UploadCheckpointURL),
+			CheckpointURI:     artifactRefOrURLKey(req.UploadCheckpointRef, req.UploadCheckpointURL),
 			CheckpointSHA256:  checkpointSHA,
 			PatchSHA256:       patchSHA,
 			PreviewURL:        cur.Status.PreviewURL,
-			PatchURI:          relativeObjectKey(req.UploadPatchURL),
-			MetaURI:           relativeObjectKey(req.UploadMetaURL),
+			PatchURI:          artifactRefOrURLKey(req.UploadPatchRef, req.UploadPatchURL),
+			MetaURI:           artifactRefOrURLKey(req.UploadMetaRef, req.UploadMetaURL),
 			DurationMS:        durationMS,
 		}, true, nil
 	case "Completed":
@@ -570,8 +570,8 @@ func (e *DivergeAgentTaskExecutor) evaluateTerminalState(name string, cur *agent
 			TerminationReason: cur.Status.TerminationReason,
 			PatchSHA256:       patchSHA,
 			PreviewURL:        cur.Status.PreviewURL,
-			PatchURI:          relativeObjectKey(req.UploadPatchURL),
-			MetaURI:           relativeObjectKey(req.UploadMetaURL),
+			PatchURI:          artifactRefOrURLKey(req.UploadPatchRef, req.UploadPatchURL),
+			MetaURI:           artifactRefOrURLKey(req.UploadMetaRef, req.UploadMetaURL),
 			DurationMS:        durationMS,
 		}, true, nil
 	case "Failed":

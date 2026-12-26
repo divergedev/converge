@@ -290,6 +290,38 @@ func TestGCSStore_StagingProxyURLs(t *testing.T) {
 				StagingNonceForRun:  func(string) (string, bool) { return "cvg2.r.1.9.aa", true },
 			},
 		},
+		{
+			name: "single slash rejected",
+			cfg: GCSConfig{
+				Bucket:              "bkt",
+				StagingProxyBaseURL: "/",
+				StagingNonceForRun:  func(string) (string, bool) { return "cvg2.r.1.9.aa", true },
+			},
+		},
+		{
+			name: "multiple slashes rejected",
+			cfg: GCSConfig{
+				Bucket:              "bkt",
+				StagingProxyBaseURL: "///",
+				StagingNonceForRun:  func(string) (string, bool) { return "cvg2.r.1.9.aa", true },
+			},
+		},
+		{
+			name: "empty query delimiter rejected",
+			cfg: GCSConfig{
+				Bucket:              "bkt",
+				StagingProxyBaseURL: "https://proxy.example/staging?",
+				StagingNonceForRun:  func(string) (string, bool) { return "cvg2.r.1.9.aa", true },
+			},
+		},
+		{
+			name: "empty fragment delimiter rejected",
+			cfg: GCSConfig{
+				Bucket:              "bkt",
+				StagingProxyBaseURL: "https://proxy.example/staging#",
+				StagingNonceForRun:  func(string) (string, bool) { return "cvg2.r.1.9.aa", true },
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := NewGCSStore(tc.cfg); err == nil {
@@ -373,5 +405,84 @@ func TestGCSStore_StagingProxyURLs(t *testing.T) {
 	}
 	if signCalled {
 		t.Fatal("SignBytes must not be called when StagingProxyBaseURL is set")
+	}
+}
+
+func TestGCSStore_ArtifactObjectRefAndBearerFetchPatchInProxyMode(t *testing.T) {
+	parentPatch := []byte("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+	sum := sha256.Sum256(parentPatch)
+	parentHex := hex.EncodeToString(sum[:])
+
+	var mu sync.Mutex
+	var gotAuth []string
+	var gotPaths []string
+	gcsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotAuth = append(gotAuth, r.Header.Get("Authorization"))
+		gotPaths = append(gotPaths, r.URL.RequestURI())
+		mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer test-bearer-tok" {
+			http.Error(w, "missing bearer token", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write(parentPatch)
+	}))
+	defer gcsSrv.Close()
+
+	signCalled := false
+	nonce := "cvg2.run-1.1.1999999999.deadbeef"
+	store, err := NewGCSStore(GCSConfig{
+		Bucket:              "example-factory-staging-bucket",
+		Prefix:              "factory",
+		BaseURL:             gcsSrv.URL,
+		TokenProvider:       func(context.Context) (string, error) { return "test-bearer-tok", nil },
+		StagingProxyBaseURL: "http://factory-iap-forwarder.factory-system.svc.cluster.local:8080/staging",
+		StagingNonceForRun:  func(runID string) (string, bool) { return nonce, runID == "run-1" },
+		SignBytes: func(context.Context, []byte) ([]byte, error) {
+			signCalled = true
+			return nil, errors.New("SignBytes must not be called in proxy mode")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ref, err := store.ArtifactObjectRef("run-1-a2-g2", "patch.diff")
+	if err != nil || ref != "factory/runs/run-1-a2-g2/patch.diff" {
+		t.Fatalf("ArtifactObjectRef = (%q, %v), want factory/runs/run-1-a2-g2/patch.diff", ref, err)
+	}
+	if _, err := store.ArtifactObjectRef("../x", "patch.diff"); err == nil {
+		t.Fatal("expected ArtifactObjectRef to reject unsafe runID")
+	}
+	if _, err := store.ArtifactObjectRef("run-1", "../secret"); err == nil {
+		t.Fatal("expected ArtifactObjectRef to reject unsafe artifact")
+	}
+
+	got, err := store.FetchPatch(t.Context(), "factory/runs/run-1/patch.diff", 4096)
+	if err != nil || string(got) != string(parentPatch) {
+		t.Fatalf("FetchPatch = (%q, %v), want %q", string(got), err, string(parentPatch))
+	}
+
+	patchedURL, err := store.MintPatchedTarballDownloadURL(t.Context(), "run-1", "org/repo", "abc123", "factory/runs/run-1/wip.patch", parentHex)
+	if err != nil {
+		t.Fatalf("MintPatchedTarballDownloadURL failed: %v", err)
+	}
+	wantURL := "http://factory-iap-forwarder.factory-system.svc.cluster.local:8080/staging/t/" + nonce + "/tarballs/run-1/abc123-p" + parentHex[:16] + ".tar.gz"
+	if patchedURL != wantURL {
+		t.Fatalf("patchedURL = %q, want %q", patchedURL, wantURL)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotPaths) != 2 ||
+		gotPaths[0] != "/storage/v1/b/example-factory-staging-bucket/o/factory%2Fruns%2Frun-1%2Fpatch.diff?alt=media" ||
+		gotPaths[1] != "/storage/v1/b/example-factory-staging-bucket/o/factory%2Fruns%2Frun-1%2Fwip.patch?alt=media" {
+		t.Fatalf("unexpected bearer fetch paths: %+v", gotPaths)
+	}
+	if len(gotAuth) != 2 || gotAuth[0] != "Bearer test-bearer-tok" || gotAuth[1] != "Bearer test-bearer-tok" {
+		t.Fatalf("unexpected auth headers: %+v", gotAuth)
+	}
+	if signCalled {
+		t.Fatal("SignBytes must not be called for bucket-relative refs in proxy mode")
 	}
 }

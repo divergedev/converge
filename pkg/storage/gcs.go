@@ -46,7 +46,12 @@ type GCSConfig struct {
 	TokenProvider       cloudauth.TokenProvider
 	SignBytes           func(ctx context.Context, payload []byte) ([]byte, error)
 	StageTarball        TarballStager
+	// StagingProxyBaseURL routes sandbox tarball GETs and artifact PUTs through an
+	// authenticated proxy instead of V4 presigned GCS URLs. Plaintext http:// should
+	// only be used over a NetworkPolicy-restricted in-cluster hop; otherwise use https://.
 	StagingProxyBaseURL string
+	// StagingNonceForRun returns the per-run proxy nonce. Upload minters pass the
+	// artifact scope ID, which may be attempt-/dispatch-suffixed (e.g. "<runID>-a2-g2").
 	StagingNonceForRun  func(runID string) (string, bool)
 	Now                 func() time.Time
 }
@@ -72,8 +77,9 @@ type GCSStore struct {
 }
 
 var (
-	_ converge.ObjectStore   = (*GCSStore)(nil)
-	_ inspector.PatchFetcher = (*GCSStore)(nil)
+	_ converge.ObjectStore               = (*GCSStore)(nil)
+	_ converge.ArtifactReferenceResolver = (*GCSStore)(nil)
+	_ inspector.PatchFetcher             = (*GCSStore)(nil)
 )
 
 // NewGCSStore validates cfg and constructs a Workload Identity GCS staging store.
@@ -124,10 +130,22 @@ func NewGCSStore(cfg GCSConfig) (*GCSStore, error) {
 		tokProv = cloudauth.MetadataServerTokenProvider(hc)
 	}
 
-	rawProxy := strings.TrimRight(strings.TrimSpace(cfg.StagingProxyBaseURL), "/")
-	if rawProxy != "" {
-		proxyURL, err := url.Parse(rawProxy)
-		if err != nil || (proxyURL.Scheme != "http" && proxyURL.Scheme != "https") || proxyURL.Host == "" || proxyURL.User != nil || proxyURL.RawQuery != "" || proxyURL.Fragment != "" {
+	trimmedProxy := strings.TrimSpace(cfg.StagingProxyBaseURL)
+	var rawProxy string
+	if trimmedProxy != "" {
+		proxyURL, err := url.Parse(trimmedProxy)
+		if err != nil ||
+			(proxyURL.Scheme != "http" && proxyURL.Scheme != "https") ||
+			proxyURL.Host == "" ||
+			proxyURL.User != nil ||
+			proxyURL.RawQuery != "" ||
+			proxyURL.ForceQuery ||
+			proxyURL.Fragment != "" ||
+			strings.Contains(trimmedProxy, "#") {
+			return nil, errors.New("gcsstore StagingProxyBaseURL must be a valid HTTP(S) URL without userinfo, query, or fragment")
+		}
+		rawProxy = strings.TrimRight(trimmedProxy, "/")
+		if rawProxy == "" {
 			return nil, errors.New("gcsstore StagingProxyBaseURL must be a valid HTTP(S) URL without userinfo, query, or fragment")
 		}
 		if cfg.StagingNonceForRun == nil {
@@ -216,6 +234,19 @@ func (s *GCSStore) MintCheckpointUploadURL(ctx context.Context, runID string) (s
 	return s.mintSandboxStagingURL(ctx, http.MethodPut, "runs", runID, safeRun, "wip.patch", s.objectKey("runs", safeRun, "wip.patch"))
 }
 
+// ArtifactObjectRef returns the canonical, credential-free GCS object key for a run artifact.
+func (s *GCSStore) ArtifactObjectRef(runID, artifact string) (string, error) {
+	safeRun, err := safeSegment(runID)
+	if err != nil {
+		return "", err
+	}
+	safeArtifact, err := safeSegment(artifact)
+	if err != nil {
+		return "", err
+	}
+	return s.objectKey("runs", safeRun, safeArtifact), nil
+}
+
 // FetchPatch downloads the candidate patch bytes bounded to maxBytes.
 func (s *GCSStore) FetchPatch(ctx context.Context, uri string, maxBytes int64) ([]byte, error) {
 	trimmed := strings.TrimSpace(uri)
@@ -224,16 +255,26 @@ func (s *GCSStore) FetchPatch(ctx context.Context, uri string, maxBytes int64) (
 	}
 
 	targetURL := trimmed
+	useBearer := false
 	if !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
 		key := strings.TrimLeft(trimmed, "/")
 		key = strings.TrimPrefix(key, s.bucket+"/")
 		if s.prefix != "" && !strings.HasPrefix(key, s.prefix) {
 			key = s.prefix + key
 		}
-		var err error
-		targetURL, err = s.presignV4(ctx, http.MethodGet, key)
-		if err != nil {
-			return nil, err
+		if s.stagingProxyBaseURL != "" {
+			targetURL = fmt.Sprintf("%s/storage/v1/b/%s/o/%s?alt=media",
+				strings.TrimRight(s.baseURL.String(), "/"),
+				url.PathEscape(s.bucket),
+				url.PathEscape(key),
+			)
+			useBearer = true
+		} else {
+			var err error
+			targetURL, err = s.presignV4(ctx, http.MethodGet, key)
+			if err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		u, err := url.Parse(trimmed)
@@ -245,6 +286,11 @@ func (s *GCSStore) FetchPatch(ctx context.Context, uri string, maxBytes int64) (
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create patch fetch request: %w", err)
+	}
+	if useBearer {
+		if err := s.applyBearerAuth(ctx, req); err != nil {
+			return nil, err
+		}
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {

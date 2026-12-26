@@ -288,3 +288,59 @@ func TestRemoteSandboxExecutor(t *testing.T) {
 	}
 	_ = io.Discard
 }
+
+func TestCommandSandboxExecutor_PrefersCanonicalArtifactRefs(t *testing.T) {
+	store, err := storage.NewSignedLocalStore(storage.Config{
+		RootDir:       t.TempDir(),
+		SigningSecret: "sandbox-ref-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(store)
+	defer srv.Close()
+	store.SetBaseURL(srv.URL)
+
+	ctx := t.Context()
+	tarBytes := buildTarGz(t, []struct {
+		name     string
+		typeflag byte
+		body     string
+		linkname string
+	}{
+		{name: "hello.txt", body: "before\n"},
+	})
+	if err := store.PutTarball("run-ref-1", "team/app", "base1", tarBytes); err != nil {
+		t.Fatal(err)
+	}
+	dlURL, err := store.MintTarballDownloadURL(ctx, "run-ref-1", "team/app", "base1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	putPatch, putMeta, err := store.MintArtifactUploadURLs(ctx, "run-ref-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := NewCommandSandboxExecutor(CommandSandboxConfig{
+		EgressBaseURL: "https://egress.example.invalid",
+		NonceLookup:   func(runID string) (string, bool) { return "nonce-" + runID, true },
+	})
+	res, err := exec.Execute(ctx, converge.SandboxRequest{
+		RunID:          "run-ref-1",
+		RepoPath:       "team/app",
+		BaseSHA:        "base1",
+		TarballURL:     dlURL,
+		UploadPatchURL: putPatch,
+		UploadMetaURL:  putMeta,
+		UploadPatchRef: "factory/runs/run-ref-1/patch.diff",
+		UploadMetaRef:  "factory/runs/run-ref-1/meta.json",
+		CodemodOnly:    true,
+		Command:        `printf 'after\n' > hello.txt`,
+	})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if res.PatchURI != "factory/runs/run-ref-1/patch.diff" || res.MetaURI != "factory/runs/run-ref-1/meta.json" {
+		t.Fatalf("expected canonical refs, got PatchURI=%q MetaURI=%q", res.PatchURI, res.MetaURI)
+	}
+}

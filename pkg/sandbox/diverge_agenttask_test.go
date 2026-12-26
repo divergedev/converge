@@ -1110,3 +1110,68 @@ func TestDivergeAgentTaskExecutor_DispatchNonceLookup(t *testing.T) {
 		t.Fatalf("expected fallback when DispatchNonceLookup is nil, got %+v", envOf(crLegacy))
 	}
 }
+
+func TestDivergeAgentTaskExecutor_EvaluateTerminalStateUsesCanonicalRefs(t *testing.T) {
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL:       "https://k8s.example.invalid",
+		EgressBaseURL:      "https://egress.example.invalid",
+		RequirePatchSHA256: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := converge.SandboxRequest{
+		RunID:               "run-1-a2-g2",
+		UploadPatchURL:      "http://proxy.internal:8080/staging/t/cvg2.secret/runs/run-1-a2-g2/patch.diff",
+		UploadMetaURL:       "http://proxy.internal:8080/staging/t/cvg2.secret/runs/run-1-a2-g2/meta.json",
+		UploadCheckpointURL: "http://proxy.internal:8080/staging/t/cvg2.secret/runs/run-1-a2-g2/wip.patch",
+		UploadPatchRef:      "factory/runs/run-1-a2-g2/patch.diff",
+		UploadMetaRef:       "factory/runs/run-1-a2-g2/meta.json",
+		UploadCheckpointRef: "factory/runs/run-1-a2-g2/wip.patch",
+	}
+
+	// Completed state.
+	comp := &agentTaskManifest{}
+	comp.Status.Phase = "Completed"
+	comp.Status.Artifacts = &struct {
+		PatchSHA256      string `json:"patchSha256,omitempty"`
+		MetaSHA256       string `json:"metaSha256,omitempty"`
+		CheckpointSHA256 string `json:"checkpointSha256,omitempty"`
+	}{PatchSHA256: "abc123"}
+	resComp, done, err := exec.evaluateTerminalState("at-1", comp, req, exec.now())
+	if err != nil || !done {
+		t.Fatalf("Completed evaluateTerminalState err=%v done=%v", err, done)
+	}
+	if resComp.PatchURI != req.UploadPatchRef || resComp.MetaURI != req.UploadMetaRef {
+		t.Fatalf("Completed leaked URL: PatchURI=%q MetaURI=%q", resComp.PatchURI, resComp.MetaURI)
+	}
+
+	// Checkpointed state.
+	chk := &agentTaskManifest{}
+	chk.Status.Phase = "Checkpointed"
+	chk.Status.Artifacts = &struct {
+		PatchSHA256      string `json:"patchSha256,omitempty"`
+		MetaSHA256       string `json:"metaSha256,omitempty"`
+		CheckpointSHA256 string `json:"checkpointSha256,omitempty"`
+	}{CheckpointSHA256: "def456"}
+	resChk, done, err := exec.evaluateTerminalState("at-1", chk, req, exec.now())
+	if err != nil || !done {
+		t.Fatalf("Checkpointed evaluateTerminalState err=%v done=%v", err, done)
+	}
+	if resChk.PatchURI != req.UploadPatchRef || resChk.MetaURI != req.UploadMetaRef || resChk.CheckpointURI != req.UploadCheckpointRef {
+		t.Fatalf("Checkpointed leaked URL: PatchURI=%q MetaURI=%q CheckpointURI=%q", resChk.PatchURI, resChk.MetaURI, resChk.CheckpointURI)
+	}
+
+	// Empty canonical refs fall back to relativeObjectKey.
+	reqFallback := req
+	reqFallback.UploadPatchRef = ""
+	reqFallback.UploadMetaRef = ""
+	reqFallback.UploadCheckpointRef = ""
+	resFB, done, err := exec.evaluateTerminalState("at-1", chk, reqFallback, exec.now())
+	if err != nil || !done {
+		t.Fatalf("fallback evaluateTerminalState err=%v done=%v", err, done)
+	}
+	if !strings.HasPrefix(resFB.PatchURI, "staging/t/cvg2.secret/") {
+		t.Fatalf("expected fallback relativeObjectKey, got %q", resFB.PatchURI)
+	}
+}
