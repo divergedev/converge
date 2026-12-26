@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/divergedev/converge/internal/dlptext"
 	"github.com/divergedev/converge/pkg/eval"
+	"github.com/divergedev/converge/pkg/index"
 )
 
 func runEval(args []string, stdout, stderr io.Writer) int {
@@ -25,8 +27,14 @@ func runEval(args []string, stdout, stderr io.Writer) int {
 			return runEvalCompare(args[1:], stdout, stderr)
 		case "taxonomy":
 			return runEvalTaxonomy(args[1:], stdout, stderr)
+		case "readiness":
+			return runEvalReadiness(args[1:], stdout, stderr)
+		case "graduation":
+			return runEvalGraduation(args[1:], stdout, stderr)
+		case "exemplars":
+			return runEvalExemplars(args[1:], stdout, stderr)
 		default:
-			printf(stderr, "unknown eval subcommand %q (expected corpus|compare|taxonomy)\n", args[0])
+			printf(stderr, "unknown eval subcommand %q (expected corpus|compare|taxonomy|readiness|graduation|exemplars)\n", args[0])
 			return 2
 		}
 	}
@@ -267,4 +275,232 @@ func escapeMarkdownTableCell(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "|", `\|`)
 	return strings.TrimSpace(s)
+}
+
+func runEvalReadiness(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("eval readiness", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	inputPath := fs.String("input", "", "Path to JSON RepoReadinessSignals file (required)")
+	format := fs.String("format", "markdown", "Output format (markdown|json)")
+	failOnDemote := fs.Bool("fail-on-demote", false, "Exit non-zero when recommendation is demote")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		printf(stderr, "unexpected positional arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
+	trimmedInput := strings.TrimSpace(*inputPath)
+	if trimmedInput == "" {
+		println(stderr, "usage: converge-cli eval readiness --input <signals.json> [--format markdown|json] [--fail-on-demote]")
+		return 2
+	}
+	outFmt := strings.ToLower(strings.TrimSpace(*format))
+	if outFmt != "markdown" && outFmt != "json" {
+		printf(stderr, "unsupported format %q (expected markdown or json)\n", *format)
+		return 2
+	}
+
+	data, err := os.ReadFile(trimmedInput)
+	if err != nil {
+		printf(stderr, "read readiness signals: %v\n", err)
+		return 1
+	}
+	var signals eval.RepoReadinessSignals
+	if err := json.Unmarshal(data, &signals); err != nil {
+		println(stderr, "decode RepoReadinessSignals: invalid JSON payload")
+		return 1
+	}
+
+	// Fail closed on DLP violations in file-derived fields before evaluation or output.
+	if hits := dlptext.CheckText(signals.RepoPath); len(hits) > 0 {
+		printf(stderr, "readiness report blocked by DLP: %s\n", strings.Join(hits, ","))
+		return 1
+	}
+	if hits := dlptext.CheckText(string(signals.CurrentStage)); len(hits) > 0 {
+		printf(stderr, "readiness report blocked by DLP: %s\n", strings.Join(hits, ","))
+		return 1
+	}
+
+	report := eval.EvaluateRepoReadiness(signals, eval.DefaultReadinessThresholds())
+	for _, r := range report.Reasons {
+		if hits := dlptext.CheckText(r.Message); len(hits) > 0 {
+			printf(stderr, "readiness report blocked by DLP: %s\n", strings.Join(hits, ","))
+			return 1
+		}
+	}
+
+	if outFmt == "json" {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(report); err != nil {
+			printf(stderr, "encode readiness JSON: %v\n", err)
+			return 1
+		}
+	} else {
+		md := formatReadinessMarkdown(report)
+		if _, err := io.WriteString(stdout, md); err != nil {
+			printf(stderr, "write readiness markdown: %v\n", err)
+			return 1
+		}
+	}
+
+	if *failOnDemote && report.Action == eval.ActionDemote {
+		return 1
+	}
+	return 0
+}
+
+func formatReadinessMarkdown(report eval.RepoReadinessReport) string {
+	var b strings.Builder
+	b.WriteString("## Repo Autonomy Readiness\n\n")
+	if repo := escapeMarkdownTableCell(report.RepoPath); repo != "" {
+		fmt.Fprintf(&b, "- **Repository:** `%s`\n", repo)
+	}
+	fmt.Fprintf(&b, "- **Score:** %d/100\n", report.Score)
+	fmt.Fprintf(&b, "- **Current stage:** `%s`\n", report.CurrentStage)
+	fmt.Fprintf(&b, "- **Recommended stage:** `%s`\n", report.RecommendedStage)
+	fmt.Fprintf(&b, "- **Action:** `%s`\n", report.Action)
+	if len(report.FailingGates) > 0 {
+		gates := make([]string, 0, len(report.FailingGates))
+		for _, g := range report.FailingGates {
+			gates = append(gates, escapeMarkdownTableCell(g))
+		}
+		fmt.Fprintf(&b, "- **Failing gates:** %s\n", strings.Join(gates, ", "))
+	}
+	if len(report.Reasons) > 0 {
+		b.WriteString("\n| Gate | Code | Message |\n")
+		b.WriteString("| --- | --- | --- |\n")
+		for _, r := range report.Reasons {
+			fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n",
+				escapeMarkdownTableCell(r.Gate),
+				escapeMarkdownTableCell(r.Code),
+				escapeMarkdownTableCell(r.Message),
+			)
+		}
+	}
+	return b.String()
+}
+
+func runEvalGraduation(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("eval graduation", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	inputPath := fs.String("input", "", "Path to JSON array of FailureMemory (required)")
+	region := fs.String("region", "", "Target data region (required)")
+	scope := fs.String("scope", "", "Optional repository scope filter")
+	minPrevented := fs.Int("min-prevented", 3, "Minimum prevented retries required for graduation")
+	format := fs.String("format", "markdown", "Output format (markdown|json)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		printf(stderr, "unexpected positional arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
+	trimmedInput := strings.TrimSpace(*inputPath)
+	trimmedRegion := strings.TrimSpace(*region)
+	if trimmedInput == "" || trimmedRegion == "" {
+		println(stderr, "usage: converge-cli eval graduation --input <memories.json> --region <region> [--scope <repo>] [--min-prevented 3] [--format markdown|json]")
+		return 2
+	}
+	if *minPrevented < 0 {
+		printf(stderr, "invalid --min-prevented %d (must be non-negative)\n", *minPrevented)
+		return 2
+	}
+	outFmt := strings.ToLower(strings.TrimSpace(*format))
+	if outFmt != "markdown" && outFmt != "json" {
+		printf(stderr, "unsupported format %q (expected markdown or json)\n", *format)
+		return 2
+	}
+
+	data, err := os.ReadFile(trimmedInput)
+	if err != nil {
+		printf(stderr, "read failure memories: %v\n", err)
+		return 1
+	}
+	var candidates []index.FailureMemory
+	if err := json.Unmarshal(data, &candidates); err != nil {
+		println(stderr, "decode FailureMemory array: invalid JSON payload")
+		return 1
+	}
+
+	prop, err := index.BuildGraduationProposal(candidates, trimmedRegion, strings.TrimSpace(*scope), *minPrevented)
+	if err != nil {
+		printf(stderr, "build graduation proposal: %v\n", err)
+		return 1
+	}
+
+	if outFmt == "json" {
+		// DLP-check fields exposed only in JSON (omitted from rendered markdown).
+		for _, c := range prop.Candidates {
+			for _, field := range []string{c.MemoryID, c.DataRegion, c.RepoScope, c.ToolName, c.NormalizedErrHash, c.LockfileMajorHash} {
+				if hits := dlptext.CheckText(field); len(hits) > 0 {
+					printf(stderr, "graduation report blocked by DLP: %s\n", strings.Join(hits, ","))
+					return 1
+				}
+			}
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(prop); err != nil {
+			printf(stderr, "encode graduation JSON: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	if _, err := io.WriteString(stdout, prop.Markdown); err != nil {
+		printf(stderr, "write graduation markdown: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runEvalExemplars(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("eval exemplars", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	inputPath := fs.String("input", "", "Path to JSON array of GoldenExemplar (required)")
+	region := fs.String("region", "", "Target data region (required)")
+	scope := fs.String("scope", "", "Optional repository scope filter")
+	maxTokens := fs.Int("max-tokens", 1500, "Maximum token budget for distilled exemplars")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		printf(stderr, "unexpected positional arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
+	trimmedInput := strings.TrimSpace(*inputPath)
+	trimmedRegion := strings.TrimSpace(*region)
+	if trimmedInput == "" || trimmedRegion == "" {
+		println(stderr, "usage: converge-cli eval exemplars --input <exemplars.json> --region <region> [--scope <repo>] [--max-tokens 1500]")
+		return 2
+	}
+	if *maxTokens <= 0 {
+		printf(stderr, "invalid --max-tokens %d (must be positive)\n", *maxTokens)
+		return 2
+	}
+
+	data, err := os.ReadFile(trimmedInput)
+	if err != nil {
+		printf(stderr, "read golden exemplars: %v\n", err)
+		return 1
+	}
+	var entries []index.GoldenExemplar
+	if err := json.Unmarshal(data, &entries); err != nil {
+		println(stderr, "decode GoldenExemplar array: invalid JSON payload")
+		return 1
+	}
+
+	out, err := index.DistillGoldenExemplars(entries, trimmedRegion, strings.TrimSpace(*scope), *maxTokens)
+	if err != nil {
+		printf(stderr, "distill golden exemplars: %v\n", err)
+		return 1
+	}
+
+	if _, err := io.WriteString(stdout, out); err != nil {
+		printf(stderr, "write golden exemplars: %v\n", err)
+		return 1
+	}
+	return 0
 }
