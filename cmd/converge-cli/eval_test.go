@@ -12,7 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	"time"
+
 	"github.com/divergedev/converge/pkg/eval"
+	"github.com/divergedev/converge/pkg/index"
 )
 
 func float64PtrCLI(v float64) *float64 { return &v }
@@ -283,5 +286,282 @@ func TestCLI_EvalTaxonomy(t *testing.T) {
 		if !strings.Contains(errBuf.String(), "broken pipe") {
 			t.Fatalf("expected broken pipe on stderr (%s), got %q", format, errBuf.String())
 		}
+	}
+}
+
+func TestCLI_EvalReadiness(t *testing.T) {
+	tmp := t.TempDir()
+	writeSignals := func(name string, s eval.RepoReadinessSignals) string {
+		p := filepath.Join(tmp, name)
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"eval", "readiness"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on missing --input, got %d", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "readiness", "--input", "x.json", "extra"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on positional arg, got %d", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "readiness", "--input", "x.json", "--format", "xml"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on invalid --format, got %d", code)
+	}
+
+	promotePath := writeSignals("promote.json", eval.RepoReadinessSignals{
+		RepoPath:            "org/payments",
+		CurrentStage:        eval.StageShadow,
+		ConsecutiveDays:     45,
+		CodeownersCompliant: true,
+		PassRate:            0.95,
+		FlakeRate:           0.01,
+		RevertRate:          0.0,
+		SampleCount:         30,
+	})
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "readiness", "--input", promotePath, "--fail-on-demote"}, &out, &errBuf); code != 0 {
+		t.Fatalf("expected exit 0 on promote markdown, got %d err=%q", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "## Repo Autonomy Readiness") || !strings.Contains(out.String(), "`promote`") {
+		t.Fatalf("unexpected readiness markdown:\n%s", out.String())
+	}
+
+	demotePath := writeSignals("demote.json", eval.RepoReadinessSignals{
+		RepoPath:            "org/payments",
+		CurrentStage:        eval.StageTier0A,
+		ConsecutiveDays:     45,
+		CodeownersCompliant: false,
+		PassRate:            0.95,
+		FlakeRate:           0.01,
+		RevertRate:          0.0,
+		SampleCount:         30,
+	})
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "readiness", "--input", demotePath}, &out, &errBuf); code != 0 {
+		t.Fatalf("expected exit 0 on demote without --fail-on-demote, got %d err=%q", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "readiness", "--input", demotePath, "--format", "json", "--fail-on-demote"}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on demote with --fail-on-demote, got %d out=%s err=%q", code, out.String(), errBuf.String())
+	}
+	var report eval.RepoReadinessReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("decode readiness JSON: %v", err)
+	}
+	if report.Action != eval.ActionDemote {
+		t.Fatalf("Action = %s, want demote", report.Action)
+	}
+
+	// DLP fail-closed for BOTH markdown and json.
+	secretToken := "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	dlpPath := writeSignals("dlp.json", eval.RepoReadinessSignals{
+		RepoPath:            "org/" + secretToken,
+		CurrentStage:        eval.StageShadow,
+		CodeownersCompliant: true,
+	})
+	for _, format := range []string{"markdown", "json"} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run([]string{"eval", "readiness", "--input", dlpPath, "--format", format}, &out, &errBuf); code != 1 {
+			t.Fatalf("expected exit 1 on DLP violation (%s), got %d out=%q err=%q", format, code, out.String(), errBuf.String())
+		}
+		if strings.Contains(out.String(), secretToken) || strings.Contains(errBuf.String(), secretToken) {
+			t.Fatalf("DLP secret leaked in %s mode", format)
+		}
+	}
+
+	// Write error propagation.
+	for _, format := range []string{"markdown", "json"} {
+		errBuf.Reset()
+		if code := run([]string{"eval", "readiness", "--input", promotePath, "--format", format}, errWriter{}, &errBuf); code != 1 {
+			t.Fatalf("expected exit 1 on write error (%s), got %d", format, code)
+		}
+	}
+}
+
+func TestCLI_EvalGraduation(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	writeMemories := func(name string, m []index.FailureMemory) string {
+		p := filepath.Join(tmp, name)
+		data, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"eval", "graduation", "--input", "x.json"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on missing --region, got %d", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "graduation", "--input", "x.json", "--region", "us", "--min-prevented", "-1"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on negative --min-prevented, got %d", code)
+	}
+
+	validPath := writeMemories("valid.json", []index.FailureMemory{
+		{
+			MemoryID:         "mem-1",
+			DataRegion:       "us",
+			RepoScope:        "org/svc",
+			ToolName:          "go-test",
+			NormalizedErrHash: "deadbeef01234567",
+			LockfileMajorHash: "abc1234567890def",
+			ErrorSignature:    "nil pointer dereference in handler",
+			VerifiedFixHint:   "Check nil before accessing field.",
+			PreventedRetries:  4,
+			LastMatchedAt:     now,
+			ExpiresAt:         now.Add(24 * time.Hour),
+		},
+	})
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "graduation", "--input", validPath, "--region", "us", "--scope", "org/svc"}, &out, &errBuf); code != 0 {
+		t.Fatalf("expected exit 0 on graduation markdown, got %d err=%q", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "go-test") {
+		t.Fatalf("expected tool name in graduation markdown:\n%s", out.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "graduation", "--input", validPath, "--region", "us", "--format", "json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("expected exit 0 on graduation json, got %d err=%q", code, errBuf.String())
+	}
+
+	// Cross-region rejection.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "graduation", "--input", validPath, "--region", "eu"}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on cross-region graduation, got %d err=%q", code, errBuf.String())
+	}
+
+	// DLP fail-closed without leaking secret.
+	secretToken := "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	dlpPath := writeMemories("dlp.json", []index.FailureMemory{
+		{
+			MemoryID:         "mem-dlp",
+			DataRegion:       "us",
+			RepoScope:        "org/svc",
+			ToolName:          "go-test",
+			NormalizedErrHash: "deadbeef76543210",
+			LockfileMajorHash: "abc1234567890def",
+			ErrorSignature:    "token=" + secretToken,
+			VerifiedFixHint:   "Remove secret.",
+			PreventedRetries:  5,
+			LastMatchedAt:     now,
+			ExpiresAt:         now.Add(24 * time.Hour),
+		},
+	})
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "graduation", "--input", dlpPath, "--region", "us"}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on DLP violation, got %d err=%q", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), secretToken) || strings.Contains(errBuf.String(), secretToken) {
+		t.Fatalf("DLP secret leaked in graduation error")
+	}
+
+	// Write error propagation.
+	for _, format := range []string{"markdown", "json"} {
+		errBuf.Reset()
+		if code := run([]string{"eval", "graduation", "--input", validPath, "--region", "us", "--format", format}, errWriter{}, &errBuf); code != 1 {
+			t.Fatalf("expected exit 1 on write error (%s), got %d", format, code)
+		}
+	}
+}
+
+func TestCLI_EvalExemplars(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	writeExemplars := func(name string, e []index.GoldenExemplar) string {
+		p := filepath.Join(tmp, name)
+		data, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"eval", "exemplars", "--input", "x.json", "--region", "us", "--max-tokens", "0"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on invalid --max-tokens, got %d", code)
+	}
+
+	validPath := writeExemplars("valid.json", []index.GoldenExemplar{
+		{
+			ExemplarID:          "ex-1",
+			DataRegion:          "us",
+			RepoScope:           "org/svc",
+			TaskKind:            "bugfix",
+			DiffPattern:         "add nil check before dereference",
+			VerificationSummary: "go test -race ./... passed",
+			SuccessCount:        3,
+			UpdatedAt:           now,
+		},
+	})
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "exemplars", "--input", validPath, "--region", "us", "--scope", "org/svc"}, &out, &errBuf); code != 0 {
+		t.Fatalf("expected exit 0 on exemplars, got %d err=%q", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "add nil check before dereference") {
+		t.Fatalf("unexpected exemplars output:\n%s", out.String())
+	}
+
+	// Cross-region rejection.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "exemplars", "--input", validPath, "--region", "eu"}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on cross-region exemplars, got %d err=%q", code, errBuf.String())
+	}
+
+	// DLP fail-closed.
+	secretToken := "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	dlpPath := writeExemplars("dlp.json", []index.GoldenExemplar{
+		{
+			ExemplarID:          "ex-dlp",
+			DataRegion:          "us",
+			RepoScope:           "org/svc",
+			TaskKind:            "bugfix",
+			DiffPattern:         "token=" + secretToken,
+			VerificationSummary: "passed",
+			SuccessCount:        2,
+			UpdatedAt:           now,
+		},
+	})
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "exemplars", "--input", dlpPath, "--region", "us"}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on DLP violation, got %d err=%q", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), secretToken) || strings.Contains(errBuf.String(), secretToken) {
+		t.Fatalf("DLP secret leaked in exemplars error")
+	}
+
+	// Write error propagation.
+	errBuf.Reset()
+	if code := run([]string{"eval", "exemplars", "--input", validPath, "--region", "us"}, errWriter{}, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on write error, got %d", code)
 	}
 }
