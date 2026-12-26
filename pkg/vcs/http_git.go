@@ -212,11 +212,15 @@ func isSafeRelativeSymlink(relPath, linkTarget string) bool {
 // GitLabCommitPusher implements inspector.BranchPusher using GitLab REST commits API
 // with zero local git binary required.
 type GitLabCommitPusher struct {
-	provider         *GitLabProvider
-	authorName       string
-	authorEmail      string
-	branchNormalizer func(string) string
-	patchFetcher     inspector.PatchFetcher
+	provider          *GitLabProvider
+	authorName        string
+	authorEmail       string
+	branchNormalizer  func(string) string
+	patchFetcher      inspector.PatchFetcher
+	extraProtected    []string
+	immutablePrefixes []string
+	diffRules         []converge.DiffContentRule
+	dlpInspector      dlp.Inspector
 }
 
 var (
@@ -228,6 +232,18 @@ var (
 func (p *GitLabCommitPusher) WithPatchFetcher(f inspector.PatchFetcher) *GitLabCommitPusher {
 	if p != nil {
 		p.patchFetcher = f
+	}
+	return p
+}
+
+// WithPatchPolicy configures protected paths, immutable prefixes, diff content rules,
+// and DLP inspection for ReplaceBranchWithLease.
+func (p *GitLabCommitPusher) WithPatchPolicy(extraProtected, immutablePrefixes []string, diffRules []converge.DiffContentRule, dlpInspector dlp.Inspector) *GitLabCommitPusher {
+	if p != nil {
+		p.extraProtected = append([]string(nil), extraProtected...)
+		p.immutablePrefixes = append([]string(nil), immutablePrefixes...)
+		p.diffRules = append([]converge.DiffContentRule(nil), diffRules...)
+		p.dlpInspector = dlpInspector
 	}
 	return p
 }
@@ -456,14 +472,32 @@ func (p *GitLabCommitPusher) ReplaceBranchWithLease(
 	if err := inspector.VerifyPatchSHA256(patch, patchSHA256, true); err != nil {
 		return "", err
 	}
+	if err := inspector.ValidateUntrustedUnifiedDiff(patch); err != nil {
+		return "", fmt.Errorf("replacement patch rejected: %w", err)
+	}
 	files := inspector.ExtractChangedFiles(patch)
-	if hits := converge.CheckProtectedPaths(files, nil); len(hits) > 0 {
+	extra := append([]string(nil), p.extraProtected...)
+	for _, raw := range p.immutablePrefixes {
+		pref := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
+		if pref == "" {
+			continue
+		}
+		if !strings.HasSuffix(pref, "/") {
+			pref += "/"
+		}
+		extra = append(extra, pref)
+	}
+	if hits := converge.CheckProtectedPaths(files, extra); len(hits) > 0 {
 		return "", fmt.Errorf("replacement patch touches protected paths: %s", strings.Join(hits, ", "))
 	}
-	if hits := converge.CheckDiffContent(patch, inspector.DefaultDiffContentRules()); len(hits) > 0 {
+	rules := p.diffRules
+	if len(rules) == 0 {
+		rules = inspector.DefaultDiffContentRules()
+	}
+	if hits := converge.CheckDiffContent(patch, rules); len(hits) > 0 {
 		return "", fmt.Errorf("replacement patch violates diff guard rules: %d hit(s)", len(hits))
 	}
-	if dlpHits, dlpErr := dlp.CheckUnifiedDiff(ctx, nil, patch); dlpErr != nil || len(dlpHits) > 0 {
+	if dlpHits, dlpErr := dlp.CheckUnifiedDiff(ctx, p.dlpInspector, patch); dlpErr != nil || len(dlpHits) > 0 {
 		return "", fmt.Errorf("replacement patch blocked by DLP policy: %d file(s)", len(dlpHits))
 	}
 
@@ -857,17 +891,24 @@ type diffHunk struct {
 }
 
 func parseUnifiedDiff(diffBytes []byte) ([]filePatch, error) {
+	if err := inspector.ValidateUntrustedUnifiedDiff(diffBytes); err != nil {
+		return nil, err
+	}
 	rawLines := strings.Split(strings.TrimSuffix(string(diffBytes), "\n"), "\n")
 	var (
 		patches []filePatch
 		cur     *filePatch
 		curHunk *diffHunk
+		oldRem  int
+		newRem  int
 	)
 
 	flushHunk := func() {
 		if cur != nil && curHunk != nil {
 			cur.hunks = append(cur.hunks, *curHunk)
 			curHunk = nil
+			oldRem = 0
+			newRem = 0
 		}
 	}
 	flushFile := func() {
@@ -888,11 +929,46 @@ func parseUnifiedDiff(diffBytes []byte) ([]filePatch, error) {
 
 	for _, line := range rawLines {
 		line = strings.TrimRight(line, "\r")
+		if curHunk != nil && (oldRem > 0 || newRem > 0) {
+			switch {
+			case line == "":
+				return nil, errors.New("bare empty line inside diff hunk rejected")
+			case strings.HasPrefix(line, noNewlineMarker):
+				curHunk.lines = append(curHunk.lines, line)
+			case strings.HasPrefix(line, " "):
+				oldRem--
+				newRem--
+				if oldRem < 0 || newRem < 0 {
+					return nil, errors.New("hunk body exceeds header counts")
+				}
+				curHunk.lines = append(curHunk.lines, line)
+			case strings.HasPrefix(line, "-"):
+				oldRem--
+				if oldRem < 0 {
+					return nil, errors.New("hunk body exceeds header counts")
+				}
+				curHunk.lines = append(curHunk.lines, line)
+			case strings.HasPrefix(line, "+"):
+				newRem--
+				if newRem < 0 {
+					return nil, errors.New("hunk body exceeds header counts")
+				}
+				curHunk.lines = append(curHunk.lines, line)
+			default:
+				return nil, errors.New("unexpected line inside unfinished diff hunk")
+			}
+			continue
+		}
+		if curHunk != nil && strings.HasPrefix(line, noNewlineMarker) {
+			curHunk.lines = append(curHunk.lines, line)
+			continue
+		}
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
 			flushFile()
 			cur = &filePatch{}
-		case curHunk == nil && (strings.HasPrefix(line, "new file mode ") || strings.HasPrefix(line, "new mode ")):
+		case (curHunk == nil || (oldRem == 0 && newRem == 0)) && (strings.HasPrefix(line, "new file mode ") || strings.HasPrefix(line, "new mode ")):
+			flushHunk()
 			if cur == nil {
 				cur = &filePatch{}
 			}
@@ -903,22 +979,26 @@ func parseUnifiedDiff(diffBytes []byte) ([]filePatch, error) {
 				v := false
 				cur.executeFileMode = &v
 			}
-		case curHunk == nil && strings.HasPrefix(line, "rename from "):
+		case (curHunk == nil || (oldRem == 0 && newRem == 0)) && strings.HasPrefix(line, "rename from "):
+			flushHunk()
 			if cur == nil {
 				cur = &filePatch{}
 			}
 			cur.renameFrom = normalizeRawRepoPath(strings.TrimPrefix(line, "rename from "))
-		case curHunk == nil && strings.HasPrefix(line, "rename to "):
+		case (curHunk == nil || (oldRem == 0 && newRem == 0)) && strings.HasPrefix(line, "rename to "):
+			flushHunk()
 			if cur == nil {
 				cur = &filePatch{}
 			}
 			cur.renameTo = normalizeRawRepoPath(strings.TrimPrefix(line, "rename to "))
 		case strings.HasPrefix(line, "--- "):
+			flushHunk()
 			if cur == nil {
 				cur = &filePatch{}
 			}
 			cur.oldPath = normalizeDiffHeaderPath(strings.TrimPrefix(line, "--- "), "a/")
 		case strings.HasPrefix(line, "+++ "):
+			flushHunk()
 			if cur == nil {
 				cur = &filePatch{}
 			}
@@ -928,14 +1008,17 @@ func parseUnifiedDiff(diffBytes []byte) ([]filePatch, error) {
 				return nil, errors.New("hunk encountered before file header")
 			}
 			flushHunk()
-			oldStart, err := parseHunkOldStart(line)
+			oldStart, oldCount, newCount, err := parseHunkHeader(line)
 			if err != nil {
 				return nil, err
 			}
 			curHunk = &diffHunk{oldStart: oldStart}
-		case curHunk != nil && (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-") || strings.HasPrefix(line, noNewlineMarker)):
-			curHunk.lines = append(curHunk.lines, line)
+			oldRem = oldCount
+			newRem = newCount
 		}
+	}
+	if curHunk != nil && (oldRem > 0 || newRem > 0) {
+		return nil, errors.New("truncated diff hunk")
 	}
 	flushFile()
 	return patches, nil
@@ -963,21 +1046,46 @@ func normalizeDiffHeaderPath(raw, prefix string) string {
 	return path.Clean(trimmed)
 }
 
-func parseHunkOldStart(header string) (int, error) {
-	minusIdx := strings.IndexByte(header, '-')
-	if minusIdx < 0 {
-		return 0, fmt.Errorf("invalid hunk header %q", header)
+func parseHunkHeader(header string) (oldStart, oldCount, newCount int, err error) {
+	if !strings.HasPrefix(header, "@@ ") {
+		return 0, 0, 0, fmt.Errorf("invalid hunk header %q", header)
 	}
-	rest := header[minusIdx+1:]
-	end := strings.IndexAny(rest, ", ")
-	if end >= 0 {
-		rest = rest[:end]
+	end := strings.Index(header[3:], " @@")
+	if end < 0 {
+		return 0, 0, 0, fmt.Errorf("invalid hunk header %q", header)
 	}
-	n, err := strconv.Atoi(rest)
+	fields := strings.Fields(header[3 : 3+end])
+	if len(fields) < 2 || !strings.HasPrefix(fields[0], "-") || !strings.HasPrefix(fields[1], "+") {
+		return 0, 0, 0, fmt.Errorf("invalid hunk header %q", header)
+	}
+	oldStart, oldCount, err = parseHunkRange(fields[0][1:])
 	if err != nil {
-		return 0, fmt.Errorf("parse hunk start in %q: %w", header, err)
+		return 0, 0, 0, fmt.Errorf("parse hunk old range in %q: %w", header, err)
 	}
-	return n, nil
+	_, newCount, err = parseHunkRange(fields[1][1:])
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("parse hunk new range in %q: %w", header, err)
+	}
+	return oldStart, oldCount, newCount, nil
+}
+
+func parseHunkRange(spec string) (start, count int, err error) {
+	if idx := strings.IndexByte(spec, ','); idx >= 0 {
+		start, err = strconv.Atoi(spec[:idx])
+		if err != nil || start < 0 {
+			return 0, 0, errors.New("invalid range start")
+		}
+		count, err = strconv.Atoi(spec[idx+1:])
+		if err != nil || count < 0 {
+			return 0, 0, errors.New("invalid range count")
+		}
+		return start, count, nil
+	}
+	start, err = strconv.Atoi(spec)
+	if err != nil || start < 0 {
+		return 0, 0, errors.New("invalid range start")
+	}
+	return start, 1, nil
 }
 
 func applyHunks(base string, hunks []diffHunk) (string, error) {

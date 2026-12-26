@@ -409,7 +409,7 @@ func (s *Server) ListMissions(ctx context.Context, req *connect.Request[converge
 	if err != nil {
 		return nil, err
 	}
-	scope, err := s.scopedReadScope(ctx, p)
+	scope, err := s.scopedReadScopeForAction(ctx, p, auth.ActionMissionRead)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}

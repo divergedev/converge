@@ -547,3 +547,236 @@ func TestPatchInspector_DLPGate(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
+	cases := []struct {
+		name string
+		diff string
+	}{
+		{
+			name: "nul_byte_in_header",
+			diff: "diff --git a/foo\x00.go b/foo.go\n--- a/foo.go\n+++ b/foo.go\n",
+		},
+		{
+			name: "quoted_backslash_escape",
+			diff: "diff --git \"a/\\056gitlab-ci.yml\" \"b/\\056gitlab-ci.yml\"\n--- \"a/\\056gitlab-ci.yml\"\n+++ \"b/\\056gitlab-ci.yml\"\n",
+		},
+		{
+			name: "path_traversal",
+			diff: "diff --git a/foo/../bar.go b/foo/../bar.go\n--- a/foo/../bar.go\n+++ b/foo/../bar.go\n",
+		},
+		{
+			name: "symlink_mode",
+			diff: "diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+/etc/passwd\n",
+		},
+		{
+			name: "gitlink_mode",
+			diff: "diff --git a/sub b/sub\nnew file mode 160000\n--- /dev/null\n+++ b/sub\n@@ -0,0 +1 @@\n+Subproject commit deadbeef\n",
+		},
+		{
+			name: "git_binary_patch",
+			diff: "diff --git a/a.bin b/a.bin\nGIT binary patch\nliteral 1\n",
+		},
+		{
+			name: "binary_files_marker",
+			diff: "Binary files a/a.bin and b/a.bin differ\n",
+		},
+		{
+			name: "quoted_header_after_completed_hunk",
+			diff: "diff --git a/ok.txt b/ok.txt\n--- a/ok.txt\n+++ b/ok.txt\n@@ -1 +1 @@\n-old\n+new\n--- \"a/\\056gitlab-ci.yml\"\n+++ \"b/\\056gitlab-ci.yml\"\n@@ -1 +1 @@\n-a\n+b\n",
+		},
+		{
+			name: "copy_to_traversal",
+			diff: "diff --git a/src.txt b/src.txt\nsimilarity index 100%\ncopy from src.txt\ncopy to ../evil.txt\n",
+		},
+		{
+			name: "copy_to_quoted_escape",
+			diff: "diff --git a/src.txt b/src.txt\nsimilarity index 100%\ncopy from src.txt\ncopy to \"\\056gitlab-ci.yml\"\n",
+		},
+		{
+			name: "index_symlink_mode",
+			diff: "diff --git a/link b/link\nindex 1111111..2222222 120000\n--- a/link\n+++ b/link\n@@ -1 +1 @@\n-old\n+/etc/passwd\n",
+		},
+		{
+			name: "index_gitlink_mode",
+			diff: "diff --git a/sub b/sub\nindex 1111111..2222222 160000\n--- a/sub\n+++ b/sub\n@@ -1 +1 @@\n-Subproject commit 1111111\n+Subproject commit 2222222\n",
+		},
+		{
+			name: "index_noncanonical_symlink_mode",
+			diff: "diff --git a/link b/link\nindex 1111111..2222222 0120000\n--- a/link\n+++ b/link\n@@ -1 +1 @@\n-old\n+/etc/passwd\n",
+		},
+		{
+			name: "new_file_noncanonical_symlink_mode",
+			diff: "diff --git a/link b/link\nnew file mode 0120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+/etc/passwd\n",
+		},
+		{
+			name: "index_trailing_token",
+			diff: "diff --git a/link b/link\nindex 1111111..2222222 120000 trailing\n--- a/link\n+++ b/link\n@@ -1 +1 @@\n-old\n+/etc/passwd\n",
+		},
+		{
+			name: "new_file_mode_trailing_token",
+			diff: "diff --git a/a.txt b/a.txt\nnew file mode 100644 trailing\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+hi\n",
+		},
+		{
+			name: "bare_blank_context_hunk_escape",
+			diff: "diff --git a/ok.txt b/ok.txt\n--- a/ok.txt\n+++ b/ok.txt\n@@ -1,2 +1,2 @@\n-old\n+new\n\n--- \"a/\\056gitlab-ci.yml\"\n+++ \"b/\\056gitlab-ci.yml\"\n@@ -1 +1 @@\n-a\n+b\n",
+		},
+		{
+			name: "bare_empty_line_in_hunk",
+			diff: "diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1,2 +1,2 @@\n-old\n+new\n\n\\ No newline at end of file\n",
+		},
+		{
+			name: "hunk_exceeds_header_counts_header_spoof",
+			diff: "diff --git a/a.txt b/a.txt\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,2 @@\n+a\n--- /dev/null\n+++ b/../x\n",
+		},
+	}
+
+	ctx := t.Context()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(tc.diff)
+			if err := ValidateUntrustedUnifiedDiff(raw); err == nil {
+				t.Fatalf("expected ValidateUntrustedUnifiedDiff to reject %s", tc.name)
+			}
+			sum := sha256.Sum256(raw)
+			insp := &PatchInspector{Fetcher: stubFetcher{data: raw}, Pusher: &stubPusher{sha: "never"}}
+			res, err := insp.ValidateCheckpoint(ctx, activities.ValidateCheckpointRequest{
+				CheckpointURI:  "mem://bad",
+				ExpectedSHA256: hex.EncodeToString(sum[:]),
+			})
+			if err != nil || res.Valid {
+				t.Fatalf("expected ValidateCheckpoint rejection, got res=%+v err=%v", res, err)
+			}
+			_, pushErr := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{RunID: "r-bad"})
+			var appErr *temporal.ApplicationError
+			if !errors.As(pushErr, &appErr) || appErr.Type() != "ERR_POLICY" || !appErr.NonRetryable() {
+				t.Fatalf("expected non-retryable ERR_POLICY from InspectAndPush, got %v", pushErr)
+			}
+		})
+	}
+
+	// Valid diff adding a line containing "Binary files " inside hunk body must pass.
+	valid := []byte("diff --git a/doc.md b/doc.md\nindex 1111111..2222222 100644\n--- a/doc.md\n+++ b/doc.md\n@@ -1 +1 @@\n-old\n+Binary files are not allowed\n")
+	if err := ValidateUntrustedUnifiedDiff(valid); err != nil {
+		t.Fatalf("expected valid hunk text containing 'Binary files ' to pass, got %v", err)
+	}
+
+	// Valid hunk with space-prefixed blank context line and no-newline marker must pass.
+	validBlank := []byte("diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1,2 +1,2 @@\n-old\n+new\n \n\\ No newline at end of file\n")
+	if err := ValidateUntrustedUnifiedDiff(validBlank); err != nil {
+		t.Fatalf("expected valid space-prefixed blank context hunk to pass, got %v", err)
+	}
+
+	// Added line starting with "+++ " inside hunk header counts must pass as content.
+	validPlusHeaderContent := []byte("diff --git a/doc.txt b/doc.txt\n--- a/doc.txt\n+++ b/doc.txt\n@@ -1 +1,2 @@\n-old\n+++ b/../x\n+y\n")
+	if err := ValidateUntrustedUnifiedDiff(validPlusHeaderContent); err != nil {
+		t.Fatalf("expected added line starting with '+++ ' inside hunk counts to pass, got %v", err)
+	}
+
+	// Copy headers must be reported by ExtractChangedFiles so protected-path checks see the destination.
+	copyDiff := []byte("diff --git a/src.txt b/src.txt\nsimilarity index 100%\ncopy from src.txt\ncopy to .gitlab-ci.yml\n")
+	if err := ValidateUntrustedUnifiedDiff(copyDiff); err != nil {
+		t.Fatalf("expected clean copy diff to pass validator, got %v", err)
+	}
+	copyFiles := ExtractChangedFiles(copyDiff)
+	if !slices.Contains(copyFiles, ".gitlab-ci.yml") {
+		t.Fatalf("expected ExtractChangedFiles to include copy destination .gitlab-ci.yml, got %v", copyFiles)
+	}
+
+	// Sanitized gitEnv must not leak unrelated ambient env vars.
+	t.Setenv("CONVERGE_TEST_AMBIENT_SECRET", "should-not-leak")
+	env := gitEnv("bot", "bot@example.invalid", "")
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "CONVERGE_TEST_AMBIENT_SECRET=") {
+			t.Fatalf("gitEnv leaked ambient env var: %s", entry)
+		}
+	}
+	for _, wantArg := range []string{
+		"core.hooksPath=/dev/null",
+		"core.symlinks=false",
+		"core.fsmonitor=false",
+		"protocol.file.allow=never",
+	} {
+		if !slices.Contains(safeGitArgs(false, "status"), wantArg) {
+			t.Fatalf("safeGitArgs(false) missing %q", wantArg)
+		}
+	}
+	if slices.Contains(safeGitArgs(true, "clone"), "protocol.file.allow=never") {
+		t.Fatal("safeGitArgs(true) must omit protocol.file.allow=never for local repo URLs")
+	}
+	for _, remote := range []string{"https://gitlab.com/org/repo.git", "http://example/repo.git", "ssh://git@host/repo.git", "git://host/repo.git", "git@gitlab.com:org/repo.git"} {
+		if !isRemoteGitURL(remote) {
+			t.Fatalf("expected isRemoteGitURL(%q)=true", remote)
+		}
+	}
+	for _, local := range []string{"/tmp/bare.git", "file:///tmp/bare.git", "./bare.git"} {
+		if isRemoteGitURL(local) {
+			t.Fatalf("expected isRemoteGitURL(%q)=false", local)
+		}
+	}
+}
+
+func TestLocalGitBranchPusher_RejectsOmittedModeSymlinkEdit(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	bare := filepath.Join(tmp, "bare.git")
+	work := filepath.Join(tmp, "work")
+	runCmd := func(dir string, name string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=tester",
+			"GIT_AUTHOR_EMAIL=tester@example.invalid",
+			"GIT_COMMITTER_NAME=tester",
+			"GIT_COMMITTER_EMAIL=tester@example.invalid",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %v failed: %v\n%s", name, args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	runCmd(tmp, "git", "init", "--bare", bare)
+	runCmd(tmp, "git", "clone", bare, work)
+	if err := os.Symlink("safe.txt", filepath.Join(work, "link")); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(work, "git", "add", "link")
+	runCmd(work, "git", "commit", "-m", "add symlink")
+	baseSHA := runCmd(work, "git", "rev-parse", "HEAD")
+	runCmd(work, "git", "push", "origin", "HEAD:refs/heads/main")
+
+	// Omitted-mode patch modifying the existing symlink target.
+	patch := []byte("diff --git a/link b/link\n--- a/link\n+++ b/link\n@@ -1 +1 @@\n-safe.txt\n\\ No newline at end of file\n+/etc/passwd\n\\ No newline at end of file\n")
+	if err := ValidateUntrustedUnifiedDiff(patch); err != nil {
+		t.Fatalf("expected header-only validator not to fail omitted-mode fixture, got %v", err)
+	}
+	sum := sha256.Sum256(patch)
+	insp := &PatchInspector{
+		Fetcher: stubFetcher{data: patch},
+		Pusher: &LocalGitBranchPusher{
+			RepoURLFor:  func(string) string { return bare },
+			AuthorName:  "bot",
+			AuthorEmail: "bot@example.invalid",
+		},
+	}
+	_, err := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{
+		RunID:               "r-symlink",
+		RepoPath:            "org/repo",
+		BaseSHA:             baseSHA,
+		WorkingBranch:       "fix/symlink",
+		CommitTitle:         "edit symlink",
+		PatchURI:            "mem://symlink",
+		ExpectedPatchSHA256: hex.EncodeToString(sum[:]),
+	})
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != "ERR_POLICY" || !appErr.NonRetryable() {
+		t.Fatalf("expected non-retryable ERR_POLICY rejecting staged symlink edit, got %v", err)
+	}
+	refs := runCmd(bare, "git", "for-each-ref", "refs/heads/fix/symlink")
+	if refs != "" {
+		t.Fatalf("expected branch fix/symlink not to be pushed, got %q", refs)
+	}
+}

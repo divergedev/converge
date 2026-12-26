@@ -416,7 +416,7 @@ func TestPostgresQueryBuilders(t *testing.T) {
 		AllowedRegions:  []string{"us-central1"},
 	}
 	getSQL, getArgs := BuildPostgresGetRunQuery(scope, "wf-42")
-	if !strings.Contains(getSQL, "LOWER(data_region) IN ($1)") || !strings.Contains(getSQL, "LOWER(tenant_id) IN ($2)") || !strings.Contains(getSQL, "LOWER(team) IN ($5)") || !strings.Contains(getSQL, "workflow_id = $7") {
+	if !strings.Contains(getSQL, "LOWER(data_region) IN ($1)") || !strings.Contains(getSQL, "LOWER(TRIM(tenant_id)) IN ($2)") || !strings.Contains(getSQL, "LOWER(team) IN ($5)") || !strings.Contains(getSQL, "workflow_id = $7") {
 		t.Fatalf("unexpected GetRun SQL: %s (args=%v)", getSQL, getArgs)
 	}
 	if len(getArgs) != 7 || getArgs[0] != "us-central1" || getArgs[1] != "hosp-a" || getArgs[6] != "wf-42" {
@@ -1417,5 +1417,109 @@ func TestSQLiteStoreReopenIdempotent(t *testing.T) {
 	}
 	if migCount != len(sqliteMigrationFiles) {
 		t.Fatalf("expected %d recorded migrations, got %d", len(sqliteMigrationFiles), migCount)
+	}
+}
+
+func TestScopeAllowsAndSQLite_RestrictedExplicitTenantGrant(t *testing.T) {
+	ctx := t.Context()
+	store, err := NewSQLiteStore(ctx, filepath.Join(t.TempDir(), "restricted.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, r := range []RunRecord{
+		{WorkflowID: "wf-tenant-a-restricted", RunID: "r1", DataRegion: "us", Team: "platform", TenantID: "hosp-a", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now},
+		{WorkflowID: "wf-tenant-b-restricted", RunID: "r2", DataRegion: "us", Team: "platform", TenantID: "hosp-b", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now},
+		{WorkflowID: "wf-notenant-restricted", RunID: "r3", DataRegion: "us", Team: "platform", TenantID: "", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now},
+	} {
+		if err := store.UpsertRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	scope := auth.ReadScope{
+		GlobalRead:      false,
+		ReadableTeams:   []string{"*"},
+		ReadableTenants: []string{"hosp-a"},
+		AllowedRegions:  []string{"us"},
+	}
+	page, err := store.ListRuns(ctx, scope, ListRunsFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Runs) != 1 || page.Runs[0].WorkflowID != "wf-tenant-a-restricted" {
+		t.Fatalf("expected only wf-tenant-a-restricted, got %+v", page.Runs)
+	}
+	if !ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "hosp-a", Visibility: auth.VisibilityRestricted}) {
+		t.Fatal("expected ScopeAllows true for explicit tenant grant on restricted record")
+	}
+	if ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "hosp-b", Visibility: auth.VisibilityRestricted}) {
+		t.Fatal("expected ScopeAllows false for ungranted tenant restricted record")
+	}
+	if ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "", Visibility: auth.VisibilityRestricted}) {
+		t.Fatal("expected ScopeAllows false for non-tenant restricted record when GlobalRead=false")
+	}
+
+	// Whitespace-only tenant ID must be treated identically to empty in both ScopeAllows and SQL pushdown.
+	if err := store.UpsertRun(ctx, RunRecord{
+		WorkflowID: "wf-ws-tenant-restricted", RunID: "r4", DataRegion: "us",
+		Team: "platform", TenantID: "   ", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE runs SET tenant_id = '   ' WHERE workflow_id = 'wf-ws-tenant-restricted'`); err != nil {
+		t.Fatal(err)
+	}
+	if ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "   ", Visibility: auth.VisibilityRestricted}) {
+		t.Fatal("expected ScopeAllows false for whitespace-only tenant restricted record when GlobalRead=false")
+	}
+	wsPage, err := store.ListRuns(ctx, scope, ListRunsFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wsPage.Runs) != 1 || wsPage.Runs[0].WorkflowID != "wf-tenant-a-restricted" {
+		t.Fatalf("expected SQL pushdown to exclude whitespace-only tenant restricted record, got %+v", wsPage.Runs)
+	}
+	pgWhere, _, _ := BuildRunScopeWhere(DialectPostgres, scope, 1)
+	if !strings.Contains(pgWhere, "TRIM(tenant_id)") {
+		t.Fatalf("expected Postgres BuildRunScopeWhere to use TRIM(tenant_id), got %s", pgWhere)
+	}
+
+	// NonRestrictedTenants grants access to non-restricted records in that tenant while denying restricted ones.
+	if err := store.UpsertRun(ctx, RunRecord{
+		WorkflowID: "wf-tenant-a-nonrestricted", RunID: "r5", DataRegion: "us",
+		Team: "payments", TenantID: "hosp-a", Visibility: auth.VisibilityTeamScoped, State: "RUNNING", UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRun(ctx, RunRecord{
+		WorkflowID: "wf-tenant-b-nonrestricted", RunID: "r6", DataRegion: "us",
+		Team: "payments", TenantID: "hosp-b", Visibility: auth.VisibilityTeamScoped, State: "RUNNING", UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nrScope := auth.ReadScope{
+		GlobalRead:           false,
+		ReadableTeams:        []string{"*"},
+		NonRestrictedTenants: []string{"hosp-a"},
+		AllowedRegions:       []string{"us"},
+	}
+	nrPage, err := store.ListRuns(ctx, nrScope, ListRunsFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nrPage.Runs) != 1 || nrPage.Runs[0].WorkflowID != "wf-tenant-a-nonrestricted" {
+		t.Fatalf("expected only wf-tenant-a-nonrestricted, got %+v", nrPage.Runs)
+	}
+	if !ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "hosp-a", Visibility: auth.VisibilityTeamScoped}) {
+		t.Fatal("expected ScopeAllows true for non-restricted hosp-a under NonRestrictedTenants")
+	}
+	if ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "hosp-a", Visibility: auth.VisibilityRestricted}) {
+		t.Fatal("expected ScopeAllows false for restricted hosp-a under NonRestrictedTenants only")
+	}
+	if ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "hosp-b", Visibility: auth.VisibilityTeamScoped}) {
+		t.Fatal("expected ScopeAllows false for ungranted hosp-b")
 	}
 }

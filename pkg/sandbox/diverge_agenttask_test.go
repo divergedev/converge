@@ -1016,6 +1016,12 @@ func TestDivergeAgentTaskExecutor_PreverifyAndPriorityClass(t *testing.T) {
 		"psql -c 'SELECT 1'",
 		"temporal workflow list",
 		"sh -c 'echo hi'",
+		"env bash -c id",
+		"python3 -c 'import os'",
+		"node -e 'console.log(1)'",
+		"go run ./evil",
+		"go test ./... & id",
+		"/usr/bin/go test ./...",
 	} {
 		if _, err := exec.Execute(t.Context(), converge.SandboxRequest{
 			RunID:        "pv-bad",

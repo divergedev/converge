@@ -11,6 +11,11 @@ var defaultProtectedExactPaths = map[string]bool{
 	"codeowners":     true,
 	".gitlab-ci.yml": true,
 	"buf.yaml":       true,
+	".gitattributes": true,
+	".gitmodules":    true,
+	".envrc":         true,
+	"flake.nix":      true,
+	"flake.lock":     true,
 }
 
 var defaultProtectedPrefixes = []string{
@@ -27,6 +32,7 @@ var defaultProtectedGlobs = []string{
 	"eslint*",
 	"vitest*",
 	"playwright*",
+	"dockerfile*",
 	"*-ack",
 	"*_invariants.tla",
 }

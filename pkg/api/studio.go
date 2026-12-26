@@ -147,12 +147,35 @@ func (s *Server) scopedReadScope(ctx context.Context, p auth.Principal) (auth.Re
 	if err != nil {
 		return auth.ReadScope{}, err
 	}
+	return s.applyResidencyScope(scope), nil
+}
+
+func (s *Server) scopedReadScopeForAction(ctx context.Context, p auth.Principal, action auth.Action) (auth.ReadScope, error) {
+	authz := s.effectiveAuthorizer()
+	var (
+		scope auth.ReadScope
+		err   error
+	)
+	if scoped, ok := authz.(interface {
+		ReadScopeForAction(context.Context, auth.Principal, auth.Action) (auth.ReadScope, error)
+	}); ok {
+		scope, err = scoped.ReadScopeForAction(ctx, p, action)
+	} else {
+		scope, err = authz.ReadScope(ctx, p)
+	}
+	if err != nil {
+		return auth.ReadScope{}, err
+	}
+	return s.applyResidencyScope(scope), nil
+}
+
+func (s *Server) applyResidencyScope(scope auth.ReadScope) auth.ReadScope {
 	if s.cfg.Residency != nil && strings.EqualFold(strings.TrimSpace(s.cfg.Residency.Mode), residency.ModeSovereignCell) && strings.TrimSpace(s.cfg.Residency.CellRegion) != "" {
 		if len(scope.AllowedRegions) == 0 {
 			scope.AllowedRegions = []string{strings.TrimSpace(s.cfg.Residency.CellRegion)}
 		}
 	}
-	return scope, nil
+	return scope
 }
 
 func (s *Server) authorizeStrict(ctx context.Context, p auth.Principal, req auth.AuthzRequest) *authFailure {
@@ -336,7 +359,7 @@ func (s *Server) ListRuns(ctx context.Context, req *connect.Request[convergev1.L
 	if s.cfg.RunIndex == nil {
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("run index not configured"))
 	}
-	scope, err := s.scopedReadScope(ctx, p)
+	scope, err := s.scopedReadScopeForAction(ctx, p, auth.ActionRunRead)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
@@ -345,7 +368,7 @@ func (s *Server) ListRuns(ctx context.Context, req *connect.Request[convergev1.L
 	if msg == nil {
 		msg = &convergev1.ListRunsRequest{}
 	}
-	if !scope.GlobalRead && len(scope.ReadableTeams) == 0 && len(scope.ReadableTenants) == 0 {
+	if !scope.GlobalRead && len(scope.ReadableTeams) == 0 && len(scope.ReadableTenants) == 0 && len(scope.NonRestrictedTenants) == 0 {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("caller has no readable team or tenant scopes"))
 	}
 
@@ -520,7 +543,7 @@ func (s *Server) ListActionInbox(ctx context.Context, req *connect.Request[conve
 	if s.cfg.RunIndex == nil {
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("run index not configured"))
 	}
-	scope, err := s.scopedReadScope(ctx, p)
+	scope, err := s.scopedReadScopeForAction(ctx, p, auth.ActionRunRead)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
@@ -666,11 +689,11 @@ func (s *Server) GetFactorySummary(ctx context.Context, req *connect.Request[con
 	if s.cfg.RunIndex == nil {
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("run index not configured"))
 	}
-	scope, err := s.scopedReadScope(ctx, p)
+	scope, err := s.scopedReadScopeForAction(ctx, p, auth.ActionRunRead)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
-	if !scope.GlobalRead && len(scope.ReadableTeams) == 0 && len(scope.ReadableTenants) == 0 {
+	if !scope.GlobalRead && len(scope.ReadableTeams) == 0 && len(scope.ReadableTenants) == 0 && len(scope.NonRestrictedTenants) == 0 {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("FORBIDDEN: principal lacks run:read scope"))
 	}
 	var sumTeam, sumTenant, sumRegion string

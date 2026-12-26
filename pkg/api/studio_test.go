@@ -964,3 +964,139 @@ func TestWatchRunEvents_KeepaliveHeartbeats(t *testing.T) {
 		})
 	}
 }
+
+func TestListRunsAndMissions_ActionSpecificReadScope(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	store := index.NewMemoryStore()
+	if err := store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-hosp-a-restricted",
+		RunID:      "run-a-1",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		TenantID:   "hosp-a",
+		Visibility: auth.VisibilityRestricted,
+		State:      "WAITING_APPROVAL",
+		WaitingOn:  "lead",
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertMission(ctx, index.MissionRecord{
+		MissionID:  "m-hosp-a-restricted",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		TenantID:   "hosp-a",
+		Visibility: auth.VisibilityRestricted,
+		State:      "DRAFT",
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	eng, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	specPrincipal := auth.Principal{
+		ID:             "spec@example.com",
+		Kind:           auth.PrincipalHuman,
+		Channel:        auth.ChannelWebInteractive,
+		ScopedRoles:    map[string]string{"tenant:hosp-a": "spec-contributor"},
+		AllowedRegions: []string{"us-central1"},
+	}
+	srv := NewServer(Config{
+		Authorizer:   eng,
+		RunIndex:     store,
+		MissionIndex: store,
+		Authenticator: missionFnAuth{fn: func(_ context.Context, _ *http.Request) (auth.Principal, error) {
+			return specPrincipal, nil
+		}},
+	})
+
+	specCtx := auth.WithPrincipal(ctx, specPrincipal)
+	if _, err := srv.ListRuns(specCtx, connect.NewRequest(&convergev1.ListRunsRequest{})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected ListRuns PermissionDenied for tenant spec-contributor without run:read, got %v", err)
+	}
+	inboxRes, err := srv.ListActionInbox(specCtx, connect.NewRequest(&convergev1.ListActionInboxRequest{}))
+	if err != nil {
+		t.Fatalf("ListActionInbox returned unexpected error: %v", err)
+	}
+	if len(inboxRes.Msg.GetItems()) != 0 {
+		t.Fatalf("expected empty action inbox for tenant spec-contributor without run:read, got %+v", inboxRes.Msg.GetItems())
+	}
+	missionsRes, err := srv.ListMissions(specCtx, connect.NewRequest(&convergev1.ListMissionsRequest{}))
+	if err != nil {
+		t.Fatalf("ListMissions failed for tenant spec-contributor: %v", err)
+	}
+	if len(missionsRes.Msg.GetMissions()) != 1 || missionsRes.Msg.GetMissions()[0].GetMissionId() != "m-hosp-a-restricted" {
+		t.Fatalf("expected tenant spec-contributor to list m-hosp-a-restricted, got %+v", missionsRes.Msg.GetMissions())
+	}
+
+	// Combined global sre + tenant:hosp-a spec-contributor can list non-restricted hosp-a runs,
+	// while still excluding restricted hosp-a and ungranted hosp-b runs.
+	if err := store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-hosp-a-team",
+		RunID:      "run-a-team",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		TenantID:   "hosp-a",
+		Visibility: auth.VisibilityTeamScoped,
+		State:      "WAITING_APPROVAL",
+		WaitingOn:  "lead",
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-hosp-b-team",
+		RunID:      "run-b-team",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		TenantID:   "hosp-b",
+		Visibility: auth.VisibilityTeamScoped,
+		State:      "WAITING_APPROVAL",
+		WaitingOn:  "lead",
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	combinedPrincipal := auth.Principal{
+		ID:             "sre-spec@example.com",
+		Kind:           auth.PrincipalHuman,
+		Channel:        auth.ChannelWebInteractive,
+		GlobalRoles:    []string{"sre"},
+		ScopedRoles:    map[string]string{"tenant:hosp-a": "spec-contributor"},
+		AllowedRegions: []string{"us-central1"},
+	}
+	combinedSrv := NewServer(Config{
+		Authorizer:   eng,
+		RunIndex:     store,
+		MissionIndex: store,
+		Authenticator: missionFnAuth{fn: func(_ context.Context, _ *http.Request) (auth.Principal, error) {
+			return combinedPrincipal, nil
+		}},
+	})
+	combinedCtx := auth.WithPrincipal(ctx, combinedPrincipal)
+	runsRes, err := combinedSrv.ListRuns(combinedCtx, connect.NewRequest(&convergev1.ListRunsRequest{}))
+	if err != nil {
+		t.Fatalf("ListRuns failed for combined sre + tenant spec-contributor: %v", err)
+	}
+	if len(runsRes.Msg.GetRuns()) != 1 || runsRes.Msg.GetRuns()[0].GetWorkflowId() != "wf-hosp-a-team" {
+		t.Fatalf("expected only wf-hosp-a-team from ListRuns, got %+v", runsRes.Msg.GetRuns())
+	}
+	cInboxRes, err := combinedSrv.ListActionInbox(combinedCtx, connect.NewRequest(&convergev1.ListActionInboxRequest{}))
+	if err != nil {
+		t.Fatalf("ListActionInbox failed for combined sre + tenant spec-contributor: %v", err)
+	}
+	if len(cInboxRes.Msg.GetItems()) != 1 || cInboxRes.Msg.GetItems()[0].GetRun().GetWorkflowId() != "wf-hosp-a-team" {
+		t.Fatalf("expected only wf-hosp-a-team from ListActionInbox, got %+v", cInboxRes.Msg.GetItems())
+	}
+	cSummaryRes, err := combinedSrv.GetFactorySummary(combinedCtx, connect.NewRequest(&convergev1.GetFactorySummaryRequest{}))
+	if err != nil {
+		t.Fatalf("GetFactorySummary failed for combined sre + tenant spec-contributor: %v", err)
+	}
+	if cSummaryRes.Msg.GetSummary().GetTotalRuns() != 1 {
+		t.Fatalf("expected TotalRuns=1 from GetFactorySummary, got %d", cSummaryRes.Msg.GetSummary().GetTotalRuns())
+	}
+}

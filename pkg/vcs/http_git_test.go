@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/inspector"
 )
 
@@ -547,5 +549,105 @@ func TestGitLabCommitPusher_ReplaceBranchWithLease(t *testing.T) {
 	// SHA-256 mismatch fails closed.
 	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", "head-live", "base-1", "gs://bkt/p1.diff", strings.Repeat("0", 64)); err == nil {
 		t.Fatal("expected SHA mismatch rejected")
+	}
+}
+
+func TestParseUnifiedDiff_AndReplaceBranchWithLease_Hardening(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		diff string
+	}{
+		{name: "symlink", diff: "diff --git a/l b/l\nnew file mode 120000\n--- /dev/null\n+++ b/l\n@@ -0,0 +1 @@\n+/etc/passwd\n"},
+		{name: "gitlink", diff: "diff --git a/s b/s\nnew file mode 160000\n--- /dev/null\n+++ b/s\n@@ -0,0 +1 @@\n+Subproject commit abc\n"},
+		{name: "binary", diff: "diff --git a/b.bin b/b.bin\nGIT binary patch\nliteral 1\n"},
+		{name: "quoted_escape", diff: "diff --git \"a/\\056gitlab-ci.yml\" \"b/\\056gitlab-ci.yml\"\n--- \"a/\\056gitlab-ci.yml\"\n+++ \"b/\\056gitlab-ci.yml\"\n"},
+		{name: "traversal", diff: "diff --git a/dir/../secret b/dir/../secret\n--- a/dir/../secret\n+++ b/dir/../secret\n"},
+	} {
+		if _, err := parseUnifiedDiff([]byte(tc.diff)); err == nil {
+			t.Fatalf("expected parseUnifiedDiff to reject %s", tc.name)
+		}
+	}
+
+	digestOf := func(b []byte) string {
+		s := sha256.Sum256(b)
+		return hex.EncodeToString(s[:])
+	}
+	immPatch := []byte("diff --git a/infra/main.tf b/infra/main.tf\n--- a/infra/main.tf\n+++ b/infra/main.tf\n@@ -1 +1 @@\n-a\n+b\n")
+	cleanPatch := []byte("diff --git a/app.go b/app.go\n--- a/app.go\n+++ b/app.go\n@@ -1 +1 @@\n-a\n+SECRET_TOKEN\n")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/branches/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]any{"id": "head-live"}})
+		default:
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	pusher, err := NewGitLabCommitPusher(GitLabConfig{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pusher.WithPatchFetcher(staticPatchFetcher{
+		data: map[string][]byte{
+			"gs://bkt/imm.diff":   immPatch,
+			"gs://bkt/clean.diff": cleanPatch,
+		},
+	}).WithPatchPolicy(
+		[]string{"extra.conf"},
+		[]string{"infra"},
+		[]converge.DiffContentRule{{Name: "no-secret", FileGlob: "*", AddedLinePrefix: "SECRET_"}},
+		dlp.InspectorFunc(func(_ context.Context, text string) ([]string, error) {
+			if strings.Contains(text, "SECRET_TOKEN") {
+				return []string{"custom_dlp"}, nil
+			}
+			return nil, nil
+		}),
+	)
+
+	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", "head-live", "base-1", "gs://bkt/imm.diff", digestOf(immPatch)); err == nil || !strings.Contains(err.Error(), "protected paths") {
+		t.Fatalf("expected immutable prefix rejection, got %v", err)
+	}
+	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", "head-live", "base-1", "gs://bkt/clean.diff", digestOf(cleanPatch)); err == nil || !strings.Contains(err.Error(), "diff guard rules") {
+		t.Fatalf("expected custom diff rule rejection, got %v", err)
+	}
+
+	// Verify custom DLP inspector is wired when diff rules pass.
+	pusher.WithPatchPolicy(nil, nil, nil, dlp.InspectorFunc(func(_ context.Context, text string) ([]string, error) {
+		if strings.Contains(text, "SECRET_TOKEN") {
+			return []string{"custom_dlp"}, nil
+		}
+		return nil, nil
+	}))
+	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", "head-live", "base-1", "gs://bkt/clean.diff", digestOf(cleanPatch)); err == nil || !strings.Contains(err.Error(), "DLP") {
+		t.Fatalf("expected custom DLP rejection, got %v", err)
+	}
+}
+
+func TestParseUnifiedDiff_MatchesInspectorHunkRules(t *testing.T) {
+	// Hunk exceeding header counts with spoofed --- / +++ headers must be rejected.
+	spoof := []byte("diff --git a/a.txt b/a.txt\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,2 @@\n+a\n--- /dev/null\n+++ b/../x\n")
+	if _, err := parseUnifiedDiff(spoof); err == nil {
+		t.Fatal("expected parseUnifiedDiff to reject hunk exceeding header counts")
+	}
+
+	// Bare empty line inside unfinished hunk must be rejected.
+	bareBlank := []byte("diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1,2 +1,2 @@\n-old\n+new\n\n\\ No newline at end of file\n")
+	if _, err := parseUnifiedDiff(bareBlank); err == nil {
+		t.Fatal("expected parseUnifiedDiff to reject bare empty line inside hunk")
+	}
+
+	// Added line starting with "+++ " inside hunk header counts must remain content, never newPath.
+	contentHeader := []byte("diff --git a/doc.txt b/doc.txt\n--- a/doc.txt\n+++ b/doc.txt\n@@ -1 +1,2 @@\n-old\n+++ b/../x\n+y\n")
+	patches, err := parseUnifiedDiff(contentHeader)
+	if err != nil {
+		t.Fatalf("expected parseUnifiedDiff to accept '+++ ' added line inside hunk, got %v", err)
+	}
+	if len(patches) != 1 || patches[0].newPath != "doc.txt" || patches[0].oldPath != "doc.txt" {
+		t.Fatalf("expected doc.txt paths unaffected by hunk content, got %+v", patches)
+	}
+	if len(patches[0].hunks) != 1 || len(patches[0].hunks[0].lines) != 3 || patches[0].hunks[0].lines[1] != "+++ b/../x" {
+		t.Fatalf("expected '+++ b/../x' preserved as hunk line, got %+v", patches[0].hunks)
 	}
 }

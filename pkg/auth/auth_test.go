@@ -1345,3 +1345,320 @@ func TestDefaultPolicy_DiagnosticBreakGlassGuardrails(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadPolicy_RejectsUnknownFields(t *testing.T) {
+	unknownFieldYAML := `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: AuthzPolicy
+guardrails:
+  separation_of_duties:
+    no_self_diagnostic_signoff: true
+`
+	if _, err := LoadPolicy([]byte(unknownFieldYAML)); err == nil {
+		t.Fatal("expected LoadPolicy to reject unknown field no_self_diagnostic_signoff")
+	}
+
+	validFieldYAML := `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: AuthzPolicy
+guardrails:
+  separation_of_duties:
+    no_self_diagnostic_sign_off: true
+`
+	pol, err := LoadPolicy([]byte(validFieldYAML))
+	if err != nil {
+		t.Fatalf("expected LoadPolicy to accept no_self_diagnostic_sign_off, got %v", err)
+	}
+	if !pol.Guardrails.SeparationOfDuties.NoSelfDiagnosticSignOff {
+		t.Fatal("expected pol.Guardrails.SeparationOfDuties.NoSelfDiagnosticSignOff to be true")
+	}
+}
+
+func TestPolicyEngine_GlobalReadRolesAndVisibilityRestrictedIsolation(t *testing.T) {
+	pol := DefaultPolicy()
+	pol.Roles["platform-viewer"] = RolePolicy{
+		Scope: "global",
+		Allow: []string{"mission:read", "run:read"},
+	}
+	eng, err := NewPolicyEngine(pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	for _, roleName := range []string{"platform-viewer", "sre"} {
+		p := Principal{
+			ID:          roleName + "@example.com",
+			Kind:        PrincipalHuman,
+			Channel:     ChannelWebInteractive,
+			GlobalRoles: []string{roleName},
+		}
+		rs, err := eng.ReadScope(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rs.GlobalRead {
+			t.Fatalf("role %q must not have GlobalRead=true", roleName)
+		}
+		if len(rs.ReadableTeams) != 1 || rs.ReadableTeams[0] != "*" {
+			t.Fatalf("role %q expected ReadableTeams=[*], got %v", roleName, rs.ReadableTeams)
+		}
+		// Allowed non-restricted cross-team read.
+		if d, err := eng.Authorize(ctx, AuthzRequest{
+			Principal:  p,
+			Action:     ActionMissionRead,
+			Team:       "team-b",
+			Visibility: VisibilityTeamScoped,
+		}); err != nil || !d.Allowed {
+			t.Fatalf("role %q expected non-restricted cross-team read allowed, got %+v err=%v", roleName, d, err)
+		}
+		// Denied VisibilityRestricted read.
+		if d, err := eng.Authorize(ctx, AuthzRequest{
+			Principal:  p,
+			Action:     ActionMissionRead,
+			Team:       "team-b",
+			Visibility: VisibilityRestricted,
+		}); err != nil || d.Allowed || d.Code != "VISIBILITY_RESTRICTED" {
+			t.Fatalf("role %q expected VISIBILITY_RESTRICTED, got %+v err=%v", roleName, d, err)
+		}
+		// Denied tenant-scoped read.
+		if d, err := eng.Authorize(ctx, AuthzRequest{
+			Principal: p,
+			Action:    ActionMissionRead,
+			TenantID:  "hosp-a",
+		}); err != nil || d.Allowed || d.Code != "TENANT_ACCESS_DENIED" {
+			t.Fatalf("role %q expected TENANT_ACCESS_DENIED, got %+v err=%v", roleName, d, err)
+		}
+	}
+
+	// GlobalReadRoles (security-auditor, platform-admin) retain GlobalRead=true and can read restricted & tenant records.
+	for _, roleName := range []string{"security-auditor", "platform-admin"} {
+		p := Principal{
+			ID:          roleName + "@example.com",
+			Kind:        PrincipalHuman,
+			Channel:     ChannelWebInteractive,
+			GlobalRoles: []string{roleName},
+		}
+		rs, err := eng.ReadScope(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !rs.GlobalRead {
+			t.Fatalf("role %q expected GlobalRead=true", roleName)
+		}
+		if d, err := eng.Authorize(ctx, AuthzRequest{
+			Principal:  p,
+			Action:     ActionMissionRead,
+			Team:       "team-b",
+			TenantID:   "hosp-a",
+			Visibility: VisibilityRestricted,
+		}); err != nil || !d.Allowed {
+			t.Fatalf("role %q expected restricted tenant read allowed, got %+v err=%v", roleName, d, err)
+		}
+	}
+}
+
+func TestPolicyEngine_AllowAutoMergeRequestConstraint(t *testing.T) {
+	allowTrue := true
+	allowFalse := false
+	pol := DefaultPolicy()
+	pol.Roles["no-automerge"] = RolePolicy{
+		Scope: "scoped",
+		Allow: []string{"task:submit"},
+		Constraints: RoleConstraints{
+			AllowAutoMergeRequest: &allowFalse,
+		},
+	}
+	pol.Roles["yes-automerge"] = RolePolicy{
+		Scope: "scoped",
+		Allow: []string{"task:submit"},
+		Constraints: RoleConstraints{
+			AllowAutoMergeRequest: &allowTrue,
+		},
+	}
+	pol.Roles["unset-automerge"] = RolePolicy{
+		Scope: "scoped",
+		Allow: []string{"task:submit"},
+	}
+	eng, err := NewPolicyEngine(pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	deniedP := Principal{
+		ID:          "u1",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		ScopedRoles: map[string]string{"team:platform": "no-automerge"},
+	}
+	d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal:      deniedP,
+		Action:         ActionTaskSubmit,
+		Team:           "platform",
+		AllowAutoMerge: true,
+	})
+	if err != nil || d.Allowed || d.Code != "AUTO_MERGE_DENIED" {
+		t.Fatalf("expected AUTO_MERGE_DENIED when allow_auto_merge_request=false, got %+v err=%v", d, err)
+	}
+	if d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal:      deniedP,
+		Action:         ActionTaskSubmit,
+		Team:           "platform",
+		AllowAutoMerge: false,
+	}); err != nil || !d.Allowed {
+		t.Fatalf("expected allowed when AllowAutoMerge=false, got %+v err=%v", d, err)
+	}
+
+	for _, roleName := range []string{"yes-automerge", "unset-automerge"} {
+		p := Principal{
+			ID:          "u2",
+			Kind:        PrincipalHuman,
+			Channel:     ChannelWebInteractive,
+			ScopedRoles: map[string]string{"team:platform": roleName},
+		}
+		if d, err := eng.Authorize(ctx, AuthzRequest{
+			Principal:      p,
+			Action:         ActionTaskSubmit,
+			Team:           "platform",
+			AllowAutoMerge: true,
+		}); err != nil || !d.Allowed {
+			t.Fatalf("role %q expected AllowAutoMerge=true allowed, got %+v err=%v", roleName, d, err)
+		}
+	}
+}
+
+func TestPolicyEngine_RunOnlyGlobalRoleNoMissionWildcard(t *testing.T) {
+	pol := DefaultPolicy()
+	pol.Roles["run-only-viewer"] = RolePolicy{
+		Scope: "global",
+		Allow: []string{"run:read"},
+	}
+	eng, err := NewPolicyEngine(pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Principal{
+		ID:          "run-viewer@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		GlobalRoles: []string{"run-only-viewer"},
+	}
+	rs, err := eng.ReadScope(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs.GlobalRead || len(rs.ReadableTeams) != 0 {
+		t.Fatalf("run-only global role must not gain GlobalRead or ReadableTeams, got %+v", rs)
+	}
+	runScope, err := eng.ReadScopeForAction(t.Context(), p, ActionRunRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runScope.ReadableTeams) != 1 || runScope.ReadableTeams[0] != "*" {
+		t.Fatalf("expected global run-only role to get wildcard ReadableTeams for run:read, got %+v", runScope)
+	}
+	missionScope, err := eng.ReadScopeForAction(t.Context(), p, ActionMissionRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missionScope.GlobalRead || len(missionScope.ReadableTeams) != 0 {
+		t.Fatalf("expected global run-only role to have no mission:read scope, got %+v", missionScope)
+	}
+
+	specUser := Principal{
+		ID:          "spec@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		ScopedRoles: map[string]string{"tenant:hosp-a": "spec-contributor"},
+	}
+	specMissionScope, err := eng.ReadScopeForAction(t.Context(), specUser, ActionMissionRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(specMissionScope.ReadableTenants) != 1 || specMissionScope.ReadableTenants[0] != "hosp-a" {
+		t.Fatalf("expected tenant spec-contributor to read missions for hosp-a, got %+v", specMissionScope)
+	}
+	specRunScope, err := eng.ReadScopeForAction(t.Context(), specUser, ActionRunRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if specRunScope.GlobalRead || len(specRunScope.ReadableTenants) != 0 || len(specRunScope.ReadableTeams) != 0 {
+		t.Fatalf("expected tenant spec-contributor to have no run:read scope, got %+v", specRunScope)
+	}
+
+	// Undefined scoped roles must fail closed in both ReadScope and ReadScopeForAction.
+	unknownScoped := Principal{
+		ID:      "stale@example.com",
+		Kind:    PrincipalHuman,
+		Channel: ChannelWebInteractive,
+		ScopedRoles: map[string]string{
+			"tenant:hosp-a": "removed-role",
+			"team:platform": "removed-role",
+		},
+	}
+	unknownRS, err := eng.ReadScope(t.Context(), unknownScoped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unknownRS.GlobalRead || len(unknownRS.ReadableTenants) != 0 || len(unknownRS.ReadableTeams) != 0 || len(unknownRS.NonRestrictedTenants) != 0 {
+		t.Fatalf("expected undefined scoped roles to yield empty ReadScope, got %+v", unknownRS)
+	}
+	unknownActionRS, err := eng.ReadScopeForAction(t.Context(), unknownScoped, ActionMissionRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unknownActionRS.GlobalRead || len(unknownActionRS.ReadableTenants) != 0 || len(unknownActionRS.ReadableTeams) != 0 || len(unknownActionRS.NonRestrictedTenants) != 0 {
+		t.Fatalf("expected undefined scoped roles to yield empty ReadScopeForAction, got %+v", unknownActionRS)
+	}
+
+	// Combined global sre + tenant spec-contributor preserves non-restricted hosp-a access for run:read
+	// without granting restricted access.
+	combined := Principal{
+		ID:          "sre-spec@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		GlobalRoles: []string{"sre"},
+		ScopedRoles: map[string]string{"tenant:hosp-a": "spec-contributor"},
+	}
+	combinedRunRS, err := eng.ReadScopeForAction(t.Context(), combined, ActionRunRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(combinedRunRS.ReadableTeams) != 1 || combinedRunRS.ReadableTeams[0] != "*" ||
+		len(combinedRunRS.ReadableTenants) != 0 ||
+		len(combinedRunRS.NonRestrictedTenants) != 1 || combinedRunRS.NonRestrictedTenants[0] != "hosp-a" {
+		t.Fatalf("unexpected combined run:read scope: %+v", combinedRunRS)
+	}
+
+	// Undefined role in global_read_roles must be rejected by validatePolicy/NewPolicyEngine.
+	badPol := DefaultPolicy()
+	badPol.Visibility.GlobalReadRoles = append(badPol.Visibility.GlobalReadRoles, "deleted-global-reader")
+	if _, err := NewPolicyEngine(badPol); err == nil {
+		t.Fatal("expected NewPolicyEngine to reject undefined role in global_read_roles")
+	}
+
+	// Even if a PolicyEngine directly holds an undefined global_read_roles entry, ReadScope and
+	// ReadScopeForAction must fail closed.
+	eng.policy.Visibility.GlobalReadRoles = append(eng.policy.Visibility.GlobalReadRoles, "deleted-global-reader")
+	staleGlobal := Principal{
+		ID:          "stale-global@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		GlobalRoles: []string{"deleted-global-reader"},
+	}
+	staleGlobalRS, err := eng.ReadScope(t.Context(), staleGlobal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staleGlobalRS.GlobalRead || len(staleGlobalRS.ReadableTeams) != 0 {
+		t.Fatalf("expected undefined global_read_roles entry to fail closed in ReadScope, got %+v", staleGlobalRS)
+	}
+	staleGlobalActionRS, err := eng.ReadScopeForAction(t.Context(), staleGlobal, ActionRunRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staleGlobalActionRS.GlobalRead || len(staleGlobalActionRS.ReadableTeams) != 0 {
+		t.Fatalf("expected undefined global_read_roles entry to fail closed in ReadScopeForAction, got %+v", staleGlobalActionRS)
+	}
+}

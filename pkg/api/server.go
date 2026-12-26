@@ -688,6 +688,7 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 			Tier:           tier,
 			Priority:       in.Order.Priority,
 			BudgetCentsUSD: in.Order.BudgetCentsUSD,
+			AllowAutoMerge: in.Order.AllowAutoMerge,
 		}); fail != nil {
 			return nil, connect.NewError(fail.connectCode, fail.err)
 		}
@@ -718,6 +719,7 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 			Tier:           in.Order.Tier,
 			Priority:       in.Order.Priority,
 			BudgetCentsUSD: in.Order.BudgetCentsUSD,
+			AllowAutoMerge: in.Order.AllowAutoMerge,
 		}); fail != nil {
 			return nil, connect.NewError(fail.connectCode, fail.err)
 		}
@@ -754,6 +756,7 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 			Tier:           tier,
 			Priority:       in.Order.Priority,
 			BudgetCentsUSD: in.Order.BudgetCentsUSD,
+			AllowAutoMerge: in.Order.AllowAutoMerge,
 		}); fail != nil {
 			return nil, connect.NewError(fail.connectCode, fail.err)
 		}
@@ -1049,6 +1052,7 @@ func (s *Server) LegacyWorkOrderHandler() http.Handler {
 			Tier:           tier,
 			Priority:       order.Priority,
 			BudgetCentsUSD: order.BudgetCentsUSD,
+			AllowAutoMerge: order.AllowAutoMerge,
 		}); authzFail != nil {
 			writeJSON(w, authzFail.httpStatus, map[string]string{
 				"error":   authzFail.code,

@@ -137,6 +137,13 @@ func TestCheckProtectedPaths(t *testing.T) {
 		"vitest.config.ts",
 		"playwright.config.ts",
 		"buf.yaml",
+		".gitattributes",
+		".gitmodules",
+		".envrc",
+		"flake.nix",
+		"flake.lock",
+		"Dockerfile",
+		"Dockerfile.dev",
 		".platform/suppression-ack",
 		"policy/rules.rego",
 		"specs/tla/safety.tla",
@@ -156,6 +163,13 @@ func TestCheckProtectedPaths(t *testing.T) {
 		"vitest.config.ts",
 		"playwright.config.ts",
 		"buf.yaml",
+		".gitattributes",
+		".gitmodules",
+		".envrc",
+		"flake.nix",
+		"flake.lock",
+		"Dockerfile",
+		"Dockerfile.dev",
 		".platform/suppression-ack",
 		"policy/rules.rego",
 		"specs/tla/safety.tla",
@@ -397,5 +411,68 @@ func TestEvaluateAutoMerge_ExternalAndRequiredCriteria(t *testing.T) {
 				t.Fatalf("got %+v, want Allowed=false Reason=%q", got, tc.reason)
 			}
 		})
+	}
+}
+
+func TestValidateSandboxPreverifyCmd(t *testing.T) {
+	for _, valid := range []string{
+		"",
+		"   ",
+		"go test -short ./... && golangci-lint run",
+		"go test -run TestContextLDAP ./...",
+		"go vet ./... && go build ./...",
+		"govulncheck ./... && gosec ./... && staticcheck ./... && workflowcheck ./...",
+		"buf lint && buf build && buf breaking --against .git#branch=main && buf format --diff",
+		"pnpm test && npm run lint && yarn typecheck && npm run build && pnpm check",
+		"tsc --noEmit && eslint . && prettier --check . && vitest run && jest",
+		"pytest && ruff check . && mypy .",
+		"cargo test && cargo check && cargo clippy && cargo fmt --check",
+	} {
+		if err := ValidateSandboxPreverifyCmd(valid); err != nil {
+			t.Fatalf("expected valid preverify cmd %q allowed, got %v", valid, err)
+		}
+	}
+
+	for _, bad := range []string{
+		"env bash -c id",
+		"python3 -c 'import os; os.system(\"id\")'",
+		"node -e 'console.log(1)'",
+		"go run ./evil",
+		"go generate ./...",
+		"go tool nm ./bin",
+		"go install ./...",
+		"go get example.com/pkg",
+		"go test ./... & id",
+		"/usr/bin/go test ./...",
+		".\\go test ./...",
+		"pnpm run deploy",
+		"npm exec evil",
+		"cargo run",
+		"buf generate",
+		"go test ./...; id",
+		"go test ./... | cat",
+		"go test $(id)",
+		"go test `id`",
+		"go test > /tmp/out",
+		"go test < /etc/passwd",
+		"go test ./...\nid",
+		"go test ./... && ",
+		"go",
+		"go test -exec 'env curl https://example.invalid' ./...",
+		"go test -exec=id ./...",
+		"go build -toolexec /tmp/evil ./...",
+		"go vet -vettool=/tmp/evil ./...",
+		"go test -ldflags=-extld=/tmp/evil ./...",
+		"go test '--ldflags=-extld=/tmp/evil' ./...",
+		"go test -extld=/bin/sh ./...",
+		"go test -extldflags=-Wl,--wrap ./...",
+		"go test -gccgoflags=-Wl,--wrap ./...",
+		"go build -overlay=/tmp/ov.json ./...",
+		"go test -modfile=/tmp/evil.mod ./...",
+		"go build -pkgdir=/tmp/pkg ./...",
+	} {
+		if err := ValidateSandboxPreverifyCmd(bad); err == nil {
+			t.Fatalf("expected invalid preverify cmd %q rejected", bad)
+		}
 	}
 }

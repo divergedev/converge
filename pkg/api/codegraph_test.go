@@ -29,6 +29,7 @@ func (d stubGraphDirectory) ResolveRepoScope(_ context.Context, repoPath string)
 
 type stubGraphAuthorizer struct {
 	allowedActions map[auth.Action]bool
+	scope          auth.ReadScope
 }
 
 func (a stubGraphAuthorizer) Authorize(_ context.Context, req auth.AuthzRequest) (auth.Decision, error) {
@@ -39,7 +40,7 @@ func (a stubGraphAuthorizer) Authorize(_ context.Context, req auth.AuthzRequest)
 }
 
 func (a stubGraphAuthorizer) ReadScope(_ context.Context, _ auth.Principal) (auth.ReadScope, error) {
-	return auth.ReadScope{}, nil
+	return a.scope, nil
 }
 
 func (a stubGraphAuthorizer) Capabilities(_ context.Context, _ auth.Principal) (auth.Capabilities, error) {
@@ -82,11 +83,14 @@ func TestCodeGraphAPIAndMCP_AuthzResidencyAndReadOnlyTool(t *testing.T) {
 	}
 
 	srv := NewServer(Config{
-		AuthToken:  "test-token",
-		Directory:  dir,
-		Authorizer: stubGraphAuthorizer{allowedActions: map[auth.Action]bool{auth.ActionRunRead: true}},
-		Residency:  resCfg,
-		CodeGraph:  graph,
+		AuthToken: "test-token",
+		Directory: dir,
+		Authorizer: stubGraphAuthorizer{
+			allowedActions: map[auth.Action]bool{auth.ActionRunRead: true},
+			scope:          auth.ReadScope{GlobalRead: true},
+		},
+		Residency: resCfg,
+		CodeGraph: graph,
 	})
 
 	mux := http.NewServeMux()
@@ -206,5 +210,104 @@ func TestCodeGraphAPIAndMCP_AuthzResidencyAndReadOnlyTool(t *testing.T) {
 	emptySrv.RegisterMCP(emptyReg, "test-token")
 	if _, exists := emptyReg.LookupDefinition("query_code_graph"); exists {
 		t.Fatal("query_code_graph must not be registered when CodeGraph is nil")
+	}
+}
+
+func TestCodeGraph_EnforcesCallerReadScope(t *testing.T) {
+	graph := converge.NewStaticCodeGraph(
+		[]converge.GraphEntity{
+			{ID: "a:svc", Kind: "service", Repo: "org/team-a-svc", Name: "TeamASvc"},
+			{ID: "b:svc", Kind: "service", Repo: "org/team-b-svc", Name: "TeamBSvc"},
+			{ID: "t:svc", Kind: "service", Repo: "org/tenant-x-svc", Name: "TenantXSvc"},
+		},
+		[]converge.GraphRelation{
+			{From: "a:svc", To: "b:svc", Kind: "calls"},
+			{From: "a:svc", To: "t:svc", Kind: "calls"},
+		},
+		nil,
+	)
+
+	dir := stubGraphDirectory{
+		scopes: map[string]auth.RepoScope{
+			"org/team-a-svc":   {Team: "team-a"},
+			"org/team-b-svc":   {Team: "team-b"},
+			"org/tenant-x-svc": {Team: "team-a", TenantID: "tenant-x"},
+		},
+	}
+
+	srv := NewServer(Config{
+		AuthToken: "test-token",
+		Directory: dir,
+		Authorizer: stubGraphAuthorizer{
+			allowedActions: map[auth.Action]bool{auth.ActionMissionRead: true},
+			scope:          auth.ReadScope{ReadableTeams: []string{"team-a"}},
+		},
+		CodeGraph: graph,
+	})
+
+	mux := http.NewServeMux()
+	srv.Register(mux)
+
+	// Summary only returns team-a entity (strips team-b and tenant-isolated entity even in same team).
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/code-graph/query?kind=summary", nil)
+	getReq.Header.Set("Authorization", "Bearer test-token")
+	getRec := httptest.NewRecorder()
+	mux.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d (%s)", getRec.Code, getRec.Body.String())
+	}
+	var res converge.GraphQueryResult
+	if err := json.Unmarshal(getRec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Entities) != 1 || res.Entities[0].Repo != "org/team-a-svc" || len(res.Relations) != 0 {
+		t.Fatalf("expected only team-a-svc entity, got %+v", res)
+	}
+
+	// Direct queries against team-b or tenant-isolated repos are denied with 403.
+	for _, repo := range []string{"org/team-b-svc", "org/tenant-x-svc"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/code-graph/query?kind=summary&repo="+repo, nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s, got %d (%s)", repo, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Environment-scoped viewer can query non-tenant repos in their environment, not tenant repos.
+	envDir := stubGraphDirectory{
+		scopes: map[string]auth.RepoScope{
+			"org/team-b-dev":     {Team: "team-b", Environment: "dev"},
+			"org/tenant-x-dev":   {Team: "team-b", Environment: "dev", TenantID: "tenant-x"},
+			"org/team-b-staging": {Team: "team-b", Environment: "staging"},
+		},
+	}
+	envSrv := NewServer(Config{
+		AuthToken: "test-token",
+		Directory: envDir,
+		Authorizer: stubGraphAuthorizer{
+			allowedActions: map[auth.Action]bool{auth.ActionMissionRead: true},
+			scope:          auth.ReadScope{ReadableEnvs: []string{"dev"}},
+		},
+		CodeGraph: graph,
+	})
+	envMux := http.NewServeMux()
+	envSrv.Register(envMux)
+	for _, tc := range []struct {
+		repo string
+		want int
+	}{
+		{"org/team-b-dev", http.StatusOK},
+		{"org/tenant-x-dev", http.StatusForbidden},
+		{"org/team-b-staging", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/code-graph/query?kind=summary&repo="+tc.repo, nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		rec := httptest.NewRecorder()
+		envMux.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("env:dev query %s: got %d, want %d (%s)", tc.repo, rec.Code, tc.want, rec.Body.String())
+		}
 	}
 }

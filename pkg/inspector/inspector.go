@@ -13,6 +13,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/divergedev/converge/pkg/activities"
@@ -84,6 +85,192 @@ func DefaultDiffContentRules() []converge.DiffContentRule {
 	}
 }
 
+// ValidateUntrustedUnifiedDiff rejects unified diffs carrying header/path smuggling,
+// symlink or gitlink modes, or binary patch payloads.
+func ValidateUntrustedUnifiedDiff(diff []byte) error {
+	checkHeaderPath := func(raw string) error {
+		trimmed := strings.TrimSpace(raw)
+		if idx := strings.IndexByte(trimmed, '\t'); idx >= 0 {
+			trimmed = trimmed[:idx]
+		}
+		if trimmed == "" || trimmed == "/dev/null" {
+			return nil
+		}
+		if strings.HasPrefix(trimmed, `"`) && strings.Contains(trimmed, `\`) {
+			return fmt.Errorf("quoted backslash-escaped path rejected: %q", trimmed)
+		}
+		unquoted := strings.Trim(trimmed, `"`)
+		unquoted = strings.TrimPrefix(unquoted, "a/")
+		unquoted = strings.TrimPrefix(unquoted, "b/")
+		for _, seg := range strings.FieldsFunc(unquoted, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if seg == ".." {
+				return fmt.Errorf("path traversal segment rejected: %q", trimmed)
+			}
+		}
+		return nil
+	}
+
+	rawLines := bytes.Split(diff, []byte{'\n'})
+	if len(rawLines) > 0 && len(rawLines[len(rawLines)-1]) == 0 {
+		rawLines = rawLines[:len(rawLines)-1]
+	}
+
+	inHunk := false
+	oldRem, newRem := 0, 0
+	for _, rawLine := range rawLines {
+		trimmedBytes := bytes.TrimSuffix(rawLine, []byte{'\r'})
+		line := string(trimmedBytes)
+		if inHunk {
+			switch {
+			case len(trimmedBytes) == 0:
+				return errors.New("bare empty line inside diff hunk rejected")
+			case strings.HasPrefix(line, `\`):
+				continue
+			case strings.HasPrefix(line, " "):
+				oldRem--
+				newRem--
+				if oldRem < 0 || newRem < 0 {
+					return errors.New("hunk body exceeds header counts")
+				}
+				if oldRem == 0 && newRem == 0 {
+					inHunk = false
+				}
+				continue
+			case strings.HasPrefix(line, "-"):
+				oldRem--
+				if oldRem < 0 {
+					return errors.New("hunk body exceeds header counts")
+				}
+				if oldRem == 0 && newRem == 0 {
+					inHunk = false
+				}
+				continue
+			case strings.HasPrefix(line, "+"):
+				newRem--
+				if newRem < 0 {
+					return errors.New("hunk body exceeds header counts")
+				}
+				if oldRem == 0 && newRem == 0 {
+					inHunk = false
+				}
+				continue
+			default:
+				return errors.New("unexpected line inside unfinished diff hunk")
+			}
+		}
+		if len(trimmedBytes) == 0 {
+			continue
+		}
+		if strings.HasPrefix(line, "@@ ") {
+			var err error
+			oldRem, newRem, err = parseDiffHunkCounts(line)
+			if err != nil {
+				return fmt.Errorf("malformed hunk header %q: %w", line, err)
+			}
+			inHunk = oldRem > 0 || newRem > 0
+			continue
+		}
+		isHeader := strings.HasPrefix(line, "diff --git ") ||
+			strings.HasPrefix(line, "--- ") ||
+			strings.HasPrefix(line, "+++ ") ||
+			strings.HasPrefix(line, "rename from ") ||
+			strings.HasPrefix(line, "rename to ") ||
+			strings.HasPrefix(line, "copy from ") ||
+			strings.HasPrefix(line, "copy to ") ||
+			strings.HasPrefix(line, "new file mode ") ||
+			strings.HasPrefix(line, "old mode ") ||
+			strings.HasPrefix(line, "new mode ") ||
+			strings.HasPrefix(line, "deleted file mode ") ||
+			strings.HasPrefix(line, "index ") ||
+			strings.HasPrefix(line, "GIT binary patch") ||
+			strings.HasPrefix(line, "Binary files ")
+		if isHeader && bytes.IndexByte(trimmedBytes, 0) >= 0 {
+			return errors.New("NUL byte in diff header rejected")
+		}
+		switch {
+		case strings.HasPrefix(line, "GIT binary patch"), strings.HasPrefix(line, "Binary files "):
+			return fmt.Errorf("binary diff payload rejected: %q", line)
+		case strings.HasPrefix(line, "new file mode "),
+			strings.HasPrefix(line, "old mode "),
+			strings.HasPrefix(line, "new mode "),
+			strings.HasPrefix(line, "deleted file mode "),
+			strings.HasPrefix(line, "index "):
+			if err := validateDiffModeHeader(line); err != nil {
+				return err
+			}
+		case strings.HasPrefix(line, "diff --git "):
+			rest := strings.TrimPrefix(line, "diff --git ")
+			if strings.Contains(rest, `"`) && strings.Contains(rest, `\`) {
+				return fmt.Errorf("quoted backslash-escaped path rejected in %q", line)
+			}
+			for _, field := range strings.Fields(rest) {
+				if err := checkHeaderPath(field); err != nil {
+					return err
+				}
+			}
+		case strings.HasPrefix(line, "--- "):
+			if err := checkHeaderPath(strings.TrimPrefix(line, "--- ")); err != nil {
+				return err
+			}
+		case strings.HasPrefix(line, "+++ "):
+			if err := checkHeaderPath(strings.TrimPrefix(line, "+++ ")); err != nil {
+				return err
+			}
+		case strings.HasPrefix(line, "rename from "):
+			if err := checkHeaderPath(strings.TrimPrefix(line, "rename from ")); err != nil {
+				return err
+			}
+		case strings.HasPrefix(line, "rename to "):
+			if err := checkHeaderPath(strings.TrimPrefix(line, "rename to ")); err != nil {
+				return err
+			}
+		case strings.HasPrefix(line, "copy from "):
+			if err := checkHeaderPath(strings.TrimPrefix(line, "copy from ")); err != nil {
+				return err
+			}
+		case strings.HasPrefix(line, "copy to "):
+			if err := checkHeaderPath(strings.TrimPrefix(line, "copy to ")); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func parseDiffHunkCounts(line string) (oldCount, newCount int, err error) {
+	end := strings.Index(line[3:], " @@")
+	if end < 0 {
+		return 0, 0, errors.New("missing closing @@")
+	}
+	ranges := strings.Fields(line[3 : 3+end])
+	if len(ranges) < 2 || !strings.HasPrefix(ranges[0], "-") || !strings.HasPrefix(ranges[1], "+") {
+		return 0, 0, errors.New("invalid hunk ranges")
+	}
+	oldCount, err = parseDiffHunkSpan(ranges[0][1:])
+	if err != nil {
+		return 0, 0, err
+	}
+	newCount, err = parseDiffHunkSpan(ranges[1][1:])
+	if err != nil {
+		return 0, 0, err
+	}
+	return oldCount, newCount, nil
+}
+
+func parseDiffHunkSpan(spec string) (int, error) {
+	if comma := strings.IndexByte(spec, ','); comma >= 0 {
+		n, err := strconv.Atoi(spec[comma+1:])
+		if err != nil || n < 0 {
+			return 0, fmt.Errorf("invalid count %q", spec)
+		}
+		return n, nil
+	}
+	if _, err := strconv.Atoi(spec); err != nil {
+		return 0, fmt.Errorf("invalid start %q", spec)
+	}
+	return 1, nil
+}
+
 // ExtractChangedFiles parses unified diff headers to collect every created, modified,
 // deleted, or renamed repository-relative path in deterministic sorted order.
 func ExtractChangedFiles(diff []byte) []string {
@@ -123,6 +310,10 @@ func ExtractChangedFiles(diff []byte) []string {
 			addPath(strings.TrimPrefix(line, "rename from "))
 		case strings.HasPrefix(line, "rename to "):
 			addPath(strings.TrimPrefix(line, "rename to "))
+		case strings.HasPrefix(line, "copy from "):
+			addPath(strings.TrimPrefix(line, "copy from "))
+		case strings.HasPrefix(line, "copy to "):
+			addPath(strings.TrimPrefix(line, "copy to "))
 		}
 	}
 
@@ -251,6 +442,13 @@ func (p *PatchInspector) ValidateCheckpoint(ctx context.Context, req activities.
 	if len(bytes.TrimSpace(patch)) == 0 {
 		return activities.ValidateCheckpointResult{Valid: false, RejectReason: "checkpoint diff is empty"}, nil
 	}
+	if err := ValidateUntrustedUnifiedDiff(patch); err != nil {
+		return activities.ValidateCheckpointResult{
+			Valid:        false,
+			DiffBytes:    len(patch),
+			RejectReason: fmt.Sprintf("checkpoint diff rejected: %v", err),
+		}, nil
+	}
 	files := ExtractChangedFiles(patch)
 	sort.Strings(files)
 
@@ -350,6 +548,24 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 
 	if len(bytes.TrimSpace(patch)) == 0 && len(bytes.TrimSpace(parentPatch)) == 0 {
 		return activities.DiffInspectAndPushResult{EmptyDiff: true}, nil
+	}
+	if len(bytes.TrimSpace(parentPatch)) > 0 {
+		if err := ValidateUntrustedUnifiedDiff(parentPatch); err != nil {
+			return activities.DiffInspectAndPushResult{}, temporal.NewNonRetryableApplicationError(
+				fmt.Sprintf("parent patch rejected: %v", err),
+				"ERR_POLICY",
+				nil,
+			)
+		}
+	}
+	if len(bytes.TrimSpace(patch)) > 0 {
+		if err := ValidateUntrustedUnifiedDiff(patch); err != nil {
+			return activities.DiffInspectAndPushResult{}, temporal.NewNonRetryableApplicationError(
+				fmt.Sprintf("patch rejected: %v", err),
+				"ERR_POLICY",
+				nil,
+			)
+		}
 	}
 
 	seenFiles := make(map[string]struct{})
@@ -536,7 +752,8 @@ func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPus
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	if err := runGit(ctx, "", nil, authorName, authorEmail, l.HTTPAuthHeader, "clone", "--no-tags", repoURL, tmpDir); err != nil {
+	allowFileProtocol := !isRemoteGitURL(repoURL)
+	if err := runGitWithProtocol(ctx, "", nil, authorName, authorEmail, l.HTTPAuthHeader, allowFileProtocol, "clone", "--no-tags", repoURL, tmpDir); err != nil {
 		return "", nil, fmt.Errorf("git clone: %w", err)
 	}
 	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, "", "checkout", req.BaseSHA); err != nil {
@@ -552,6 +769,9 @@ func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPus
 			return "", nil, fmt.Errorf("git apply: %w", err)
 		}
 	}
+	if err := validateStagedGitModes(ctx, tmpDir, authorName, authorEmail); err != nil {
+		return "", nil, err
+	}
 	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, "",
 		"-c", "user.name="+authorName,
 		"-c", "user.email="+authorEmail,
@@ -565,7 +785,7 @@ func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPus
 		pushArgs = append(pushArgs, fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", normBranch, strings.TrimSpace(req.ExpectedHeadSHA)))
 	}
 	pushArgs = append(pushArgs, "origin", refSpec)
-	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, l.HTTPAuthHeader, pushArgs...); err != nil {
+	if err := runGitWithProtocol(ctx, tmpDir, nil, authorName, authorEmail, l.HTTPAuthHeader, allowFileProtocol, pushArgs...); err != nil {
 		return "", nil, fmt.Errorf("git push %s: %w", refSpec, err)
 	}
 
@@ -583,8 +803,112 @@ func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPus
 	return strings.TrimSpace(out), cumulative, nil
 }
 
+func validateDiffModeHeader(line string) error {
+	if rest, ok := strings.CutPrefix(line, "index "); ok {
+		fields := strings.Fields(rest)
+		if len(fields) != 1 && len(fields) != 2 {
+			return errors.New("malformed index header in diff")
+		}
+		if len(fields) == 2 {
+			return validateRegularFileMode(fields[1])
+		}
+		return nil
+	}
+	for _, prefix := range []string{"new file mode ", "old mode ", "new mode ", "deleted file mode "} {
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
+			fields := strings.Fields(rest)
+			if len(fields) != 1 {
+				return errors.New("malformed mode header in diff")
+			}
+			return validateRegularFileMode(fields[0])
+		}
+	}
+	return nil
+}
+
+func validateRegularFileMode(raw string) error {
+	modeVal, err := strconv.ParseUint(raw, 8, 32)
+	if err != nil {
+		return errors.New("invalid octal git mode in diff header")
+	}
+	if (modeVal & 0o170000) != 0o100000 {
+		return errors.New("forbidden git mode in diff header")
+	}
+	return nil
+}
+
+func validateStagedGitModes(ctx context.Context, dir, authorName, authorEmail string) error {
+	out, err := runGitOutput(ctx, dir, authorName, authorEmail, "", "diff", "--cached", "--raw", "-z")
+	if err != nil {
+		return fmt.Errorf("git diff --cached --raw: %w", err)
+	}
+	tokens := strings.Split(out, "\x00")
+	for i := 0; i < len(tokens); i++ {
+		hdr := tokens[i]
+		if hdr == "" {
+			continue
+		}
+		if !strings.HasPrefix(hdr, ":") {
+			return temporal.NewNonRetryableApplicationError("malformed staged git diff mode record", "ERR_POLICY", nil)
+		}
+		fields := strings.Fields(hdr[1:])
+		if len(fields) < 5 {
+			return temporal.NewNonRetryableApplicationError("malformed staged git diff mode record", "ERR_POLICY", nil)
+		}
+		for _, modeStr := range fields[:2] {
+			modeVal, parseErr := strconv.ParseUint(modeStr, 8, 32)
+			if parseErr != nil {
+				return temporal.NewNonRetryableApplicationError("invalid octal mode in staged git diff", "ERR_POLICY", nil)
+			}
+			if modeVal != 0 && (modeVal&0o170000) != 0o100000 {
+				return temporal.NewNonRetryableApplicationError("staged diff modifies forbidden git mode (symlink or gitlink)", "ERR_POLICY", nil)
+			}
+		}
+		status := fields[4]
+		if strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C") {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	return nil
+}
+
+func isRemoteGitURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+	for _, scheme := range []string{"http://", "https://", "ssh://", "git://"} {
+		if strings.HasPrefix(lower, scheme) {
+			return true
+		}
+	}
+	at := strings.IndexByte(trimmed, '@')
+	colon := strings.IndexByte(trimmed, ':')
+	slash := strings.IndexByte(trimmed, '/')
+	return at > 0 && colon > at && (slash == -1 || colon < slash)
+}
+
+func safeGitArgs(allowFileProtocol bool, args ...string) []string {
+	prefix := []string{
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.symlinks=false",
+		"-c", "core.fsmonitor=false",
+	}
+	if !allowFileProtocol {
+		prefix = append(prefix, "-c", "protocol.file.allow=never")
+	}
+	out := make([]string, 0, len(prefix)+len(args))
+	out = append(out, prefix...)
+	out = append(out, args...)
+	return out
+}
+
 func runGit(ctx context.Context, dir string, stdin []byte, authorName, authorEmail, httpAuthHeader string, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	return runGitWithProtocol(ctx, dir, stdin, authorName, authorEmail, httpAuthHeader, false, args...)
+}
+
+func runGitWithProtocol(ctx context.Context, dir string, stdin []byte, authorName, authorEmail, httpAuthHeader string, allowFileProtocol bool, args ...string) error {
+	cmd := exec.CommandContext(ctx, "git", safeGitArgs(allowFileProtocol, args...)...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -600,7 +924,7 @@ func runGit(ctx context.Context, dir string, stdin []byte, authorName, authorEma
 }
 
 func runGitOutput(ctx context.Context, dir, authorName, authorEmail, httpAuthHeader string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, "git", safeGitArgs(false, args...)...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -615,7 +939,13 @@ func runGitOutput(ctx context.Context, dir, authorName, authorEmail, httpAuthHea
 }
 
 func gitEnv(authorName, authorEmail, httpAuthHeader string) []string {
-	env := append(os.Environ(),
+	env := make([]string, 0, 11)
+	for _, key := range []string{"PATH", "HOME", "TMPDIR"} {
+		if val, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+val)
+		}
+	}
+	env = append(env,
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME="+authorName,
 		"GIT_COMMITTER_NAME="+authorName,

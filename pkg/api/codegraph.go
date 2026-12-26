@@ -97,12 +97,21 @@ func (s *Server) executeCodeGraphQuery(ctx context.Context, p auth.Principal, q 
 	if fail := s.authorizeCodeGraphRead(ctx, p, cq.Repo); fail != nil {
 		return converge.GraphQueryResult{}, fail
 	}
-	if cq.Repo != "" && !s.isCodeGraphRepoAllowed(ctx, cq.Repo) {
+	scope, scopeErr := s.scopedReadScope(ctx, p)
+	if scopeErr != nil {
+		return converge.GraphQueryResult{}, &authFailure{
+			httpStatus:  http.StatusInternalServerError,
+			connectCode: connect.CodeInternal,
+			code:        "AUTHZ_ERROR",
+			err:         scopeErr,
+		}
+	}
+	if cq.Repo != "" && !s.isCodeGraphRepoAllowed(ctx, scope, cq.Repo) {
 		return converge.GraphQueryResult{}, &authFailure{
 			httpStatus:  http.StatusForbidden,
 			connectCode: connect.CodePermissionDenied,
 			code:        "REPO_REGION_DENIED",
-			err:         fmt.Errorf("repository %q denied by residency policy", cq.Repo),
+			err:         fmt.Errorf("repository %q denied by residency or scope policy", cq.Repo),
 		}
 	}
 
@@ -115,7 +124,7 @@ func (s *Server) executeCodeGraphQuery(ctx context.Context, p auth.Principal, q 
 			err:         err,
 		}
 	}
-	return s.filterCodeGraphResult(ctx, res), nil
+	return s.filterCodeGraphResult(ctx, scope, res), nil
 }
 
 func (s *Server) authorizeCodeGraphRead(ctx context.Context, p auth.Principal, repoPath string) *authFailure {
@@ -141,35 +150,70 @@ func (s *Server) authorizeCodeGraphRead(ctx context.Context, p auth.Principal, r
 	return runFail
 }
 
-func (s *Server) isCodeGraphRepoAllowed(ctx context.Context, repo string) bool {
-	if s.cfg.Residency == nil || s.cfg.Residency.Mode != residency.ModeSovereignCell {
-		return true
-	}
-	dataRegion := ""
-	if s.cfg.Directory != nil {
-		scope, err := s.cfg.Directory.ResolveRepoScope(ctx, repo)
+func (s *Server) isCodeGraphRepoAllowed(ctx context.Context, scope auth.ReadScope, repo string) bool {
+	var (
+		repoScope auth.RepoScope
+		resolved  bool
+	)
+	resolve := func() bool {
+		if resolved {
+			return true
+		}
+		if s.cfg.Directory == nil {
+			return true
+		}
+		sc, err := s.cfg.Directory.ResolveRepoScope(ctx, repo)
 		if err != nil {
 			return false
 		}
-		dataRegion = scope.DataRegion
+		repoScope = sc
+		resolved = true
+		return true
 	}
-	return residency.CheckRepoRegion(s.cfg.Residency, dataRegion) == nil
+
+	if s.cfg.Residency != nil && s.cfg.Residency.Mode == residency.ModeSovereignCell {
+		if !resolve() {
+			return false
+		}
+		if residency.CheckRepoRegion(s.cfg.Residency, repoScope.DataRegion) != nil {
+			return false
+		}
+	}
+	if s.cfg.Directory != nil && !scope.GlobalRead && repo != "" {
+		if !resolve() {
+			return false
+		}
+		if repoScope.TenantID != "" {
+			if !slicesContainsFoldOrWildcard(scope.ReadableTenants, repoScope.TenantID) {
+				return false
+			}
+		} else if repoScope.Team != "" || repoScope.Environment != "" {
+			teamOK := repoScope.Team != "" && slicesContainsFoldOrWildcard(scope.ReadableTeams, repoScope.Team)
+			envOK := repoScope.Environment != "" && slicesContainsFoldOrWildcard(scope.ReadableEnvs, repoScope.Environment)
+			if !teamOK && !envOK {
+				return false
+			}
+		}
+	}
+	return true
 }
 
-func (s *Server) filterCodeGraphResult(ctx context.Context, res converge.GraphQueryResult) converge.GraphQueryResult {
-	if s.cfg.Residency == nil || s.cfg.Residency.Mode != residency.ModeSovereignCell {
+func (s *Server) filterCodeGraphResult(ctx context.Context, scope auth.ReadScope, res converge.GraphQueryResult) converge.GraphQueryResult {
+	needResidency := s.cfg.Residency != nil && s.cfg.Residency.Mode == residency.ModeSovereignCell
+	needScope := s.cfg.Directory != nil && !scope.GlobalRead
+	if !needResidency && !needScope {
 		return res
 	}
 
 	repoCache := make(map[string]bool)
 	repoAllowed := func(repo string) bool {
 		if repo == "" {
-			return s.isCodeGraphRepoAllowed(ctx, "")
+			return s.isCodeGraphRepoAllowed(ctx, scope, "")
 		}
 		if allowed, ok := repoCache[repo]; ok {
 			return allowed
 		}
-		allowed := s.isCodeGraphRepoAllowed(ctx, repo)
+		allowed := s.isCodeGraphRepoAllowed(ctx, scope, repo)
 		repoCache[repo] = allowed
 		return allowed
 	}

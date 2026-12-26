@@ -80,8 +80,8 @@ type RepoPolicy struct {
 }
 
 // ValidateSandboxPreverifyCmd enforces that an optional in-sandbox pre-verify command
-// contains only simple hermetic unit/static checks with zero network, shell redirection,
-// subshell, or integration-tool patterns.
+// contains only simple hermetic unit/static checks from a strict allowlist with zero
+// network, shell redirection, subshell, backgrounding, or path-qualified binaries.
 func ValidateSandboxPreverifyCmd(cmd string) error {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
@@ -92,45 +92,104 @@ func ValidateSandboxPreverifyCmd(cmd string) error {
 			return fmt.Errorf("sandbox preverify command contains forbidden token %q", tok)
 		}
 	}
-	forbiddenBins := map[string]struct{}{
-		"curl":     {},
-		"wget":     {},
-		"nc":       {},
-		"netcat":   {},
-		"ssh":      {},
-		"scp":      {},
-		"docker":   {},
-		"podman":   {},
-		"kubectl":  {},
-		"psql":     {},
-		"mysql":    {},
-		"temporal": {},
-		"sudo":     {},
-		"eval":     {},
-	}
-	shellBins := map[string]struct{}{
-		"sh":   {},
-		"bash": {},
-		"zsh":  {},
-	}
 	segments := strings.Split(trimmed, "&&")
 	for _, seg := range segments {
 		s := strings.TrimSpace(seg)
 		if s == "" {
 			return fmt.Errorf("sandbox preverify command contains empty segment in %q", cmd)
 		}
+		if strings.Contains(s, "&") {
+			return fmt.Errorf("sandbox preverify command contains forbidden token %q", "&")
+		}
 		fields := strings.Fields(s)
-		for i, f := range fields {
-			base := strings.ToLower(f)
-			if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
-				base = base[slash+1:]
+		bin := fields[0]
+		if strings.ContainsAny(bin, `/\`) {
+			return fmt.Errorf("sandbox preverify command binary %q must be a bare allowlisted command name", bin)
+		}
+		switch bin {
+		case "go":
+			if len(fields) < 2 {
+				return fmt.Errorf("sandbox preverify command %q requires an allowlisted subcommand", bin)
 			}
-			if _, banned := forbiddenBins[base]; banned {
-				return fmt.Errorf("sandbox preverify command contains forbidden non-hermetic command %q", base)
+			switch fields[1] {
+			case "test", "vet", "build":
+			default:
+				return fmt.Errorf("sandbox preverify command %q subcommand %q is not allowlisted", bin, fields[1])
 			}
-			if _, isShell := shellBins[base]; isShell && i == 0 {
-				return fmt.Errorf("sandbox preverify command cannot invoke shell %q directly", base)
+			if err := validateGoPreverifyFlags(fields[2:]); err != nil {
+				return err
 			}
+		case "golangci-lint", "govulncheck", "gosec", "staticcheck", "workflowcheck",
+			"tsc", "eslint", "prettier", "vitest", "jest", "pytest", "ruff", "mypy":
+		case "buf":
+			if len(fields) < 2 {
+				return fmt.Errorf("sandbox preverify command %q requires an allowlisted subcommand", bin)
+			}
+			switch fields[1] {
+			case "lint", "build", "breaking", "format":
+			default:
+				return fmt.Errorf("sandbox preverify command %q subcommand %q is not allowlisted", bin, fields[1])
+			}
+		case "pnpm", "npm", "yarn":
+			if len(fields) < 2 {
+				return fmt.Errorf("sandbox preverify command %q requires an allowlisted subcommand", bin)
+			}
+			sub := fields[1]
+			if sub == "run" {
+				if len(fields) < 3 {
+					return fmt.Errorf("sandbox preverify command %q run requires an allowlisted script", bin)
+				}
+				sub = fields[2]
+			}
+			switch sub {
+			case "test", "lint", "typecheck", "build", "check":
+			default:
+				return fmt.Errorf("sandbox preverify command %q target %q is not allowlisted", bin, sub)
+			}
+		case "cargo":
+			if len(fields) < 2 {
+				return fmt.Errorf("sandbox preverify command %q requires an allowlisted subcommand", bin)
+			}
+			switch fields[1] {
+			case "test", "check", "clippy", "fmt":
+			default:
+				return fmt.Errorf("sandbox preverify command %q subcommand %q is not allowlisted", bin, fields[1])
+			}
+		default:
+			return fmt.Errorf("sandbox preverify command %q is not allowlisted", bin)
+		}
+	}
+	return nil
+}
+
+func validateGoPreverifyFlags(args []string) error {
+	forbidden := map[string]struct{}{
+		"exec":       {},
+		"toolexec":   {},
+		"vettool":    {},
+		"ldflags":    {},
+		"gccgoflags": {},
+		"extld":      {},
+		"extldflags": {},
+		"overlay":    {},
+		"modfile":    {},
+		"pkgdir":     {},
+	}
+	for _, raw := range args {
+		tok := strings.Trim(strings.TrimSpace(raw), `"'`)
+		if tok == "" {
+			continue
+		}
+		lower := strings.ToLower(tok)
+		if !strings.HasPrefix(lower, "-") {
+			continue
+		}
+		name := strings.TrimLeft(lower, "-")
+		if eq := strings.IndexByte(name, '='); eq >= 0 {
+			name = name[:eq]
+		}
+		if _, banned := forbidden[name]; banned {
+			return fmt.Errorf("sandbox preverify go flag %q is forbidden", raw)
 		}
 	}
 	return nil

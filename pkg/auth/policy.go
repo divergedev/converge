@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -238,7 +239,9 @@ func LoadPolicy(data []byte) (*AuthzPolicy, error) {
 		return nil, errors.New("empty authz policy")
 	}
 	var pol AuthzPolicy
-	if err := yaml.Unmarshal(data, &pol); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&pol); err != nil {
 		return nil, fmt.Errorf("parse authz policy: %w", err)
 	}
 	if err := validatePolicy(&pol); err != nil {
@@ -276,6 +279,11 @@ func validatePolicy(pol *AuthzPolicy) error {
 	for roleName := range pol.Roles {
 		if err := detectRoleCycle(pol.Roles, roleName, make(map[string]int)); err != nil {
 			return err
+		}
+	}
+	for _, gr := range pol.Visibility.GlobalReadRoles {
+		if _, exists := pol.Roles[gr]; !exists {
+			return fmt.Errorf("global_read_roles references unknown role %q", gr)
 		}
 	}
 	return nil
@@ -682,14 +690,21 @@ func (e *PolicyEngine) freshAuthWindowMinutes(action Action, tier converge.Auton
 
 func (e *PolicyEngine) hasTenantOrGlobalAccess(p Principal, tenantID string, action Action, isRead bool) bool {
 	if roleName, ok := p.ScopedRoles["tenant:"+tenantID]; ok && roleName != "" {
-		return true
+		if _, exists := e.roles[roleName]; exists {
+			return true
+		}
 	}
 	if roleName, ok := p.ScopedRoles["tenant:*"]; ok && roleName != "" {
-		return true
+		if _, exists := e.roles[roleName]; exists {
+			return true
+		}
 	}
 	for _, gr := range p.GlobalRoles {
-		if isRead && containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
-			return true
+		if isRead {
+			if containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
+				return true
+			}
+			continue
 		}
 		if cr, ok := e.roles[gr]; ok && cr.scope == "global" && roleAllowsAction(cr, action) {
 			return true
@@ -711,6 +726,19 @@ func (e *PolicyEngine) candidateRolesForRequest(p Principal, req AuthzRequest, e
 		}
 		seen[r] = struct{}{}
 		out = append(out, r)
+	}
+
+	if isRead && effVis == VisibilityRestricted {
+		for _, gr := range p.GlobalRoles {
+			if containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
+				add(gr)
+			}
+		}
+		if req.TenantID != "" {
+			add(p.ScopedRoles["tenant:"+req.TenantID])
+			add(p.ScopedRoles["tenant:*"])
+		}
+		return out
 	}
 
 	for _, gr := range p.GlobalRoles {
@@ -771,6 +799,13 @@ func checkRoleConstraints(cr compiledRole, req AuthzRequest) *Decision {
 			RuleMatched: "role:" + cr.name + ".constraints.max_planning_budget_cents_usd",
 		}
 	}
+	if req.AllowAutoMerge && cr.constraints.AllowAutoMergeRequest != nil && !*cr.constraints.AllowAutoMergeRequest {
+		return &Decision{
+			Code:        "AUTO_MERGE_DENIED",
+			Reason:      fmt.Sprintf("role %q does not permit allow_auto_merge requests", cr.name),
+			RuleMatched: "role:" + cr.name + ".constraints.allow_auto_merge_request",
+		}
+	}
 	return nil
 }
 
@@ -805,23 +840,25 @@ func (e *PolicyEngine) ReadScope(_ context.Context, p Principal) (ReadScope, err
 		DefaultVisibility: e.policy.Visibility.DefaultMissionVisibility,
 		AllowedRegions:    slices.Clone(p.AllowedRegions),
 	}
+	teamSet := make(map[string]struct{})
+	tenantSet := make(map[string]struct{})
+	envSet := make(map[string]struct{})
 	for _, gr := range p.GlobalRoles {
+		cr, ok := e.roles[gr]
+		if !ok {
+			continue
+		}
 		if containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
 			scope.GlobalRead = true
 			break
 		}
-		if cr, ok := e.roles[gr]; ok && cr.scope == "global" && roleAllowsAction(cr, ActionMissionRead) {
-			scope.GlobalRead = true
-			break
+		if cr.scope == "global" && roleAllowsAction(cr, ActionMissionRead) {
+			teamSet["*"] = struct{}{}
 		}
 	}
-
-	teamSet := make(map[string]struct{})
-	tenantSet := make(map[string]struct{})
-	envSet := make(map[string]struct{})
 	for k, roleName := range p.ScopedRoles {
 		cr, ok := e.roles[roleName]
-		if ok && !roleAllowsAction(cr, ActionMissionRead) && !roleAllowsAction(cr, ActionRunRead) {
+		if !ok || (!roleAllowsAction(cr, ActionMissionRead) && !roleAllowsAction(cr, ActionRunRead)) {
 			continue
 		}
 		switch {
@@ -835,6 +872,64 @@ func (e *PolicyEngine) ReadScope(_ context.Context, p Principal) (ReadScope, err
 	}
 	scope.ReadableTeams = sortedKeys(teamSet)
 	scope.ReadableTenants = sortedKeys(tenantSet)
+	scope.ReadableEnvs = sortedKeys(envSet)
+	return scope, nil
+}
+
+// ReadScopeForAction computes the caller's visibility filters restricted to roles that permit action.
+func (e *PolicyEngine) ReadScopeForAction(_ context.Context, p Principal, action Action) (ReadScope, error) {
+	scope := ReadScope{
+		DefaultVisibility: e.policy.Visibility.DefaultMissionVisibility,
+		AllowedRegions:    slices.Clone(p.AllowedRegions),
+	}
+	teamSet := make(map[string]struct{})
+	tenantSet := make(map[string]struct{})
+	nonRestrictedTenantSet := make(map[string]struct{})
+	envSet := make(map[string]struct{})
+	hasGlobalActionRole := false
+	for _, gr := range p.GlobalRoles {
+		cr, ok := e.roles[gr]
+		if !ok {
+			continue
+		}
+		if containsFold(e.policy.Visibility.GlobalReadRoles, gr) {
+			if roleAllowsAction(cr, action) {
+				scope.GlobalRead = true
+				break
+			}
+			continue
+		}
+		if cr.scope == "global" && roleAllowsAction(cr, action) {
+			teamSet["*"] = struct{}{}
+			hasGlobalActionRole = true
+		}
+	}
+	for k, roleName := range p.ScopedRoles {
+		cr, ok := e.roles[roleName]
+		if !ok {
+			continue
+		}
+		if !roleAllowsAction(cr, action) {
+			if hasGlobalActionRole && strings.HasPrefix(k, "tenant:") {
+				nonRestrictedTenantSet[strings.TrimPrefix(k, "tenant:")] = struct{}{}
+			}
+			continue
+		}
+		switch {
+		case strings.HasPrefix(k, "team:"):
+			teamSet[strings.TrimPrefix(k, "team:")] = struct{}{}
+		case strings.HasPrefix(k, "tenant:"):
+			tenantSet[strings.TrimPrefix(k, "tenant:")] = struct{}{}
+		case strings.HasPrefix(k, "env:"):
+			envSet[strings.TrimPrefix(k, "env:")] = struct{}{}
+		}
+	}
+	for tn := range tenantSet {
+		delete(nonRestrictedTenantSet, tn)
+	}
+	scope.ReadableTeams = sortedKeys(teamSet)
+	scope.ReadableTenants = sortedKeys(tenantSet)
+	scope.NonRestrictedTenants = sortedKeys(nonRestrictedTenantSet)
 	scope.ReadableEnvs = sortedKeys(envSet)
 	return scope, nil
 }
