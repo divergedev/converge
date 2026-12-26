@@ -120,6 +120,8 @@ type AuditRecord struct {
 	DataRegion          string               `json:"dataRegion,omitempty"`
 	AuthMode            string               `json:"authMode,omitempty"`
 	Actor               string               `json:"actor,omitempty"`
+	ExpectedHeadSHA     string               `json:"expectedHeadSha,omitempty"`
+	InstructionsSHA256  string               `json:"instructionsSha256,omitempty"`
 	GraphSHA256         string               `json:"graphSha256,omitempty"`
 	GraphGeneratedAt    time.Time            `json:"graphGeneratedAt,omitempty"`
 	GraphStale          bool                 `json:"graphStale,omitempty"`

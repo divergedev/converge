@@ -99,7 +99,8 @@ func mapUpdateError(err error) error {
 	var appErr *temporal.ApplicationError
 	if errors.As(err, &appErr) {
 		switch appErr.Type() {
-		case workflows.UpdateErrSelfApprovalForbidden:
+		case workflows.UpdateErrSelfApprovalForbidden,
+			workflows.UpdateErrAgentOBODenied:
 			return connect.NewError(connect.CodePermissionDenied, err)
 		case workflows.UpdateErrCellNotFound:
 			return connect.NewError(connect.CodeNotFound, err)
