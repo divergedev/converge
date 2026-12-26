@@ -56,6 +56,9 @@ type ConvergeServiceMCPHandler interface {
 	PromoteCell(ctx context.Context, req *PromoteCellRequest) (*PromoteCellResponse, error)
 	RegisterPushDevice(ctx context.Context, req *RegisterPushDeviceRequest) (*RegisterPushDeviceResponse, error)
 	UnregisterPushDevice(ctx context.Context, req *UnregisterPushDeviceRequest) (*UnregisterPushDeviceResponse, error)
+	ListRepoReadiness(ctx context.Context, req *ListRepoReadinessRequest) (*ListRepoReadinessResponse, error)
+	GetRunAutoMergeExplanation(ctx context.Context, req *GetRunAutoMergeExplanationRequest) (*GetRunAutoMergeExplanationResponse, error)
+	ApplyRepoAutonomyAction(ctx context.Context, req *ApplyRepoAutonomyActionRequest) (*ApplyRepoAutonomyActionResponse, error)
 }
 
 const ConvergeService_SubmitWorkOrderName = "ConvergeService_SubmitWorkOrder"
@@ -292,6 +295,21 @@ const ConvergeService_UnregisterPushDeviceName = "ConvergeService_UnregisterPush
 const ConvergeService_UnregisterPushDeviceDescription = ""
 
 var ConvergeService_UnregisterPushDeviceSchema = []byte("{\"type\":\"object\",\"properties\":{\"deviceId\":{\"type\":\"string\"},\"pushToken\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListRepoReadinessName = "ConvergeService_ListRepoReadiness"
+const ConvergeService_ListRepoReadinessDescription = ""
+
+var ConvergeService_ListRepoReadinessSchema = []byte("{\"type\":\"object\",\"properties\":{\"dataRegion\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"},\"windowDays\":{\"type\":\"integer\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetRunAutoMergeExplanationName = "ConvergeService_GetRunAutoMergeExplanation"
+const ConvergeService_GetRunAutoMergeExplanationDescription = ""
+
+var ConvergeService_GetRunAutoMergeExplanationSchema = []byte("{\"type\":\"object\",\"properties\":{\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ApplyRepoAutonomyActionName = "ConvergeService_ApplyRepoAutonomyAction"
+const ConvergeService_ApplyRepoAutonomyActionDescription = ""
+
+var ConvergeService_ApplyRepoAutonomyActionSchema = []byte("{\"type\":\"object\",\"properties\":{\"action\":{\"enum\":[\"AUTONOMY_ACTION_UNSPECIFIED\",\"AUTONOMY_ACTION_DEMOTE\",\"AUTONOMY_ACTION_PROMOTE\",\"AUTONOMY_ACTION_REQUALIFY\"],\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"targetStage\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeServiceMCPHandler, opts ...mcpruntime.Option) {
 	if tr, ok := registry.(*mcpruntime.ToolRegistry); ok {
@@ -999,6 +1017,51 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.UnregisterPushDevice(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListRepoReadinessDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListRepoReadinessSchema),
+		Name:        ConvergeService_ListRepoReadinessName,
+	}, cfg.WrapHandler(ConvergeService_ListRepoReadinessName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListRepoReadinessRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListRepoReadiness(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetRunAutoMergeExplanationDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetRunAutoMergeExplanationSchema),
+		Name:        ConvergeService_GetRunAutoMergeExplanationName,
+	}, cfg.WrapHandler(ConvergeService_GetRunAutoMergeExplanationName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetRunAutoMergeExplanationRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetRunAutoMergeExplanation(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ApplyRepoAutonomyActionDescription,
+		InputSchema: json.RawMessage(ConvergeService_ApplyRepoAutonomyActionSchema),
+		Name:        ConvergeService_ApplyRepoAutonomyActionName,
+	}, cfg.WrapHandler(ConvergeService_ApplyRepoAutonomyActionName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ApplyRepoAutonomyActionRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ApplyRepoAutonomyAction(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}

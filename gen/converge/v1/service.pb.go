@@ -678,7 +678,7 @@ const file_converge_v1_service_proto_rawDesc = "" +
 	"\x13AbortChangeResponse\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\x12\x15\n" +
-	"\x06run_id\x18\x02 \x01(\tR\x05runId2\xcb#\n" +
+	"\x06run_id\x18\x02 \x01(\tR\x05runId2\xa4&\n" +
 	"\x0fConvergeService\x12\\\n" +
 	"\x0fSubmitWorkOrder\x12#.converge.v1.SubmitWorkOrderRequest\x1a$.converge.v1.SubmitWorkOrderResponse\x12V\n" +
 	"\rGetTaskStatus\x12!.converge.v1.GetTaskStatusRequest\x1a\".converge.v1.GetTaskStatusResponse\x12_\n" +
@@ -731,7 +731,10 @@ const file_converge_v1_service_proto_rawDesc = "" +
 	"\x0fCommentOnChange\x12#.converge.v1.CommentOnChangeRequest\x1a$.converge.v1.CommentOnChangeResponse\x12P\n" +
 	"\vPromoteCell\x12\x1f.converge.v1.PromoteCellRequest\x1a .converge.v1.PromoteCellResponse\x12e\n" +
 	"\x12RegisterPushDevice\x12&.converge.v1.RegisterPushDeviceRequest\x1a'.converge.v1.RegisterPushDeviceResponse\x12k\n" +
-	"\x14UnregisterPushDevice\x12(.converge.v1.UnregisterPushDeviceRequest\x1a).converge.v1.UnregisterPushDeviceResponseB;Z9github.com/divergedev/converge/gen/converge/v1;convergev1b\x06proto3"
+	"\x14UnregisterPushDevice\x12(.converge.v1.UnregisterPushDeviceRequest\x1a).converge.v1.UnregisterPushDeviceResponse\x12b\n" +
+	"\x11ListRepoReadiness\x12%.converge.v1.ListRepoReadinessRequest\x1a&.converge.v1.ListRepoReadinessResponse\x12}\n" +
+	"\x1aGetRunAutoMergeExplanation\x12..converge.v1.GetRunAutoMergeExplanationRequest\x1a/.converge.v1.GetRunAutoMergeExplanationResponse\x12t\n" +
+	"\x17ApplyRepoAutonomyAction\x12+.converge.v1.ApplyRepoAutonomyActionRequest\x1a,.converge.v1.ApplyRepoAutonomyActionResponseB;Z9github.com/divergedev/converge/gen/converge/v1;convergev1b\x06proto3"
 
 var (
 	file_converge_v1_service_proto_rawDescOnce sync.Once
@@ -747,112 +750,118 @@ func file_converge_v1_service_proto_rawDescGZIP() []byte {
 
 var file_converge_v1_service_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_converge_v1_service_proto_goTypes = []any{
-	(*SubmitWorkOrderRequest)(nil),       // 0: converge.v1.SubmitWorkOrderRequest
-	(*SubmitWorkOrderResponse)(nil),      // 1: converge.v1.SubmitWorkOrderResponse
-	(*GetTaskStatusRequest)(nil),         // 2: converge.v1.GetTaskStatusRequest
-	(*GetTaskStatusResponse)(nil),        // 3: converge.v1.GetTaskStatusResponse
-	(*GetRolloutStatusRequest)(nil),      // 4: converge.v1.GetRolloutStatusRequest
-	(*GetRolloutStatusResponse)(nil),     // 5: converge.v1.GetRolloutStatusResponse
-	(*AbortTaskRequest)(nil),             // 6: converge.v1.AbortTaskRequest
-	(*AbortTaskResponse)(nil),            // 7: converge.v1.AbortTaskResponse
-	(*GetControlFlagsRequest)(nil),       // 8: converge.v1.GetControlFlagsRequest
-	(*GetControlFlagsResponse)(nil),      // 9: converge.v1.GetControlFlagsResponse
-	(*AbortChangeRequest)(nil),           // 10: converge.v1.AbortChangeRequest
-	(*AbortChangeResponse)(nil),          // 11: converge.v1.AbortChangeResponse
-	nil,                                  // 12: converge.v1.SubmitWorkOrderRequest.OptionsEntry
-	(*RepoTaskSpec)(nil),                 // 13: converge.v1.RepoTaskSpec
-	(*FleetRolloutSpec)(nil),             // 14: converge.v1.FleetRolloutSpec
-	(*FactoryRunSpec)(nil),               // 15: converge.v1.FactoryRunSpec
-	(*TaskStateSnapshot)(nil),            // 16: converge.v1.TaskStateSnapshot
-	(*RolloutStateSnapshot)(nil),         // 17: converge.v1.RolloutStateSnapshot
-	(*ControlFlags)(nil),                 // 18: converge.v1.ControlFlags
-	(*AbortChangeSpec)(nil),              // 19: converge.v1.AbortChangeSpec
-	(*GetCallerIdentityRequest)(nil),     // 20: converge.v1.GetCallerIdentityRequest
-	(*ExplainAuthzRequest)(nil),          // 21: converge.v1.ExplainAuthzRequest
-	(*ListRunsRequest)(nil),              // 22: converge.v1.ListRunsRequest
-	(*GetRunDetailRequest)(nil),          // 23: converge.v1.GetRunDetailRequest
-	(*ListActionInboxRequest)(nil),       // 24: converge.v1.ListActionInboxRequest
-	(*ListLeasesRequest)(nil),            // 25: converge.v1.ListLeasesRequest
-	(*ListCatalogReposRequest)(nil),      // 26: converge.v1.ListCatalogReposRequest
-	(*GetWorkOrderOptionsRequest)(nil),   // 27: converge.v1.GetWorkOrderOptionsRequest
-	(*GetFactorySummaryRequest)(nil),     // 28: converge.v1.GetFactorySummaryRequest
-	(*GetRunDiffRequest)(nil),            // 29: converge.v1.GetRunDiffRequest
-	(*GetRunArtifactRequest)(nil),        // 30: converge.v1.GetRunArtifactRequest
-	(*WatchRunEventsRequest)(nil),        // 31: converge.v1.WatchRunEventsRequest
-	(*SetControlFlagsRequest)(nil),       // 32: converge.v1.SetControlFlagsRequest
-	(*ResetCanaryCircuitRequest)(nil),    // 33: converge.v1.ResetCanaryCircuitRequest
-	(*VerifyAuditChainRequest)(nil),      // 34: converge.v1.VerifyAuditChainRequest
-	(*RedactMissionContentRequest)(nil),  // 35: converge.v1.RedactMissionContentRequest
-	(*CreateMissionRequest)(nil),         // 36: converge.v1.CreateMissionRequest
-	(*ListMissionsRequest)(nil),          // 37: converge.v1.ListMissionsRequest
-	(*GetMissionDetailRequest)(nil),      // 38: converge.v1.GetMissionDetailRequest
-	(*AttachMissionSourceRequest)(nil),   // 39: converge.v1.AttachMissionSourceRequest
-	(*SendMissionChatRequest)(nil),       // 40: converge.v1.SendMissionChatRequest
-	(*WatchMissionRequest)(nil),          // 41: converge.v1.WatchMissionRequest
-	(*AnswerClarificationRequest)(nil),   // 42: converge.v1.AnswerClarificationRequest
-	(*MarkMissionReadyRequest)(nil),      // 43: converge.v1.MarkMissionReadyRequest
-	(*ApprovePlanRequest)(nil),           // 44: converge.v1.ApprovePlanRequest
-	(*RevisePlanRequest)(nil),            // 45: converge.v1.RevisePlanRequest
-	(*PreviewWorkOrderRequest)(nil),      // 46: converge.v1.PreviewWorkOrderRequest
-	(*CreateReviewThreadRequest)(nil),    // 47: converge.v1.CreateReviewThreadRequest
-	(*SteerTaskRequest)(nil),             // 48: converge.v1.SteerTaskRequest
-	(*ControlTaskRequest)(nil),           // 49: converge.v1.ControlTaskRequest
-	(*ControlRolloutRequest)(nil),        // 50: converge.v1.ControlRolloutRequest
-	(*ApproveAndMergeRequest)(nil),       // 51: converge.v1.ApproveAndMergeRequest
-	(*ListTemplatesRequest)(nil),         // 52: converge.v1.ListTemplatesRequest
-	(*SaveTemplateRequest)(nil),          // 53: converge.v1.SaveTemplateRequest
-	(*ProposeFactoryRuleRequest)(nil),    // 54: converge.v1.ProposeFactoryRuleRequest
-	(*EscalateRunRequest)(nil),           // 55: converge.v1.EscalateRunRequest
-	(*ListConnectedOAuthRequest)(nil),    // 56: converge.v1.ListConnectedOAuthRequest
-	(*StartOAuthConnectRequest)(nil),     // 57: converge.v1.StartOAuthConnectRequest
-	(*RevokeConnectedOAuthRequest)(nil),  // 58: converge.v1.RevokeConnectedOAuthRequest
-	(*CommentOnChangeRequest)(nil),       // 59: converge.v1.CommentOnChangeRequest
-	(*PromoteCellRequest)(nil),           // 60: converge.v1.PromoteCellRequest
-	(*RegisterPushDeviceRequest)(nil),    // 61: converge.v1.RegisterPushDeviceRequest
-	(*UnregisterPushDeviceRequest)(nil),  // 62: converge.v1.UnregisterPushDeviceRequest
-	(*GetCallerIdentityResponse)(nil),    // 63: converge.v1.GetCallerIdentityResponse
-	(*ExplainAuthzResponse)(nil),         // 64: converge.v1.ExplainAuthzResponse
-	(*ListRunsResponse)(nil),             // 65: converge.v1.ListRunsResponse
-	(*GetRunDetailResponse)(nil),         // 66: converge.v1.GetRunDetailResponse
-	(*ListActionInboxResponse)(nil),      // 67: converge.v1.ListActionInboxResponse
-	(*ListLeasesResponse)(nil),           // 68: converge.v1.ListLeasesResponse
-	(*ListCatalogReposResponse)(nil),     // 69: converge.v1.ListCatalogReposResponse
-	(*GetWorkOrderOptionsResponse)(nil),  // 70: converge.v1.GetWorkOrderOptionsResponse
-	(*GetFactorySummaryResponse)(nil),    // 71: converge.v1.GetFactorySummaryResponse
-	(*GetRunDiffResponse)(nil),           // 72: converge.v1.GetRunDiffResponse
-	(*GetRunArtifactResponse)(nil),       // 73: converge.v1.GetRunArtifactResponse
-	(*WatchRunEventsResponse)(nil),       // 74: converge.v1.WatchRunEventsResponse
-	(*SetControlFlagsResponse)(nil),      // 75: converge.v1.SetControlFlagsResponse
-	(*ResetCanaryCircuitResponse)(nil),   // 76: converge.v1.ResetCanaryCircuitResponse
-	(*VerifyAuditChainResponse)(nil),     // 77: converge.v1.VerifyAuditChainResponse
-	(*RedactMissionContentResponse)(nil), // 78: converge.v1.RedactMissionContentResponse
-	(*CreateMissionResponse)(nil),        // 79: converge.v1.CreateMissionResponse
-	(*ListMissionsResponse)(nil),         // 80: converge.v1.ListMissionsResponse
-	(*GetMissionDetailResponse)(nil),     // 81: converge.v1.GetMissionDetailResponse
-	(*AttachMissionSourceResponse)(nil),  // 82: converge.v1.AttachMissionSourceResponse
-	(*SendMissionChatResponse)(nil),      // 83: converge.v1.SendMissionChatResponse
-	(*WatchMissionResponse)(nil),         // 84: converge.v1.WatchMissionResponse
-	(*AnswerClarificationResponse)(nil),  // 85: converge.v1.AnswerClarificationResponse
-	(*MarkMissionReadyResponse)(nil),     // 86: converge.v1.MarkMissionReadyResponse
-	(*ApprovePlanResponse)(nil),          // 87: converge.v1.ApprovePlanResponse
-	(*RevisePlanResponse)(nil),           // 88: converge.v1.RevisePlanResponse
-	(*PreviewWorkOrderResponse)(nil),     // 89: converge.v1.PreviewWorkOrderResponse
-	(*CreateReviewThreadResponse)(nil),   // 90: converge.v1.CreateReviewThreadResponse
-	(*SteerTaskResponse)(nil),            // 91: converge.v1.SteerTaskResponse
-	(*ControlTaskResponse)(nil),          // 92: converge.v1.ControlTaskResponse
-	(*ControlRolloutResponse)(nil),       // 93: converge.v1.ControlRolloutResponse
-	(*ApproveAndMergeResponse)(nil),      // 94: converge.v1.ApproveAndMergeResponse
-	(*ListTemplatesResponse)(nil),        // 95: converge.v1.ListTemplatesResponse
-	(*SaveTemplateResponse)(nil),         // 96: converge.v1.SaveTemplateResponse
-	(*ProposeFactoryRuleResponse)(nil),   // 97: converge.v1.ProposeFactoryRuleResponse
-	(*EscalateRunResponse)(nil),          // 98: converge.v1.EscalateRunResponse
-	(*ListConnectedOAuthResponse)(nil),   // 99: converge.v1.ListConnectedOAuthResponse
-	(*StartOAuthConnectResponse)(nil),    // 100: converge.v1.StartOAuthConnectResponse
-	(*RevokeConnectedOAuthResponse)(nil), // 101: converge.v1.RevokeConnectedOAuthResponse
-	(*CommentOnChangeResponse)(nil),      // 102: converge.v1.CommentOnChangeResponse
-	(*PromoteCellResponse)(nil),          // 103: converge.v1.PromoteCellResponse
-	(*RegisterPushDeviceResponse)(nil),   // 104: converge.v1.RegisterPushDeviceResponse
-	(*UnregisterPushDeviceResponse)(nil), // 105: converge.v1.UnregisterPushDeviceResponse
+	(*SubmitWorkOrderRequest)(nil),             // 0: converge.v1.SubmitWorkOrderRequest
+	(*SubmitWorkOrderResponse)(nil),            // 1: converge.v1.SubmitWorkOrderResponse
+	(*GetTaskStatusRequest)(nil),               // 2: converge.v1.GetTaskStatusRequest
+	(*GetTaskStatusResponse)(nil),              // 3: converge.v1.GetTaskStatusResponse
+	(*GetRolloutStatusRequest)(nil),            // 4: converge.v1.GetRolloutStatusRequest
+	(*GetRolloutStatusResponse)(nil),           // 5: converge.v1.GetRolloutStatusResponse
+	(*AbortTaskRequest)(nil),                   // 6: converge.v1.AbortTaskRequest
+	(*AbortTaskResponse)(nil),                  // 7: converge.v1.AbortTaskResponse
+	(*GetControlFlagsRequest)(nil),             // 8: converge.v1.GetControlFlagsRequest
+	(*GetControlFlagsResponse)(nil),            // 9: converge.v1.GetControlFlagsResponse
+	(*AbortChangeRequest)(nil),                 // 10: converge.v1.AbortChangeRequest
+	(*AbortChangeResponse)(nil),                // 11: converge.v1.AbortChangeResponse
+	nil,                                        // 12: converge.v1.SubmitWorkOrderRequest.OptionsEntry
+	(*RepoTaskSpec)(nil),                       // 13: converge.v1.RepoTaskSpec
+	(*FleetRolloutSpec)(nil),                   // 14: converge.v1.FleetRolloutSpec
+	(*FactoryRunSpec)(nil),                     // 15: converge.v1.FactoryRunSpec
+	(*TaskStateSnapshot)(nil),                  // 16: converge.v1.TaskStateSnapshot
+	(*RolloutStateSnapshot)(nil),               // 17: converge.v1.RolloutStateSnapshot
+	(*ControlFlags)(nil),                       // 18: converge.v1.ControlFlags
+	(*AbortChangeSpec)(nil),                    // 19: converge.v1.AbortChangeSpec
+	(*GetCallerIdentityRequest)(nil),           // 20: converge.v1.GetCallerIdentityRequest
+	(*ExplainAuthzRequest)(nil),                // 21: converge.v1.ExplainAuthzRequest
+	(*ListRunsRequest)(nil),                    // 22: converge.v1.ListRunsRequest
+	(*GetRunDetailRequest)(nil),                // 23: converge.v1.GetRunDetailRequest
+	(*ListActionInboxRequest)(nil),             // 24: converge.v1.ListActionInboxRequest
+	(*ListLeasesRequest)(nil),                  // 25: converge.v1.ListLeasesRequest
+	(*ListCatalogReposRequest)(nil),            // 26: converge.v1.ListCatalogReposRequest
+	(*GetWorkOrderOptionsRequest)(nil),         // 27: converge.v1.GetWorkOrderOptionsRequest
+	(*GetFactorySummaryRequest)(nil),           // 28: converge.v1.GetFactorySummaryRequest
+	(*GetRunDiffRequest)(nil),                  // 29: converge.v1.GetRunDiffRequest
+	(*GetRunArtifactRequest)(nil),              // 30: converge.v1.GetRunArtifactRequest
+	(*WatchRunEventsRequest)(nil),              // 31: converge.v1.WatchRunEventsRequest
+	(*SetControlFlagsRequest)(nil),             // 32: converge.v1.SetControlFlagsRequest
+	(*ResetCanaryCircuitRequest)(nil),          // 33: converge.v1.ResetCanaryCircuitRequest
+	(*VerifyAuditChainRequest)(nil),            // 34: converge.v1.VerifyAuditChainRequest
+	(*RedactMissionContentRequest)(nil),        // 35: converge.v1.RedactMissionContentRequest
+	(*CreateMissionRequest)(nil),               // 36: converge.v1.CreateMissionRequest
+	(*ListMissionsRequest)(nil),                // 37: converge.v1.ListMissionsRequest
+	(*GetMissionDetailRequest)(nil),            // 38: converge.v1.GetMissionDetailRequest
+	(*AttachMissionSourceRequest)(nil),         // 39: converge.v1.AttachMissionSourceRequest
+	(*SendMissionChatRequest)(nil),             // 40: converge.v1.SendMissionChatRequest
+	(*WatchMissionRequest)(nil),                // 41: converge.v1.WatchMissionRequest
+	(*AnswerClarificationRequest)(nil),         // 42: converge.v1.AnswerClarificationRequest
+	(*MarkMissionReadyRequest)(nil),            // 43: converge.v1.MarkMissionReadyRequest
+	(*ApprovePlanRequest)(nil),                 // 44: converge.v1.ApprovePlanRequest
+	(*RevisePlanRequest)(nil),                  // 45: converge.v1.RevisePlanRequest
+	(*PreviewWorkOrderRequest)(nil),            // 46: converge.v1.PreviewWorkOrderRequest
+	(*CreateReviewThreadRequest)(nil),          // 47: converge.v1.CreateReviewThreadRequest
+	(*SteerTaskRequest)(nil),                   // 48: converge.v1.SteerTaskRequest
+	(*ControlTaskRequest)(nil),                 // 49: converge.v1.ControlTaskRequest
+	(*ControlRolloutRequest)(nil),              // 50: converge.v1.ControlRolloutRequest
+	(*ApproveAndMergeRequest)(nil),             // 51: converge.v1.ApproveAndMergeRequest
+	(*ListTemplatesRequest)(nil),               // 52: converge.v1.ListTemplatesRequest
+	(*SaveTemplateRequest)(nil),                // 53: converge.v1.SaveTemplateRequest
+	(*ProposeFactoryRuleRequest)(nil),          // 54: converge.v1.ProposeFactoryRuleRequest
+	(*EscalateRunRequest)(nil),                 // 55: converge.v1.EscalateRunRequest
+	(*ListConnectedOAuthRequest)(nil),          // 56: converge.v1.ListConnectedOAuthRequest
+	(*StartOAuthConnectRequest)(nil),           // 57: converge.v1.StartOAuthConnectRequest
+	(*RevokeConnectedOAuthRequest)(nil),        // 58: converge.v1.RevokeConnectedOAuthRequest
+	(*CommentOnChangeRequest)(nil),             // 59: converge.v1.CommentOnChangeRequest
+	(*PromoteCellRequest)(nil),                 // 60: converge.v1.PromoteCellRequest
+	(*RegisterPushDeviceRequest)(nil),          // 61: converge.v1.RegisterPushDeviceRequest
+	(*UnregisterPushDeviceRequest)(nil),        // 62: converge.v1.UnregisterPushDeviceRequest
+	(*ListRepoReadinessRequest)(nil),           // 63: converge.v1.ListRepoReadinessRequest
+	(*GetRunAutoMergeExplanationRequest)(nil),  // 64: converge.v1.GetRunAutoMergeExplanationRequest
+	(*ApplyRepoAutonomyActionRequest)(nil),     // 65: converge.v1.ApplyRepoAutonomyActionRequest
+	(*GetCallerIdentityResponse)(nil),          // 66: converge.v1.GetCallerIdentityResponse
+	(*ExplainAuthzResponse)(nil),               // 67: converge.v1.ExplainAuthzResponse
+	(*ListRunsResponse)(nil),                   // 68: converge.v1.ListRunsResponse
+	(*GetRunDetailResponse)(nil),               // 69: converge.v1.GetRunDetailResponse
+	(*ListActionInboxResponse)(nil),            // 70: converge.v1.ListActionInboxResponse
+	(*ListLeasesResponse)(nil),                 // 71: converge.v1.ListLeasesResponse
+	(*ListCatalogReposResponse)(nil),           // 72: converge.v1.ListCatalogReposResponse
+	(*GetWorkOrderOptionsResponse)(nil),        // 73: converge.v1.GetWorkOrderOptionsResponse
+	(*GetFactorySummaryResponse)(nil),          // 74: converge.v1.GetFactorySummaryResponse
+	(*GetRunDiffResponse)(nil),                 // 75: converge.v1.GetRunDiffResponse
+	(*GetRunArtifactResponse)(nil),             // 76: converge.v1.GetRunArtifactResponse
+	(*WatchRunEventsResponse)(nil),             // 77: converge.v1.WatchRunEventsResponse
+	(*SetControlFlagsResponse)(nil),            // 78: converge.v1.SetControlFlagsResponse
+	(*ResetCanaryCircuitResponse)(nil),         // 79: converge.v1.ResetCanaryCircuitResponse
+	(*VerifyAuditChainResponse)(nil),           // 80: converge.v1.VerifyAuditChainResponse
+	(*RedactMissionContentResponse)(nil),       // 81: converge.v1.RedactMissionContentResponse
+	(*CreateMissionResponse)(nil),              // 82: converge.v1.CreateMissionResponse
+	(*ListMissionsResponse)(nil),               // 83: converge.v1.ListMissionsResponse
+	(*GetMissionDetailResponse)(nil),           // 84: converge.v1.GetMissionDetailResponse
+	(*AttachMissionSourceResponse)(nil),        // 85: converge.v1.AttachMissionSourceResponse
+	(*SendMissionChatResponse)(nil),            // 86: converge.v1.SendMissionChatResponse
+	(*WatchMissionResponse)(nil),               // 87: converge.v1.WatchMissionResponse
+	(*AnswerClarificationResponse)(nil),        // 88: converge.v1.AnswerClarificationResponse
+	(*MarkMissionReadyResponse)(nil),           // 89: converge.v1.MarkMissionReadyResponse
+	(*ApprovePlanResponse)(nil),                // 90: converge.v1.ApprovePlanResponse
+	(*RevisePlanResponse)(nil),                 // 91: converge.v1.RevisePlanResponse
+	(*PreviewWorkOrderResponse)(nil),           // 92: converge.v1.PreviewWorkOrderResponse
+	(*CreateReviewThreadResponse)(nil),         // 93: converge.v1.CreateReviewThreadResponse
+	(*SteerTaskResponse)(nil),                  // 94: converge.v1.SteerTaskResponse
+	(*ControlTaskResponse)(nil),                // 95: converge.v1.ControlTaskResponse
+	(*ControlRolloutResponse)(nil),             // 96: converge.v1.ControlRolloutResponse
+	(*ApproveAndMergeResponse)(nil),            // 97: converge.v1.ApproveAndMergeResponse
+	(*ListTemplatesResponse)(nil),              // 98: converge.v1.ListTemplatesResponse
+	(*SaveTemplateResponse)(nil),               // 99: converge.v1.SaveTemplateResponse
+	(*ProposeFactoryRuleResponse)(nil),         // 100: converge.v1.ProposeFactoryRuleResponse
+	(*EscalateRunResponse)(nil),                // 101: converge.v1.EscalateRunResponse
+	(*ListConnectedOAuthResponse)(nil),         // 102: converge.v1.ListConnectedOAuthResponse
+	(*StartOAuthConnectResponse)(nil),          // 103: converge.v1.StartOAuthConnectResponse
+	(*RevokeConnectedOAuthResponse)(nil),       // 104: converge.v1.RevokeConnectedOAuthResponse
+	(*CommentOnChangeResponse)(nil),            // 105: converge.v1.CommentOnChangeResponse
+	(*PromoteCellResponse)(nil),                // 106: converge.v1.PromoteCellResponse
+	(*RegisterPushDeviceResponse)(nil),         // 107: converge.v1.RegisterPushDeviceResponse
+	(*UnregisterPushDeviceResponse)(nil),       // 108: converge.v1.UnregisterPushDeviceResponse
+	(*ListRepoReadinessResponse)(nil),          // 109: converge.v1.ListRepoReadinessResponse
+	(*GetRunAutoMergeExplanationResponse)(nil), // 110: converge.v1.GetRunAutoMergeExplanationResponse
+	(*ApplyRepoAutonomyActionResponse)(nil),    // 111: converge.v1.ApplyRepoAutonomyActionResponse
 }
 var file_converge_v1_service_proto_depIdxs = []int32{
 	13,  // 0: converge.v1.SubmitWorkOrderRequest.task:type_name -> converge.v1.RepoTaskSpec
@@ -912,57 +921,63 @@ var file_converge_v1_service_proto_depIdxs = []int32{
 	60,  // 54: converge.v1.ConvergeService.PromoteCell:input_type -> converge.v1.PromoteCellRequest
 	61,  // 55: converge.v1.ConvergeService.RegisterPushDevice:input_type -> converge.v1.RegisterPushDeviceRequest
 	62,  // 56: converge.v1.ConvergeService.UnregisterPushDevice:input_type -> converge.v1.UnregisterPushDeviceRequest
-	1,   // 57: converge.v1.ConvergeService.SubmitWorkOrder:output_type -> converge.v1.SubmitWorkOrderResponse
-	3,   // 58: converge.v1.ConvergeService.GetTaskStatus:output_type -> converge.v1.GetTaskStatusResponse
-	5,   // 59: converge.v1.ConvergeService.GetRolloutStatus:output_type -> converge.v1.GetRolloutStatusResponse
-	7,   // 60: converge.v1.ConvergeService.AbortTask:output_type -> converge.v1.AbortTaskResponse
-	9,   // 61: converge.v1.ConvergeService.GetControlFlags:output_type -> converge.v1.GetControlFlagsResponse
-	11,  // 62: converge.v1.ConvergeService.AbortChange:output_type -> converge.v1.AbortChangeResponse
-	63,  // 63: converge.v1.ConvergeService.GetCallerIdentity:output_type -> converge.v1.GetCallerIdentityResponse
-	64,  // 64: converge.v1.ConvergeService.ExplainAuthz:output_type -> converge.v1.ExplainAuthzResponse
-	65,  // 65: converge.v1.ConvergeService.ListRuns:output_type -> converge.v1.ListRunsResponse
-	66,  // 66: converge.v1.ConvergeService.GetRunDetail:output_type -> converge.v1.GetRunDetailResponse
-	67,  // 67: converge.v1.ConvergeService.ListActionInbox:output_type -> converge.v1.ListActionInboxResponse
-	68,  // 68: converge.v1.ConvergeService.ListLeases:output_type -> converge.v1.ListLeasesResponse
-	69,  // 69: converge.v1.ConvergeService.ListCatalogRepos:output_type -> converge.v1.ListCatalogReposResponse
-	70,  // 70: converge.v1.ConvergeService.GetWorkOrderOptions:output_type -> converge.v1.GetWorkOrderOptionsResponse
-	71,  // 71: converge.v1.ConvergeService.GetFactorySummary:output_type -> converge.v1.GetFactorySummaryResponse
-	72,  // 72: converge.v1.ConvergeService.GetRunDiff:output_type -> converge.v1.GetRunDiffResponse
-	73,  // 73: converge.v1.ConvergeService.GetRunArtifact:output_type -> converge.v1.GetRunArtifactResponse
-	74,  // 74: converge.v1.ConvergeService.WatchRunEvents:output_type -> converge.v1.WatchRunEventsResponse
-	75,  // 75: converge.v1.ConvergeService.SetControlFlags:output_type -> converge.v1.SetControlFlagsResponse
-	76,  // 76: converge.v1.ConvergeService.ResetCanaryCircuit:output_type -> converge.v1.ResetCanaryCircuitResponse
-	77,  // 77: converge.v1.ConvergeService.VerifyAuditChain:output_type -> converge.v1.VerifyAuditChainResponse
-	78,  // 78: converge.v1.ConvergeService.RedactMissionContent:output_type -> converge.v1.RedactMissionContentResponse
-	79,  // 79: converge.v1.ConvergeService.CreateMission:output_type -> converge.v1.CreateMissionResponse
-	80,  // 80: converge.v1.ConvergeService.ListMissions:output_type -> converge.v1.ListMissionsResponse
-	81,  // 81: converge.v1.ConvergeService.GetMissionDetail:output_type -> converge.v1.GetMissionDetailResponse
-	82,  // 82: converge.v1.ConvergeService.AttachMissionSource:output_type -> converge.v1.AttachMissionSourceResponse
-	83,  // 83: converge.v1.ConvergeService.SendMissionChat:output_type -> converge.v1.SendMissionChatResponse
-	84,  // 84: converge.v1.ConvergeService.WatchMission:output_type -> converge.v1.WatchMissionResponse
-	85,  // 85: converge.v1.ConvergeService.AnswerClarification:output_type -> converge.v1.AnswerClarificationResponse
-	86,  // 86: converge.v1.ConvergeService.MarkMissionReady:output_type -> converge.v1.MarkMissionReadyResponse
-	87,  // 87: converge.v1.ConvergeService.ApprovePlan:output_type -> converge.v1.ApprovePlanResponse
-	88,  // 88: converge.v1.ConvergeService.RevisePlan:output_type -> converge.v1.RevisePlanResponse
-	89,  // 89: converge.v1.ConvergeService.PreviewWorkOrder:output_type -> converge.v1.PreviewWorkOrderResponse
-	90,  // 90: converge.v1.ConvergeService.CreateReviewThread:output_type -> converge.v1.CreateReviewThreadResponse
-	91,  // 91: converge.v1.ConvergeService.SteerTask:output_type -> converge.v1.SteerTaskResponse
-	92,  // 92: converge.v1.ConvergeService.ControlTask:output_type -> converge.v1.ControlTaskResponse
-	93,  // 93: converge.v1.ConvergeService.ControlRollout:output_type -> converge.v1.ControlRolloutResponse
-	94,  // 94: converge.v1.ConvergeService.ApproveAndMerge:output_type -> converge.v1.ApproveAndMergeResponse
-	95,  // 95: converge.v1.ConvergeService.ListTemplates:output_type -> converge.v1.ListTemplatesResponse
-	96,  // 96: converge.v1.ConvergeService.SaveTemplate:output_type -> converge.v1.SaveTemplateResponse
-	97,  // 97: converge.v1.ConvergeService.ProposeFactoryRule:output_type -> converge.v1.ProposeFactoryRuleResponse
-	98,  // 98: converge.v1.ConvergeService.EscalateRun:output_type -> converge.v1.EscalateRunResponse
-	99,  // 99: converge.v1.ConvergeService.ListConnectedOAuth:output_type -> converge.v1.ListConnectedOAuthResponse
-	100, // 100: converge.v1.ConvergeService.StartOAuthConnect:output_type -> converge.v1.StartOAuthConnectResponse
-	101, // 101: converge.v1.ConvergeService.RevokeConnectedOAuth:output_type -> converge.v1.RevokeConnectedOAuthResponse
-	102, // 102: converge.v1.ConvergeService.CommentOnChange:output_type -> converge.v1.CommentOnChangeResponse
-	103, // 103: converge.v1.ConvergeService.PromoteCell:output_type -> converge.v1.PromoteCellResponse
-	104, // 104: converge.v1.ConvergeService.RegisterPushDevice:output_type -> converge.v1.RegisterPushDeviceResponse
-	105, // 105: converge.v1.ConvergeService.UnregisterPushDevice:output_type -> converge.v1.UnregisterPushDeviceResponse
-	57,  // [57:106] is the sub-list for method output_type
-	8,   // [8:57] is the sub-list for method input_type
+	63,  // 57: converge.v1.ConvergeService.ListRepoReadiness:input_type -> converge.v1.ListRepoReadinessRequest
+	64,  // 58: converge.v1.ConvergeService.GetRunAutoMergeExplanation:input_type -> converge.v1.GetRunAutoMergeExplanationRequest
+	65,  // 59: converge.v1.ConvergeService.ApplyRepoAutonomyAction:input_type -> converge.v1.ApplyRepoAutonomyActionRequest
+	1,   // 60: converge.v1.ConvergeService.SubmitWorkOrder:output_type -> converge.v1.SubmitWorkOrderResponse
+	3,   // 61: converge.v1.ConvergeService.GetTaskStatus:output_type -> converge.v1.GetTaskStatusResponse
+	5,   // 62: converge.v1.ConvergeService.GetRolloutStatus:output_type -> converge.v1.GetRolloutStatusResponse
+	7,   // 63: converge.v1.ConvergeService.AbortTask:output_type -> converge.v1.AbortTaskResponse
+	9,   // 64: converge.v1.ConvergeService.GetControlFlags:output_type -> converge.v1.GetControlFlagsResponse
+	11,  // 65: converge.v1.ConvergeService.AbortChange:output_type -> converge.v1.AbortChangeResponse
+	66,  // 66: converge.v1.ConvergeService.GetCallerIdentity:output_type -> converge.v1.GetCallerIdentityResponse
+	67,  // 67: converge.v1.ConvergeService.ExplainAuthz:output_type -> converge.v1.ExplainAuthzResponse
+	68,  // 68: converge.v1.ConvergeService.ListRuns:output_type -> converge.v1.ListRunsResponse
+	69,  // 69: converge.v1.ConvergeService.GetRunDetail:output_type -> converge.v1.GetRunDetailResponse
+	70,  // 70: converge.v1.ConvergeService.ListActionInbox:output_type -> converge.v1.ListActionInboxResponse
+	71,  // 71: converge.v1.ConvergeService.ListLeases:output_type -> converge.v1.ListLeasesResponse
+	72,  // 72: converge.v1.ConvergeService.ListCatalogRepos:output_type -> converge.v1.ListCatalogReposResponse
+	73,  // 73: converge.v1.ConvergeService.GetWorkOrderOptions:output_type -> converge.v1.GetWorkOrderOptionsResponse
+	74,  // 74: converge.v1.ConvergeService.GetFactorySummary:output_type -> converge.v1.GetFactorySummaryResponse
+	75,  // 75: converge.v1.ConvergeService.GetRunDiff:output_type -> converge.v1.GetRunDiffResponse
+	76,  // 76: converge.v1.ConvergeService.GetRunArtifact:output_type -> converge.v1.GetRunArtifactResponse
+	77,  // 77: converge.v1.ConvergeService.WatchRunEvents:output_type -> converge.v1.WatchRunEventsResponse
+	78,  // 78: converge.v1.ConvergeService.SetControlFlags:output_type -> converge.v1.SetControlFlagsResponse
+	79,  // 79: converge.v1.ConvergeService.ResetCanaryCircuit:output_type -> converge.v1.ResetCanaryCircuitResponse
+	80,  // 80: converge.v1.ConvergeService.VerifyAuditChain:output_type -> converge.v1.VerifyAuditChainResponse
+	81,  // 81: converge.v1.ConvergeService.RedactMissionContent:output_type -> converge.v1.RedactMissionContentResponse
+	82,  // 82: converge.v1.ConvergeService.CreateMission:output_type -> converge.v1.CreateMissionResponse
+	83,  // 83: converge.v1.ConvergeService.ListMissions:output_type -> converge.v1.ListMissionsResponse
+	84,  // 84: converge.v1.ConvergeService.GetMissionDetail:output_type -> converge.v1.GetMissionDetailResponse
+	85,  // 85: converge.v1.ConvergeService.AttachMissionSource:output_type -> converge.v1.AttachMissionSourceResponse
+	86,  // 86: converge.v1.ConvergeService.SendMissionChat:output_type -> converge.v1.SendMissionChatResponse
+	87,  // 87: converge.v1.ConvergeService.WatchMission:output_type -> converge.v1.WatchMissionResponse
+	88,  // 88: converge.v1.ConvergeService.AnswerClarification:output_type -> converge.v1.AnswerClarificationResponse
+	89,  // 89: converge.v1.ConvergeService.MarkMissionReady:output_type -> converge.v1.MarkMissionReadyResponse
+	90,  // 90: converge.v1.ConvergeService.ApprovePlan:output_type -> converge.v1.ApprovePlanResponse
+	91,  // 91: converge.v1.ConvergeService.RevisePlan:output_type -> converge.v1.RevisePlanResponse
+	92,  // 92: converge.v1.ConvergeService.PreviewWorkOrder:output_type -> converge.v1.PreviewWorkOrderResponse
+	93,  // 93: converge.v1.ConvergeService.CreateReviewThread:output_type -> converge.v1.CreateReviewThreadResponse
+	94,  // 94: converge.v1.ConvergeService.SteerTask:output_type -> converge.v1.SteerTaskResponse
+	95,  // 95: converge.v1.ConvergeService.ControlTask:output_type -> converge.v1.ControlTaskResponse
+	96,  // 96: converge.v1.ConvergeService.ControlRollout:output_type -> converge.v1.ControlRolloutResponse
+	97,  // 97: converge.v1.ConvergeService.ApproveAndMerge:output_type -> converge.v1.ApproveAndMergeResponse
+	98,  // 98: converge.v1.ConvergeService.ListTemplates:output_type -> converge.v1.ListTemplatesResponse
+	99,  // 99: converge.v1.ConvergeService.SaveTemplate:output_type -> converge.v1.SaveTemplateResponse
+	100, // 100: converge.v1.ConvergeService.ProposeFactoryRule:output_type -> converge.v1.ProposeFactoryRuleResponse
+	101, // 101: converge.v1.ConvergeService.EscalateRun:output_type -> converge.v1.EscalateRunResponse
+	102, // 102: converge.v1.ConvergeService.ListConnectedOAuth:output_type -> converge.v1.ListConnectedOAuthResponse
+	103, // 103: converge.v1.ConvergeService.StartOAuthConnect:output_type -> converge.v1.StartOAuthConnectResponse
+	104, // 104: converge.v1.ConvergeService.RevokeConnectedOAuth:output_type -> converge.v1.RevokeConnectedOAuthResponse
+	105, // 105: converge.v1.ConvergeService.CommentOnChange:output_type -> converge.v1.CommentOnChangeResponse
+	106, // 106: converge.v1.ConvergeService.PromoteCell:output_type -> converge.v1.PromoteCellResponse
+	107, // 107: converge.v1.ConvergeService.RegisterPushDevice:output_type -> converge.v1.RegisterPushDeviceResponse
+	108, // 108: converge.v1.ConvergeService.UnregisterPushDevice:output_type -> converge.v1.UnregisterPushDeviceResponse
+	109, // 109: converge.v1.ConvergeService.ListRepoReadiness:output_type -> converge.v1.ListRepoReadinessResponse
+	110, // 110: converge.v1.ConvergeService.GetRunAutoMergeExplanation:output_type -> converge.v1.GetRunAutoMergeExplanationResponse
+	111, // 111: converge.v1.ConvergeService.ApplyRepoAutonomyAction:output_type -> converge.v1.ApplyRepoAutonomyActionResponse
+	60,  // [60:112] is the sub-list for method output_type
+	8,   // [8:60] is the sub-list for method input_type
 	8,   // [8:8] is the sub-list for extension type_name
 	8,   // [8:8] is the sub-list for extension extendee
 	0,   // [0:8] is the sub-list for field type_name
