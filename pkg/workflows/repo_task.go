@@ -63,6 +63,9 @@ type RepoTaskInput struct {
 	TaskQueues                     TaskQueues                `json:"taskQueues,omitempty"`
 	AllowHighAssuranceAutoEscalate bool                      `json:"allowHighAssuranceAutoEscalate,omitempty"`
 	EscalationRungs                []driver.EscalationRung   `json:"escalationRungs,omitempty"`
+	EnablePrePushCritic            bool                      `json:"enablePrePushCritic,omitempty"`
+	CriticModel                    string                    `json:"criticModel,omitempty"`
+	SkillRules                     []string                  `json:"skillRules,omitempty"`
 }
 
 // RepoTaskResult captures the terminal outcome of RepoTaskWorkflow.
@@ -2020,6 +2023,54 @@ taskLoop:
 						HeadSHA:  liveBeforePush.ChangeHeadSHA,
 						Attempts: attempt,
 						Reason:   "human_commit_detected_on_bot_branch",
+						Proof:    proof,
+					}
+					return res, nil
+				}
+			}
+
+			if in.EnablePrePushCritic && !in.CodemodOnly && strings.TrimSpace(sbRes.PatchURI) != "" &&
+				workflow.GetVersion(ctx, "repo-task-pre-push-critic-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+				var criticRes activities.EvaluateDiffCriticResult
+				if err := workflow.ExecuteActivity(shortCtx, actRef.EvaluateDiffCritic, activities.EvaluateDiffCriticRequest{
+					RunID:            in.Order.RunID,
+					RepoPath:         in.RepoPath,
+					PatchURI:         sbRes.PatchURI,
+					BuilderModel:     activeModel,
+					CriticModel:      in.CriticModel,
+					WorkOrderSummary: in.Order.IntentSummary,
+					SkillRules:       in.SkillRules,
+				}).Get(ctx, &criticRes); err != nil {
+					return RepoTaskResult{}, err
+				}
+				proof.SpendCentsUSD += criticRes.CostCents
+				if !criticRes.Skipped && !criticRes.Approved {
+					if strings.TrimSpace(criticRes.Feedback) != "" {
+						lastDiagnostic = criticRes.Feedback
+					} else {
+						lastDiagnostic = "Pre-push critic rejected patch with blocking findings."
+					}
+					lastFailureDigest = fmt.Sprintf("critic_rejected_%d", attempt)
+					if attempt < attemptLimit {
+						continue
+					}
+					if snap.ChangeID != "" {
+						_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+							RepoPath:    in.RepoPath,
+							ChangeID:    snap.ChangeID,
+							ReviewerIDs: in.ReviewerIDs,
+						}).Get(ctx, nil)
+					}
+					snap.State = "ESCALATED"
+					emitTrace(shortCtx, "EscalateDraft", "ESCALATED", attempt, 0)
+					res = RepoTaskResult{
+						RunID:    in.Order.RunID,
+						RepoPath: in.RepoPath,
+						Outcome:  "ESCALATED",
+						ChangeID: snap.ChangeID,
+						HeadSHA:  snap.HeadSHA,
+						Attempts: attempt,
+						Reason:   "critic_blocking_findings",
 						Proof:    proof,
 					}
 					return res, nil

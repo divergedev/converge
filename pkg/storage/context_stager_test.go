@@ -149,3 +149,103 @@ func TestCompositeContextProvider_DLPFiltersPlannerSummary(t *testing.T) {
 		t.Fatalf("missing provenance sha256: %+v", bundle.Provenance)
 	}
 }
+
+func TestBuildContextManifestAndOnManifestCallback(t *testing.T) {
+	var gotRunID, gotRepo string
+	var gotManifest []converge.ContextManifestEntry
+
+	prov := stubContextProvider{
+		bundle: converge.RepoContextBundle{
+			Files: []converge.ContextFile{
+				{RelPath: "skills/testing/SKILL.md", Data: []byte("---\nname: testing\n---\n")},
+				{RelPath: "rules/style/slog.md", Data: []byte("# Use slog\n")},
+				{RelPath: "openwiki/index.md", Data: []byte("# Wiki\n")},
+				{RelPath: "graph-summary.md", Data: []byte("# Graph\n")},
+				{RelPath: "proto/service.proto", Data: []byte("syntax = \"proto3\";\n")},
+				{RelPath: "notes.txt", Data: []byte("misc")},
+			},
+		},
+	}
+
+	baseGz := makeTestTarGz(t, map[string]string{"main.go": "package main\n"})
+	stager := WrapContextTarballStager(func(_ context.Context, _, _, _ string) ([]byte, error) {
+		return baseGz, nil
+	}, prov, ContextStagerConfig{
+		ContextDir: ".converge-context",
+		OnManifest: func(runID, repoPath string, manifest []converge.ContextManifestEntry) {
+			gotRunID = runID
+			gotRepo = repoPath
+			gotManifest = manifest
+		},
+	})
+
+	if _, err := stager(context.Background(), "run-42", "org/svc", "abc123"); err != nil {
+		t.Fatalf("stager: %v", err)
+	}
+	if gotRunID != "run-42" || gotRepo != "org/svc" {
+		t.Fatalf("unexpected callback args: runID=%q repo=%q", gotRunID, gotRepo)
+	}
+	sourceByPath := make(map[string]string, len(gotManifest))
+	for _, entry := range gotManifest {
+		if len(entry.SHA256) != 64 || entry.ApproxTokens <= 0 {
+			t.Fatalf("invalid manifest entry: %+v", entry)
+		}
+		sourceByPath[entry.Path] = entry.Source
+	}
+	wantSources := map[string]string{
+		".converge-context/README.md":               "context",
+		".converge-context/graph-summary.md":        "graph",
+		".converge-context/notes.txt":               "context",
+		".converge-context/openwiki/index.md":       "wiki",
+		".converge-context/proto/service.proto":     "proto",
+		".converge-context/rules/style/slog.md":     "rule",
+		".converge-context/skills/testing/SKILL.md": "skill",
+	}
+	for p, want := range wantSources {
+		if sourceByPath[p] != want {
+			t.Fatalf("source for %s = %q, want %q (all=%+v)", p, sourceByPath[p], want, sourceByPath)
+		}
+	}
+}
+
+func TestCompositeContextProvider_MergesAndDLPFiltersSkillRules(t *testing.T) {
+	comp := &CompositeContextProvider{
+		ContextDir: ".converge-context",
+		Providers: []converge.RepoContextProvider{
+			stubContextProvider{
+				bundle: converge.RepoContextBundle{
+					SkillRules: []string{
+						"Always use structured logging.",
+						"Duplicate rule.",
+						"Block SSN 123-45-6789 in rules",
+					},
+				},
+			},
+			stubContextProvider{
+				bundle: converge.RepoContextBundle{
+					SkillRules: []string{
+						"Duplicate rule.",
+						"Reject empty tokens.",
+					},
+				},
+			},
+		},
+	}
+	bundle, err := comp.BuildRepoContext(context.Background(), converge.RepoContextRequest{RepoPath: "org/svc"})
+	if err != nil {
+		t.Fatalf("BuildRepoContext: %v", err)
+	}
+	want := []string{
+		"Always use structured logging.",
+		"Duplicate rule.",
+		"Reject empty tokens.",
+	}
+	if len(bundle.SkillRules) != len(want) {
+		t.Fatalf("SkillRules = %+v, want %+v", bundle.SkillRules, want)
+	}
+	for i := range want {
+		if bundle.SkillRules[i] != want[i] {
+			t.Fatalf("SkillRules[%d] = %q, want %q", i, bundle.SkillRules[i], want[i])
+		}
+	}
+}

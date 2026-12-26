@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +28,7 @@ type ContextStagerConfig struct {
 	ContextDir string
 	Logger     *slog.Logger
 	OnWarning  func(stage string, err error)
+	OnManifest func(runID, repoPath string, manifest []converge.ContextManifestEntry)
 }
 
 // WrapContextTarballStager decorates inner to strip any existing ContextDir entries and inject
@@ -88,6 +91,9 @@ func WrapContextTarballStager(inner TarballStager, provider converge.RepoContext
 				return files[i].RelPath < files[j].RelPath
 			})
 		}
+		if cfg.OnManifest != nil {
+			cfg.OnManifest(runID, repoPath, BuildContextManifest(ctxDir, files))
+		}
 		out, injectErr := injectContextFiles(baseGz, ctxDir, files)
 		if injectErr != nil {
 			logger.Warn("context stager inject failed; returning base tarball", "repo", repoPath, "error", injectErr)
@@ -97,6 +103,49 @@ func WrapContextTarballStager(inner TarballStager, provider converge.RepoContext
 			return baseGz, nil
 		}
 		return out, nil
+	}
+}
+
+// BuildContextManifest builds a deterministic manifest of staged context files with
+// byte length, approximate token count, SHA-256 digest, and inferred source category.
+func BuildContextManifest(ctxDir string, files []converge.ContextFile) []converge.ContextManifestEntry {
+	dir := cleanContextDir(ctxDir)
+	manifest := make([]converge.ContextManifestEntry, 0, len(files))
+	for _, f := range files {
+		rel := cleanRelativePath(f.RelPath)
+		if rel == "" {
+			continue
+		}
+		sum := sha256.Sum256(f.Data)
+		manifest = append(manifest, converge.ContextManifestEntry{
+			Path:         dir + "/" + rel,
+			Bytes:        len(f.Data),
+			ApproxTokens: (len(f.Data) + 3) / 4,
+			SHA256:       hex.EncodeToString(sum[:]),
+			Source:       classifyContextSource(rel),
+		})
+	}
+	sort.Slice(manifest, func(i, j int) bool {
+		return manifest[i].Path < manifest[j].Path
+	})
+	return manifest
+}
+
+func classifyContextSource(relPath string) string {
+	lower := strings.ToLower(relPath)
+	switch {
+	case strings.HasPrefix(lower, "skills/"):
+		return "skill"
+	case strings.HasPrefix(lower, "rules/"):
+		return "rule"
+	case strings.HasPrefix(lower, "openwiki/"):
+		return "wiki"
+	case strings.HasPrefix(lower, "graph-"):
+		return "graph"
+	case strings.HasPrefix(lower, "proto/"):
+		return "proto"
+	default:
+		return "context"
 	}
 }
 
@@ -333,6 +382,7 @@ func (c *CompositeContextProvider) BuildRepoContext(ctx context.Context, req con
 	provenance := make(map[string]string)
 	var preambles []string
 	var summaries []string
+	var skillRules []string
 	var errs []error
 
 	for _, prov := range c.Providers {
@@ -350,6 +400,13 @@ func (c *CompositeContextProvider) BuildRepoContext(ctx context.Context, req con
 				continue
 			}
 			fileByPath[rel] = converge.ContextFile{RelPath: rel, Data: f.Data}
+		}
+		for _, rule := range b.SkillRules {
+			trimmed := strings.TrimSpace(rule)
+			if trimmed == "" || len(dlp.CheckText(trimmed)) > 0 {
+				continue
+			}
+			skillRules = append(skillRules, trimmed)
 		}
 		if p := strings.TrimSpace(b.PromptPreamble); p != "" {
 			preambles = append(preambles, p)
@@ -376,6 +433,7 @@ func (c *CompositeContextProvider) BuildRepoContext(ctx context.Context, req con
 	return converge.RepoContextBundle{
 		ContextDir:     ctxDir,
 		Files:          files,
+		SkillRules:     dedupStrings(skillRules),
 		PromptPreamble: strings.Join(dedupStrings(preambles), "\n\n"),
 		PlannerSummary: strings.Join(dedupStrings(summaries), "\n\n"),
 		Provenance:     provenance,

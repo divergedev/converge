@@ -15,6 +15,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/residency"
 )
@@ -62,6 +63,41 @@ type DiffInspectAndPushResult struct {
 // DiffInspector performs out-of-band patch downloading, guard checks, and VCS branch pushing.
 type DiffInspector interface {
 	InspectAndPush(ctx context.Context, req DiffInspectAndPushRequest) (DiffInspectAndPushResult, error)
+}
+
+// DiffCritic evaluates candidate patches out-of-band prior to push.
+type DiffCritic interface {
+	EvaluateDiff(ctx context.Context, req EvaluateDiffCriticRequest) (EvaluateDiffCriticResult, error)
+}
+
+// PatchReader downloads candidate patch diffs out-of-band for pre-push critic evaluation.
+type PatchReader interface {
+	FetchPatch(ctx context.Context, uri string, maxBytes int64) ([]byte, error)
+}
+
+// EvaluateDiffCriticRequest asks the pre-push cross-family critic to review a candidate patch.
+type EvaluateDiffCriticRequest struct {
+	RunID            string   `json:"runId"`
+	RepoPath         string   `json:"repoPath"`
+	PatchURI         string   `json:"patchUri"`
+	BuilderModel     string   `json:"builderModel"`
+	CriticModel      string   `json:"criticModel,omitempty"`
+	WorkOrderSummary string   `json:"workOrderSummary,omitempty"`
+	SkillRules       []string `json:"skillRules,omitempty"`
+	MaxCostCents     int      `json:"maxCostCents,omitempty"`
+	MaxDiffBytes     int      `json:"maxDiffBytes,omitempty"`
+}
+
+// EvaluateDiffCriticResult summarizes one pre-push critic verdict without embedding raw diff bytes.
+type EvaluateDiffCriticResult struct {
+	Skipped       bool   `json:"skipped,omitempty"`
+	Approved      bool   `json:"approved"`
+	Feedback      string `json:"feedback,omitempty"`
+	CostCents     int    `json:"costCents,omitempty"`
+	BlockingCount int    `json:"blockingCount,omitempty"`
+	AdvisoryCount int    `json:"advisoryCount,omitempty"`
+	CriticModel   string `json:"criticModel,omitempty"`
+	CriticFamily  string `json:"criticFamily,omitempty"`
 }
 
 // ChangeStatusResult captures the current CI + review state for a draft pull/merge request.
@@ -158,6 +194,8 @@ type Activities struct {
 	Budget                   converge.BudgetManager
 	Control                  ControlFlagsProvider
 	Inspector                DiffInspector
+	DiffCritic               DiffCritic
+	SkillRules               converge.SkillRulesProvider
 	CheckpointValidator      CheckpointValidator
 	Poller                   ChangeStatusPoller
 	CIRetrier                TransientCIRetrier
@@ -536,6 +574,41 @@ func (a *Activities) InspectDiffAndPush(ctx context.Context, req DiffInspectAndP
 		return DiffInspectAndPushResult{}, temporal.NewNonRetryableApplicationError("diff inspector not configured", "ERR_CONFIG", nil)
 	}
 	return a.Inspector.InspectAndPush(ctx, req)
+}
+
+// EvaluateDiffCritic merges DLP-checked SkillRules and delegates pre-push evaluation
+// to the configured DiffCritic. Returns Skipped=true, Approved=true when no DiffCritic
+// or patch URI is configured.
+func (a *Activities) EvaluateDiffCritic(ctx context.Context, req EvaluateDiffCriticRequest) (EvaluateDiffCriticResult, error) {
+	if a == nil || a.DiffCritic == nil || strings.TrimSpace(req.PatchURI) == "" {
+		return EvaluateDiffCriticResult{Skipped: true, Approved: true}, nil
+	}
+
+	mergedRules := make([]string, 0, len(req.SkillRules))
+	seen := make(map[string]struct{}, len(req.SkillRules))
+	appendRule := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || len(dlp.CheckText(trimmed)) > 0 {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		mergedRules = append(mergedRules, trimmed)
+	}
+	for _, r := range req.SkillRules {
+		appendRule(r)
+	}
+	if a.SkillRules != nil {
+		if resolved, resolveErr := a.SkillRules.ResolveSkillRules(ctx, req.RepoPath); resolveErr == nil {
+			for _, r := range resolved {
+				appendRule(r)
+			}
+		}
+	}
+	req.SkillRules = mergedRules
+	return a.DiffCritic.EvaluateDiff(ctx, req)
 }
 
 // OpenDraftChangeRequest opens or updates a silent draft pull/merge request.
