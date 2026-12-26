@@ -68,6 +68,8 @@ func RegisterControl(r sdkworker.Registry, acts *activities.Activities) {
 		acts.SendImmediateEscalation,
 		acts.RecordExternalOutcomeMetric,
 		acts.RecordExternalTriageMetrics,
+		acts.LookupFailureHints,
+		acts.RecordFailureMemoryOutcome,
 	} {
 		r.RegisterActivity(fn)
 	}

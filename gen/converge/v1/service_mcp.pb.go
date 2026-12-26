@@ -56,6 +56,8 @@ type ConvergeServiceMCPHandler interface {
 	PromoteCell(ctx context.Context, req *PromoteCellRequest) (*PromoteCellResponse, error)
 	RegisterPushDevice(ctx context.Context, req *RegisterPushDeviceRequest) (*RegisterPushDeviceResponse, error)
 	UnregisterPushDevice(ctx context.Context, req *UnregisterPushDeviceRequest) (*UnregisterPushDeviceResponse, error)
+	GetEconomicsRollup(ctx context.Context, req *GetEconomicsRollupRequest) (*GetEconomicsRollupResponse, error)
+	ListFailureMemories(ctx context.Context, req *ListFailureMemoriesRequest) (*ListFailureMemoriesResponse, error)
 }
 
 const ConvergeService_SubmitWorkOrderName = "ConvergeService_SubmitWorkOrder"
@@ -292,6 +294,16 @@ const ConvergeService_UnregisterPushDeviceName = "ConvergeService_UnregisterPush
 const ConvergeService_UnregisterPushDeviceDescription = ""
 
 var ConvergeService_UnregisterPushDeviceSchema = []byte("{\"type\":\"object\",\"properties\":{\"deviceId\":{\"type\":\"string\"},\"pushToken\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetEconomicsRollupName = "ConvergeService_GetEconomicsRollup"
+const ConvergeService_GetEconomicsRollupDescription = ""
+
+var ConvergeService_GetEconomicsRollupSchema = []byte("{\"type\":\"object\",\"properties\":{\"endDate\":{\"type\":\"string\"},\"origin\":{\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"startDate\":{\"type\":\"string\"},\"team\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListFailureMemoriesName = "ConvergeService_ListFailureMemories"
+const ConvergeService_ListFailureMemoriesDescription = ""
+
+var ConvergeService_ListFailureMemoriesSchema = []byte("{\"type\":\"object\",\"properties\":{\"graduationCandidatesOnly\":{\"type\":\"boolean\"},\"limit\":{\"type\":\"integer\"},\"minPreventedRetries\":{\"type\":\"integer\"},\"repoScope\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeServiceMCPHandler, opts ...mcpruntime.Option) {
 	if tr, ok := registry.(*mcpruntime.ToolRegistry); ok {
@@ -999,6 +1011,36 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.UnregisterPushDevice(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetEconomicsRollupDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetEconomicsRollupSchema),
+		Name:        ConvergeService_GetEconomicsRollupName,
+	}, cfg.WrapHandler(ConvergeService_GetEconomicsRollupName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetEconomicsRollupRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetEconomicsRollup(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListFailureMemoriesDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListFailureMemoriesSchema),
+		Name:        ConvergeService_ListFailureMemoriesName,
+	}, cfg.WrapHandler(ConvergeService_ListFailureMemoriesName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListFailureMemoriesRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListFailureMemories(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}
