@@ -250,10 +250,12 @@ func (s *Server) ExtProxyHandler() http.Handler {
 		upstreamReq.Header.Set("Accept-Encoding", "identity")
 
 		now := time.Now().UTC()
-		if suTime, suAMR, ok := s.verifyStepUpCookie(r, p.ID, now); ok && suTime.After(p.AuthTime) {
-			p.AuthTime = suTime
-			if len(suAMR) > 0 {
-				p.AMR = suAMR
+		if p.Channel == auth.ChannelWebInteractive {
+			if suTime, suAMR, ok := s.verifyStepUpCookie(r, p.ID, now); ok && suTime.After(p.AuthTime) {
+				p.AuthTime = suTime
+				if len(suAMR) > 0 {
+					p.AMR = suAMR
+				}
 			}
 		}
 		ts := strconv.FormatInt(now.Unix(), 10)

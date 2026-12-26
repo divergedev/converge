@@ -279,7 +279,7 @@ func (s *Server) WebStepUpHandler() http.Handler {
 		if strings.EqualFold(strings.TrimSpace(body.AMR), "passkey") {
 			amr = []string{"hwk"}
 		}
-		now := time.Now().UTC()
+		now := time.Now().UTC().Truncate(time.Second)
 		if err := s.cfg.WebSessionStore.PutStepUpChallenge(r.Context(), WebStepUpChallenge{
 			Nonce:     nonce,
 			Sub:       p.ID,
@@ -342,6 +342,10 @@ func (s *Server) WebStepUpCallbackHandler() http.Handler {
 		p, authFail := s.authenticateHTTPRequest(r.Context(), r)
 		if authFail != nil {
 			http.Error(w, "unauthorized", authFail.httpStatus)
+			return
+		}
+		if p.Kind != auth.PrincipalHuman || p.Channel == auth.ChannelAgentOBO {
+			http.Error(w, "step-up requires an interactive human session", http.StatusForbidden)
 			return
 		}
 		ch, ok, err := s.cfg.WebSessionStore.ConsumeStepUpChallenge(r.Context(), nonce)

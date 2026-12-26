@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package remotemodule provides reusable Apache-2.0 helpers and middleware for
 // customer-hosted backends implementing the remote.module.v1alpha1 contract.
 package remotemodule

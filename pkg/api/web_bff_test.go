@@ -173,6 +173,67 @@ func TestWebStepUpFlowAndReturnToValidation(t *testing.T) {
 	}
 }
 
+func TestWebStepUpSameSecondAuthTimeAndHumanScope(t *testing.T) {
+	currentKind := auth.PrincipalHuman
+	currentChannel := auth.ChannelWebInteractive
+	currentAuthTime := time.Now().UTC().Truncate(time.Second)
+	srv := NewServer(Config{
+		AllowedOrigins:       []string{"https://studio.example.com"},
+		WebSessionStore:      NewMemoryWebSessionStore(),
+		WebStepUpRedirectURL: "https://idp.example.com/oauth/authorize",
+		WebStepUpHMACSecret:  "step-up-hmac-secret-0123456789",
+		Authenticator: missionFnAuth{fn: func(_ context.Context, _ *http.Request) (auth.Principal, error) {
+			return auth.Principal{
+				ID:          "alice@example.com",
+				Email:       "alice@example.com",
+				Kind:        currentKind,
+				Channel:     currentChannel,
+				AuthTime:    currentAuthTime,
+				AMR:         []string{"hwk"},
+				GlobalRoles: []string{"engineer"},
+			}, nil
+		}},
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+
+	initChallenge := func() string {
+		req := httptest.NewRequest(http.MethodPost, "/auth/web/step-up", strings.NewReader(`{"returnTo":"/ui/inbox","amr":"passkey"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Origin", "https://studio.example.com")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 initiating step-up, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Nonce string `json:"nonce"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.Nonce
+	}
+
+	// Same-second Unix auth_time (truncated to time.Second) must pass callback.
+	sameSecNonce := initChallenge()
+	currentAuthTime = time.Now().UTC().Truncate(time.Second)
+	cbSame := httptest.NewRecorder()
+	mux.ServeHTTP(cbSame, httptest.NewRequest(http.MethodGet, "/auth/web/step-up/callback?nonce="+sameSecNonce, nil))
+	if cbSame.Code != http.StatusOK {
+		t.Fatalf("expected 200 for same-second auth_time, got %d body=%s", cbSame.Code, cbSame.Body.String())
+	}
+
+	// Non-human / ChannelAgentOBO callback must fail closed with 403.
+	agentNonce := initChallenge()
+	currentKind = auth.PrincipalService
+	currentChannel = auth.ChannelAgentOBO
+	cbAgent := httptest.NewRecorder()
+	mux.ServeHTTP(cbAgent, httptest.NewRequest(http.MethodGet, "/auth/web/step-up/callback?nonce="+agentNonce, nil))
+	if cbAgent.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for AgentOBO step-up callback, got %d", cbAgent.Code)
+	}
+}
+
 func jsonQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
