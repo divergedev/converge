@@ -195,3 +195,93 @@ func TestCLI_EvalCompare(t *testing.T) {
 		t.Fatalf("expected exit 1 with --fail-on-regression, got %d out=%s err=%q", code, out.String(), errBuf.String())
 	}
 }
+
+func TestCLI_EvalTaxonomy(t *testing.T) {
+	tmp := t.TempDir()
+	samplesPath := filepath.Join(tmp, "samples.json")
+	secretToken := "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	samples := []eval.FailureSample{
+		{RunID: "r1", ErrorSignature: "timeout|line1\nline2"},
+		{RunID: "r2", ErrorSignature: "timeout|line1\nline2"},
+		{RunID: "r3", ErrorSignature: "connection reset by peer"},
+		{RunID: "r4", ErrorSignature: "token=" + secretToken},
+		{RunID: "r5", ErrorSignature: "assert failed expected 2 got 3"},
+	}
+	data, err := json.Marshal(samples)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(samplesPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"eval", "taxonomy"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on missing --input, got %d", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "taxonomy", "--input", samplesPath, "extra"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on positional arg, got %d", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "taxonomy", "--input", samplesPath, "--top", "-1"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on negative --top, got %d", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "taxonomy", "--input", samplesPath, "--format", "xml"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on invalid --format, got %d", code)
+	}
+
+	// Markdown happy path with pipe/newline escaping and DLP redaction.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "taxonomy", "--input", samplesPath, "--top", "1"}, &out, &errBuf); code != 0 {
+		t.Fatalf("expected exit 0 for eval taxonomy markdown, got %d err=%q", code, errBuf.String())
+	}
+	md := out.String()
+	if !strings.Contains(md, "| Bucket | Count | Share | Top Signatures | Recommendation |") {
+		t.Fatalf("missing markdown table header:\n%s", md)
+	}
+	if strings.Contains(md, secretToken) {
+		t.Fatalf("DLP secret leaked in taxonomy markdown:\n%s", md)
+	}
+	if !strings.Contains(md, `timeout\|line1 line2`) {
+		t.Fatalf("expected escaped pipe and collapsed newline in markdown:\n%s", md)
+	}
+
+	// JSON happy path + --top limit.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "taxonomy", "--input", samplesPath, "--top", "1", "--format", "json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("expected exit 0 for eval taxonomy json, got %d err=%q", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), secretToken) {
+		t.Fatalf("DLP secret leaked in taxonomy json:\n%s", out.String())
+	}
+	var report eval.FailureTaxonomyReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("decode taxonomy JSON: %v\nout=%s", err, out.String())
+	}
+	if report.TotalSamples != len(samples) {
+		t.Fatalf("TotalSamples = %d, want %d", report.TotalSamples, len(samples))
+	}
+	for _, b := range report.Buckets {
+		if len(b.TopSignatures) > 1 {
+			t.Fatalf("bucket %s exceeded --top 1: %+v", b.Bucket, b.TopSignatures)
+		}
+	}
+
+	// Write error propagation for both formats.
+	for _, format := range []string{"markdown", "json"} {
+		errBuf.Reset()
+		if code := run([]string{"eval", "taxonomy", "--input", samplesPath, "--format", format}, errWriter{}, &errBuf); code != 1 {
+			t.Fatalf("expected exit 1 on write error (%s), got %d err=%q", format, code, errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "broken pipe") {
+			t.Fatalf("expected broken pipe on stderr (%s), got %q", format, errBuf.String())
+		}
+	}
+}
