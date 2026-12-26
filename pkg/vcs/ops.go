@@ -37,6 +37,12 @@ type StickyCommenter = converge.StickyCommenter
 // LabelAdder appends labels onto an existing pull/merge request without removing existing labels.
 type LabelAdder = converge.LabelAdder
 
+// LabelRemover removes specific labels from an existing pull/merge request.
+type LabelRemover = converge.LabelRemover
+
+// IssueUpserter updates an open issue whose body contains marker or creates a new one.
+type IssueUpserter = converge.IssueUpserter
+
 // ChangeApprover submits an approval bound to headSHA on a pull/merge request.
 type ChangeApprover = converge.ChangeApprover
 
@@ -429,6 +435,96 @@ func (g *GitLabProvider) AddLabels(ctx context.Context, repoPath, changeID strin
 	return doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, endpoint, g.headers(), map[string]string{
 		"add_labels": strings.Join(clean, ","),
 	}, nil)
+}
+
+// RemoveLabels removes specific labels from a GitLab merge request without disturbing other labels.
+func (g *GitLabProvider) RemoveLabels(ctx context.Context, repoPath, changeID string, labels []string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
+	clean := cleanLabels(labels)
+	if len(clean) == 0 {
+		return nil
+	}
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
+	return doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, endpoint, g.headers(), map[string]string{
+		"remove_labels": strings.Join(clean, ","),
+	}, nil)
+}
+
+// UpsertIssue updates an open GitLab issue whose description contains marker or creates a new one.
+func (g *GitLabProvider) UpsertIssue(ctx context.Context, repoPath, marker, title, body string, labels []string) (string, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return "", err
+	}
+	mk := strings.TrimSpace(marker)
+	if mk == "" {
+		return "", errors.New("issue marker is required")
+	}
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return "", errors.New("issue title is required")
+	}
+	b := strings.TrimSpace(body)
+	if !strings.Contains(b, mk) {
+		b = mk + "\n" + b
+	}
+	clean := cleanLabels(labels)
+	q := url.Values{}
+	q.Set("state", "opened")
+	q.Set("per_page", "100")
+	if len(clean) > 0 {
+		q.Set("labels", strings.Join(clean, ","))
+	}
+	listURL := g.projectAPI(repoPath, "/issues?"+q.Encode())
+	var existing []struct {
+		IID         int    `json:"iid"`
+		Description string `json:"description"`
+		WebURL      string `json:"web_url"`
+	}
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, listURL, g.headers(), nil, &existing); err != nil {
+		return "", err
+	}
+	for _, iss := range existing {
+		if strings.Contains(iss.Description, mk) {
+			payload := map[string]any{
+				"title":       t,
+				"description": b,
+			}
+			if len(clean) > 0 {
+				payload["labels"] = strings.Join(clean, ",")
+			}
+			var updated struct {
+				WebURL string `json:"web_url"`
+			}
+			updURL := g.projectAPI(repoPath, "/issues/"+strconv.Itoa(iss.IID))
+			if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, updURL, g.headers(), payload, &updated); err != nil {
+				return "", err
+			}
+			if updated.WebURL != "" {
+				return updated.WebURL, nil
+			}
+			return iss.WebURL, nil
+		}
+	}
+	payload := map[string]any{
+		"title":       t,
+		"description": b,
+	}
+	if len(clean) > 0 {
+		payload["labels"] = strings.Join(clean, ",")
+	}
+	var created struct {
+		WebURL string `json:"web_url"`
+	}
+	createURL := g.projectAPI(repoPath, "/issues")
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPost, createURL, g.headers(), payload, &created); err != nil {
+		return "", err
+	}
+	return created.WebURL, nil
 }
 
 // GetChangeCommits returns deduplicated canonical commit author identifiers for a GitLab MR.
@@ -972,6 +1068,102 @@ func (g *GitHubProvider) AddLabels(ctx context.Context, repoPath, changeID strin
 	return doJSONRequest(ctx, g.client, "github", http.MethodPost, endpoint, g.headers(), map[string][]string{
 		"labels": clean,
 	}, nil)
+}
+
+// RemoveLabels removes specific labels from a GitHub pull request, ignoring labels that are already absent (404).
+func (g *GitHubProvider) RemoveLabels(ctx context.Context, repoPath, changeID string, labels []string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
+	for _, label := range cleanLabels(labels) {
+		endpoint := g.repoAPI(repoPath, "/issues/"+url.PathEscape(changeID)+"/labels/"+url.PathEscape(label))
+		if err := doJSONRequest(ctx, g.client, "github", http.MethodDelete, endpoint, g.headers(), nil, nil); err != nil {
+			if isHTTPStatus(err, http.StatusNotFound) {
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// UpsertIssue updates an open GitHub issue whose body contains marker or creates a new one.
+func (g *GitHubProvider) UpsertIssue(ctx context.Context, repoPath, marker, title, body string, labels []string) (string, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return "", err
+	}
+	mk := strings.TrimSpace(marker)
+	if mk == "" {
+		return "", errors.New("issue marker is required")
+	}
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return "", errors.New("issue title is required")
+	}
+	b := strings.TrimSpace(body)
+	if !strings.Contains(b, mk) {
+		b = mk + "\n" + b
+	}
+	clean := cleanLabels(labels)
+	q := url.Values{}
+	q.Set("state", "open")
+	q.Set("per_page", "100")
+	if len(clean) > 0 {
+		q.Set("labels", strings.Join(clean, ","))
+	}
+	listURL := g.repoAPI(repoPath, "/issues?"+q.Encode())
+	var existing []struct {
+		Number      int       `json:"number"`
+		Body        string    `json:"body"`
+		HTMLURL     string    `json:"html_url"`
+		PullRequest *struct{} `json:"pull_request,omitempty"`
+	}
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, listURL, g.headers(), nil, &existing); err != nil {
+		return "", err
+	}
+	for _, iss := range existing {
+		if iss.PullRequest != nil {
+			continue
+		}
+		if strings.Contains(iss.Body, mk) {
+			payload := map[string]any{
+				"title": t,
+				"body":  b,
+			}
+			if len(clean) > 0 {
+				payload["labels"] = clean
+			}
+			var updated struct {
+				HTMLURL string `json:"html_url"`
+			}
+			patchURL := g.repoAPI(repoPath, "/issues/"+strconv.Itoa(iss.Number))
+			if err := doJSONRequest(ctx, g.client, "github", http.MethodPatch, patchURL, g.headers(), payload, &updated); err != nil {
+				return "", err
+			}
+			if updated.HTMLURL != "" {
+				return updated.HTMLURL, nil
+			}
+			return iss.HTMLURL, nil
+		}
+	}
+	payload := map[string]any{
+		"title": t,
+		"body":  b,
+	}
+	if len(clean) > 0 {
+		payload["labels"] = clean
+	}
+	var created struct {
+		HTMLURL string `json:"html_url"`
+	}
+	createURL := g.repoAPI(repoPath, "/issues")
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodPost, createURL, g.headers(), payload, &created); err != nil {
+		return "", err
+	}
+	return created.HTMLURL, nil
 }
 
 // GetChangeCommits returns deduplicated canonical commit author identifiers for a GitHub PR.

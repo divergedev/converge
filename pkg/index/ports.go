@@ -58,3 +58,11 @@ type PushDeviceStore interface {
 	DeletePushDeviceByToken(ctx context.Context, principalID, dataRegion, pushToken string) (bool, error)
 	ListPushDevices(ctx context.Context, principalID, dataRegion string) ([]PushDeviceRecord, error)
 }
+
+// DigestDeliveryStore persists per-(data_region, sink_key, repo_path, change_id) escalation digest checkpoints
+// so repeated sweeps deduplicate unchanged escalations while tracking first_notified_at for SLA reminders.
+type DigestDeliveryStore interface {
+	ListDigestDeliveries(ctx context.Context, dataRegion string) ([]DigestDeliveryRecord, error)
+	UpsertDigestDeliveries(ctx context.Context, records []DigestDeliveryRecord) error
+	DeleteDigestDeliveriesBefore(ctx context.Context, dataRegion string, cutoff time.Time) (int64, error)
+}

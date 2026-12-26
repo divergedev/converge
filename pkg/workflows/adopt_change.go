@@ -388,6 +388,49 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 	emitTrace("AdoptExternalMR", "PUBLISHED", 0)
 	upsertIndex("PUBLISHED", "", "", nil)
 
+	syncReasonLabels := workflow.GetVersion(ctx, "adopt-escalation-reason-labels", workflow.DefaultVersion, 1) == 1
+	finalizeExternalOutcome := func(outcome, reason string) {
+		if !syncReasonLabels || policy.ExternalShadowMode {
+			return
+		}
+		if prefix := strings.TrimSpace(policy.ExternalEscalationLabelPrefix); prefix != "" {
+			activeLabel := ""
+			if outcome == "ESCALATED" {
+				activeLabel = converge.EscalationReasonLabel(prefix, reason)
+			}
+			_ = workflow.ExecuteActivity(vcsCtx, actRef.SyncChangeReasonLabels, activities.SyncChangeReasonLabelsRequest{
+				RepoPath:      in.RepoPath,
+				ChangeID:      in.ChangeID,
+				Prefix:        prefix,
+				CurrentLabels: in.Labels,
+				ActiveLabel:   activeLabel,
+			}).Get(vcsCtx, nil)
+		}
+		_ = workflow.ExecuteActivity(shortCtx, actRef.RecordExternalOutcomeMetric, activities.RecordExternalOutcomeRequest{
+			Outcome: outcome,
+			Reason:  reason,
+		}).Get(shortCtx, nil)
+		if outcome == "ESCALATED" && in.Order.Priority == converge.PriorityP0Security {
+			team := strings.TrimSpace(in.Order.Team)
+			if team == "" {
+				team = strings.TrimSpace(policy.Team)
+			}
+			_ = workflow.ExecuteActivity(shortCtx, actRef.SendImmediateEscalation, activities.ImmediateEscalationRequest{
+				WorkflowID: wfID,
+				DataRegion: in.Order.DataRegion,
+				Team:       team,
+				RepoPath:   in.RepoPath,
+				ChangeID:   in.ChangeID,
+				ChangeURL:  in.WebURL,
+				HeadSHA:    headSHA,
+				Origin:     string(converge.OriginExternal),
+				Priority:   fmt.Sprintf("%d", in.Order.Priority),
+				ReasonCode: reason,
+				Timestamp:  workflow.Now(ctx).UTC(),
+			}).Get(shortCtx, nil)
+		}
+	}
+
 	if !policy.ExternalShadowMode {
 		managedLabel := strings.TrimSpace(policy.ExternalManagedLabel)
 		if managedLabel == "" {
@@ -651,6 +694,7 @@ adoptLoop:
 			postReceipt("ESCALATED", reason, proof.Results)
 			upsertIndex("ESCALATED", "ESCALATED", reason, verRes.ReevaluateAfter)
 			archiveAudit("ESCALATED", reason, proof)
+			finalizeExternalOutcome("ESCALATED", reason)
 			return AdoptChangeResult{
 				RunID:           runID,
 				RepoPath:        in.RepoPath,
@@ -673,6 +717,7 @@ adoptLoop:
 			postReceipt("ESCALATED", reason, proof.Results)
 			upsertIndex("ESCALATED", "ESCALATED", "ci_failed", verRes.ReevaluateAfter)
 			archiveAudit("ESCALATED", "ci_failed", proof)
+			finalizeExternalOutcome("ESCALATED", "ci_failed")
 			return AdoptChangeResult{
 				RunID:           runID,
 				RepoPath:        in.RepoPath,
@@ -769,6 +814,7 @@ adoptLoop:
 			postReceipt("ESCALATED", reason, proof.Results)
 			upsertIndex("ESCALATED", "ESCALATED", reason, verRes.ReevaluateAfter)
 			archiveAudit("ESCALATED", reason, proof)
+			finalizeExternalOutcome("ESCALATED", reason)
 			return AdoptChangeResult{
 				RunID:           runID,
 				RepoPath:        in.RepoPath,
@@ -866,6 +912,7 @@ adoptLoop:
 				postReceipt("ESCALATED", reason, proof.Results)
 				upsertIndex("ESCALATED", "ESCALATED", reason, verRes.ReevaluateAfter)
 				archiveAudit("ESCALATED", reason, proof)
+				finalizeExternalOutcome("ESCALATED", reason)
 				return AdoptChangeResult{
 					RunID:           runID,
 					RepoPath:        in.RepoPath,
@@ -882,6 +929,7 @@ adoptLoop:
 			postReceipt("ESCALATED", decision.Reason, proof.Results)
 			upsertIndex("ESCALATED", "ESCALATED", decision.Reason, verRes.ReevaluateAfter)
 			archiveAudit("ESCALATED", decision.Reason, proof)
+			finalizeExternalOutcome("ESCALATED", decision.Reason)
 			return AdoptChangeResult{
 				RunID:           runID,
 				RepoPath:        in.RepoPath,
@@ -906,6 +954,7 @@ adoptLoop:
 			postReceipt("ESCALATED", reason, proof.Results)
 			upsertIndex("ESCALATED", "ESCALATED", "approve_failed", nil)
 			archiveAudit("ESCALATED", reason, proof)
+			finalizeExternalOutcome("ESCALATED", "approve_failed")
 			return AdoptChangeResult{
 				RunID:    runID,
 				RepoPath: in.RepoPath,
@@ -935,6 +984,7 @@ adoptLoop:
 			postReceipt("ESCALATED", reason, proof.Results)
 			upsertIndex("ESCALATED", "ESCALATED", reason, nil)
 			archiveAudit("ESCALATED", reason, proof)
+			finalizeExternalOutcome("ESCALATED", reason)
 			return AdoptChangeResult{
 				RunID:    runID,
 				RepoPath: in.RepoPath,
@@ -979,6 +1029,7 @@ adoptLoop:
 			postReceipt("ESCALATED", reason, proof.Results)
 			upsertIndex("ESCALATED", "ESCALATED", reason, nil)
 			archiveAudit("ESCALATED", reason, proof)
+			finalizeExternalOutcome("ESCALATED", reason)
 			return AdoptChangeResult{
 				RunID:    runID,
 				RepoPath: in.RepoPath,
@@ -1010,6 +1061,7 @@ adoptLoop:
 			postReceipt("ESCALATED", why, proof.Results)
 			upsertIndex("ESCALATED", "ESCALATED", why, nil)
 			archiveAudit("ESCALATED", why, proof)
+			finalizeExternalOutcome("ESCALATED", why)
 			return AdoptChangeResult{
 				RunID:    runID,
 				RepoPath: in.RepoPath,
@@ -1045,6 +1097,7 @@ adoptLoop:
 			postReceipt("ESCALATED", finalDecision.Reason, proof.Results)
 			upsertIndex("ESCALATED", "ESCALATED", finalDecision.Reason, verRes.ReevaluateAfter)
 			archiveAudit("ESCALATED", finalDecision.Reason, proof)
+			finalizeExternalOutcome("ESCALATED", finalDecision.Reason)
 			return AdoptChangeResult{
 				RunID:           runID,
 				RepoPath:        in.RepoPath,
@@ -1070,6 +1123,7 @@ adoptLoop:
 			postReceipt("ESCALATED", reason, proof.Results)
 			upsertIndex("ESCALATED", "ESCALATED", reason, nil)
 			archiveAudit("ESCALATED", reason, proof)
+			finalizeExternalOutcome("ESCALATED", reason)
 			return AdoptChangeResult{
 				RunID:    runID,
 				RepoPath: in.RepoPath,
@@ -1086,6 +1140,7 @@ adoptLoop:
 		postReceipt("MERGED", "allowed", proof.Results)
 		upsertIndex("MERGED", "MERGED", "allowed", nil)
 		archiveAudit("MERGED", "allowed", proof)
+		finalizeExternalOutcome("MERGED", "allowed")
 		return AdoptChangeResult{
 			RunID:    runID,
 			RepoPath: in.RepoPath,

@@ -178,6 +178,8 @@ type Activities struct {
 	MissionIndex             index.MissionIndex
 	MissionStream            index.MissionStreamBroker
 	Milestones               MilestoneNotifier
+	EscalationDigest         EscalationDigestRunner
+	ImmediateEscalation      ImmediateEscalationSender
 	SandboxPoolSelector      converge.SandboxPoolSelector
 	TeamWIPCapResolver       converge.TeamWIPCapResolver
 	TrainLifecycleHook       converge.TrainLifecycleHook
@@ -193,6 +195,10 @@ type Activities struct {
 	OnShadowDecision         func(outcome string)
 	OnShadowCalibration      func(classification string)
 	OnVerifierOutcome        func(verifier, outcome string, durSec float64)
+	OnExternalRunOutcome     func(outcome, reason string)
+	OnExternalTriageComplete func(scanned, started, deferred int)
+	OnEscalatedReposSnapshot func(counts map[string]int)
+	OnDigestDelivery         func(sink, outcome string)
 	SandboxHeartbeatInterval time.Duration
 }
 

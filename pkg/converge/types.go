@@ -62,21 +62,98 @@ type ExternalAuthorRule struct {
 
 // RepoPolicy defines per-repository automation and merge thresholds resolved via PolicyLoader.
 type RepoPolicy struct {
-	RepoPath                 string
-	HighAssuranceExcluded    bool
-	AllowAutoMerge           bool
-	AllowLLMAutoMerge        bool
-	MinConfidence            int
-	SandboxPreverifyCmd      string
-	AutoEscalateOnStuck      bool
-	ArchiveMode              string // "" | "linear" | "explore_then_refine" | "criterion_repair"
-	MaxParallelBuilders      int
-	AllowExternalAutoMerge   bool
-	ExternalShadowMode       bool
-	AllowedExternalAuthors   []ExternalAuthorRule
-	RequiredCriteria         []string
-	ExternalRequiredCriteria []string
-	ExternalManagedLabel     string
+	RepoPath                      string
+	Team                          string
+	HighAssuranceExcluded         bool
+	AllowAutoMerge                bool
+	AllowLLMAutoMerge             bool
+	MinConfidence                 int
+	SandboxPreverifyCmd           string
+	AutoEscalateOnStuck           bool
+	ArchiveMode                   string // "" | "linear" | "explore_then_refine" | "criterion_repair"
+	MaxParallelBuilders           int
+	AllowExternalAutoMerge        bool
+	ExternalShadowMode            bool
+	AllowedExternalAuthors        []ExternalAuthorRule
+	RequiredCriteria              []string
+	ExternalRequiredCriteria      []string
+	ExternalManagedLabel          string
+	ExternalEscalationLabelPrefix string
+}
+
+// NormalizeEscalationReason maps arbitrary reason codes into a bounded low-cardinality
+// token safe for Prometheus metric labels and routing rules.
+func NormalizeEscalationReason(reasonCode string) string {
+	r := strings.ToLower(strings.TrimSpace(reasonCode))
+	switch {
+	case r == "ci_failed" || r == "ci_failed_human_takeover":
+		return "ci_failed"
+	case r == "ci_timeout":
+		return "ci_timeout"
+	case r == "not_mergeable:not_approved" || strings.HasPrefix(r, "approve_failed"):
+		return "not_approved"
+	case strings.HasPrefix(r, "not_mergeable:"):
+		return "not_mergeable"
+	case r == "touched_protected_paths":
+		return "protected_path"
+	case r == "rebase_conflict":
+		return "rebase_conflict"
+	case r == "unproven_criterion:ci_monotonic":
+		return "ci_monotonic"
+	case r == "unproven_criterion:supply_chain_cooldown":
+		return "cooldown"
+	case strings.HasPrefix(r, "unproven_criterion:"):
+		return "unproven"
+	case strings.HasPrefix(r, "confidence_below_threshold"):
+		return "low_confidence"
+	case r == "human_review_required":
+		return "human_review"
+	case r == "auto_merge_paused" || r == "factory_paused":
+		return "paused"
+	case r == "prerequisite_mr_pending":
+		return "prerequisite_pending"
+	default:
+		return "other"
+	}
+}
+
+// EscalationReasonLabel returns the forge label for an escalation reason under prefix
+// (for example, "converge::ci-failed"). An empty prefix disables labeling.
+func EscalationReasonLabel(prefix, reasonCode string) string {
+	p := strings.TrimSpace(prefix)
+	if p == "" {
+		return ""
+	}
+	switch NormalizeEscalationReason(reasonCode) {
+	case "ci_failed":
+		return p + "ci-failed"
+	case "ci_timeout":
+		return p + "ci-timeout"
+	case "not_approved":
+		return p + "needs-approval"
+	case "not_mergeable":
+		return p + "not-mergeable"
+	case "protected_path":
+		return p + "protected-path"
+	case "rebase_conflict":
+		return p + "rebase-conflict"
+	case "ci_monotonic":
+		return p + "ci-monotonic"
+	case "cooldown":
+		return p + "cooldown"
+	case "unproven":
+		return p + "unproven"
+	case "low_confidence":
+		return p + "low-confidence"
+	case "human_review":
+		return p + "human-review"
+	case "paused":
+		return p + "paused"
+	case "prerequisite_pending":
+		return p + "deferred"
+	default:
+		return p + "escalated"
+	}
 }
 
 // ValidateSandboxPreverifyCmd enforces that an optional in-sandbox pre-verify command

@@ -29,6 +29,8 @@ var (
 	_ ChangeCommenter      = (*DualIdentityProvider)(nil)
 	_ StickyCommenter      = (*DualIdentityProvider)(nil)
 	_ LabelAdder           = (*DualIdentityProvider)(nil)
+	_ LabelRemover         = (*DualIdentityProvider)(nil)
+	_ IssueUpserter        = (*DualIdentityProvider)(nil)
 	_ ChangeApprover       = (*DualIdentityProvider)(nil)
 	_ MergeReadinessPoller = (*DualIdentityProvider)(nil)
 	_ CASRebaser           = (*DualIdentityProvider)(nil)
@@ -107,6 +109,24 @@ func (p *DualIdentityProvider) AddLabels(ctx context.Context, repoPath, changeID
 		return errors.New("vcs/dual: publisher provider does not implement LabelAdder")
 	}
 	return l.AddLabels(ctx, repoPath, changeID, labels)
+}
+
+// RemoveLabels delegates label removals strictly to the publisher identity.
+func (p *DualIdentityProvider) RemoveLabels(ctx context.Context, repoPath, changeID string, labels []string) error {
+	l, ok := p.publisher.(LabelRemover)
+	if !ok {
+		return errors.New("vcs/dual: publisher provider does not implement LabelRemover")
+	}
+	return l.RemoveLabels(ctx, repoPath, changeID, labels)
+}
+
+// UpsertIssue delegates issue creation/updates strictly to the publisher identity.
+func (p *DualIdentityProvider) UpsertIssue(ctx context.Context, repoPath, marker, title, body string, labels []string) (string, error) {
+	u, ok := p.publisher.(IssueUpserter)
+	if !ok {
+		return "", errors.New("vcs/dual: publisher provider does not implement IssueUpserter")
+	}
+	return u.UpsertIssue(ctx, repoPath, marker, title, body, labels)
 }
 
 // ApproveChange delegates change approvals strictly to the merger identity.

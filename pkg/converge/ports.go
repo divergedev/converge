@@ -199,6 +199,16 @@ type LabelAdder interface {
 	AddLabels(ctx context.Context, repoPath, changeID string, labels []string) error
 }
 
+// LabelRemover removes specific labels from an existing pull/merge request.
+type LabelRemover interface {
+	RemoveLabels(ctx context.Context, repoPath, changeID string, labels []string) error
+}
+
+// IssueUpserter updates an open issue whose body contains marker or creates a new one.
+type IssueUpserter interface {
+	UpsertIssue(ctx context.Context, repoPath, marker, title, body string, labels []string) (issueURL string, err error)
+}
+
 // ChangeApprover submits an approval bound to headSHA on a pull/merge request.
 type ChangeApprover interface {
 	ApproveChange(ctx context.Context, repoPath, changeID, headSHA string) error
