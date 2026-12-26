@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/divergedev/converge/internal/dlptext"
 )
@@ -271,8 +272,16 @@ func containsWord(s, word string) bool {
 		}
 		pos := start + idx
 		end := pos + len(word)
-		leftOK := pos == 0 || !isWordChar(rune(s[pos-1]))
-		rightOK := end == len(s) || !isWordChar(rune(s[end]))
+		leftOK := pos == 0
+		if !leftOK {
+			r, _ := utf8.DecodeLastRuneInString(s[:pos])
+			leftOK = !isWordChar(r)
+		}
+		rightOK := end == len(s)
+		if !rightOK {
+			r, _ := utf8.DecodeRuneInString(s[end:])
+			rightOK = !isWordChar(r)
+		}
 		if leftOK && rightOK {
 			return true
 		}

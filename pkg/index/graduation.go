@@ -6,6 +6,7 @@ package index
 import (
 	"errors"
 	"fmt"
+	"html"
 	"slices"
 	"sort"
 	"strings"
@@ -72,6 +73,12 @@ func BuildGraduationProposal(candidates []FailureMemory, dataRegion, repoScope s
 		return GraduationProposal{}, fmt.Errorf("%w: dataRegion is required", ErrInvalidFailureMemory)
 	}
 	scope := strings.TrimSpace(repoScope)
+	if hits := dlp.CheckText(region); len(hits) > 0 {
+		return GraduationProposal{}, fmt.Errorf("%w: %s", ErrFailureMemoryDLPViolation, strings.Join(hits, ","))
+	}
+	if hits := dlp.CheckText(scope); len(hits) > 0 {
+		return GraduationProposal{}, fmt.Errorf("%w: %s", ErrFailureMemoryDLPViolation, strings.Join(hits, ","))
+	}
 	if minPreventedRetries <= 0 {
 		minPreventedRetries = DefaultMinGraduationPreventedRetries
 	}
@@ -80,7 +87,7 @@ func BuildGraduationProposal(candidates []FailureMemory, dataRegion, repoScope s
 	for _, cand := range candidates {
 		candRegion := strings.ToLower(strings.TrimSpace(cand.DataRegion))
 		if candRegion == "" || candRegion != region {
-			return GraduationProposal{}, fmt.Errorf("%w: expected region %q, got %q", ErrCrossRegionMismatch, region, candRegion)
+			return GraduationProposal{}, fmt.Errorf("%w: candidate region does not match requested region", ErrCrossRegionMismatch)
 		}
 		if cand.PreventedRetries < minPreventedRetries {
 			continue
@@ -96,13 +103,32 @@ func BuildGraduationProposal(candidates []FailureMemory, dataRegion, repoScope s
 	}
 
 	sort.Slice(eligible, func(i, j int) bool {
-		if eligible[i].PreventedRetries != eligible[j].PreventedRetries {
-			return eligible[i].PreventedRetries > eligible[j].PreventedRetries
+		a, b := eligible[i], eligible[j]
+		if a.PreventedRetries != b.PreventedRetries {
+			return a.PreventedRetries > b.PreventedRetries
 		}
-		if eligible[i].ToolName != eligible[j].ToolName {
-			return eligible[i].ToolName < eligible[j].ToolName
+		if a.ToolName != b.ToolName {
+			return a.ToolName < b.ToolName
 		}
-		return eligible[i].MemoryID < eligible[j].MemoryID
+		if a.MemoryID != b.MemoryID {
+			return a.MemoryID < b.MemoryID
+		}
+		if a.RepoScope != b.RepoScope {
+			return a.RepoScope < b.RepoScope
+		}
+		if a.ErrorSignature != b.ErrorSignature {
+			return a.ErrorSignature < b.ErrorSignature
+		}
+		if a.VerifiedFixHint != b.VerifiedFixHint {
+			return a.VerifiedFixHint < b.VerifiedFixHint
+		}
+		if a.LockfileMajorHash != b.LockfileMajorHash {
+			return a.LockfileMajorHash < b.LockfileMajorHash
+		}
+		if a.NormalizedErrHash != b.NormalizedErrHash {
+			return a.NormalizedErrHash < b.NormalizedErrHash
+		}
+		return strings.Join(a.ProvenanceRunIDs, ",") < strings.Join(b.ProvenanceRunIDs, ",")
 	})
 
 	md, truncated := renderGraduationMarkdown(region, scope, minPreventedRetries, eligible)
@@ -204,7 +230,7 @@ func validateAndScrubGoldenExemplar(e GoldenExemplar, expectedRegion string) (Go
 	}
 
 	if e.DataRegion == "" || e.DataRegion != expectedRegion {
-		return GoldenExemplar{}, fmt.Errorf("%w: expected region %q, got %q", ErrCrossRegionMismatch, expectedRegion, e.DataRegion)
+		return GoldenExemplar{}, fmt.Errorf("%w: exemplar region does not match requested region", ErrCrossRegionMismatch)
 	}
 	if e.ExemplarID == "" {
 		return GoldenExemplar{}, fmt.Errorf("%w: exemplarId is required", ErrInvalidGoldenExemplar)
@@ -244,10 +270,10 @@ func validateAndScrubGoldenExemplar(e GoldenExemplar, expectedRegion string) (Go
 
 func sanitizeExemplarDelimiter(s string) string {
 	r := strings.NewReplacer(
-		"</golden_exemplars", "<\\/golden_exemplars",
-		"<golden_exemplars", "\\<golden_exemplars",
-		"</exemplar", "<\\/exemplar",
-		"<exemplar", "\\<exemplar",
+		"</golden_exemplars", "&lt;/golden_exemplars",
+		"<golden_exemplars", "&lt;golden_exemplars",
+		"</exemplar", "&lt;/exemplar",
+		"<exemplar", "&lt;exemplar",
 	)
 	return r.Replace(strings.TrimSpace(s))
 }
@@ -274,7 +300,7 @@ func DistillGoldenExemplars(entries []GoldenExemplar, dataRegion, repoScope stri
 	for _, entry := range entries {
 		entryRegion := strings.ToLower(strings.TrimSpace(entry.DataRegion))
 		if entryRegion == "" || entryRegion != region {
-			return "", fmt.Errorf("%w: expected region %q, got %q", ErrCrossRegionMismatch, region, entryRegion)
+			return "", fmt.Errorf("%w: exemplar region does not match requested region", ErrCrossRegionMismatch)
 		}
 		if scope != "" && strings.TrimSpace(entry.RepoScope) != scope {
 			continue
@@ -291,13 +317,26 @@ func DistillGoldenExemplars(entries []GoldenExemplar, dataRegion, repoScope stri
 	}
 
 	sort.Slice(eligible, func(i, j int) bool {
-		if eligible[i].SuccessCount != eligible[j].SuccessCount {
-			return eligible[i].SuccessCount > eligible[j].SuccessCount
+		a, b := eligible[i], eligible[j]
+		if a.SuccessCount != b.SuccessCount {
+			return a.SuccessCount > b.SuccessCount
 		}
-		if !eligible[i].UpdatedAt.Equal(eligible[j].UpdatedAt) {
-			return eligible[i].UpdatedAt.After(eligible[j].UpdatedAt)
+		if !a.UpdatedAt.Equal(b.UpdatedAt) {
+			return a.UpdatedAt.After(b.UpdatedAt)
 		}
-		return eligible[i].ExemplarID < eligible[j].ExemplarID
+		if a.ExemplarID != b.ExemplarID {
+			return a.ExemplarID < b.ExemplarID
+		}
+		if a.RepoScope != b.RepoScope {
+			return a.RepoScope < b.RepoScope
+		}
+		if a.TaskKind != b.TaskKind {
+			return a.TaskKind < b.TaskKind
+		}
+		if a.DiffPattern != b.DiffPattern {
+			return a.DiffPattern < b.DiffPattern
+		}
+		return a.VerificationSummary < b.VerificationSummary
 	})
 
 	const (
@@ -313,10 +352,10 @@ func DistillGoldenExemplars(entries []GoldenExemplar, dataRegion, repoScope stri
 	bodyRunes := 0
 	for _, e := range eligible {
 		block := fmt.Sprintf(
-			"<exemplar id=%q scope=%q task_kind=%q successes=\"%d\">\ndiff_pattern: %s\nverification: %s\n</exemplar>",
-			sanitizeExemplarDelimiter(e.ExemplarID),
-			sanitizeExemplarDelimiter(e.RepoScope),
-			sanitizeExemplarDelimiter(e.TaskKind),
+			"<exemplar id=\"%s\" scope=\"%s\" task_kind=\"%s\" successes=\"%d\">\ndiff_pattern: %s\nverification: %s\n</exemplar>",
+			html.EscapeString(sanitizeExemplarDelimiter(e.ExemplarID)),
+			html.EscapeString(sanitizeExemplarDelimiter(e.RepoScope)),
+			html.EscapeString(sanitizeExemplarDelimiter(e.TaskKind)),
 			e.SuccessCount,
 			sanitizeExemplarDelimiter(e.DiffPattern),
 			sanitizeExemplarDelimiter(e.VerificationSummary),

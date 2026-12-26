@@ -206,3 +206,16 @@ func TestBuildFailureTaxonomy_CountsPercentagesOrderAndDLPRedaction(t *testing.T
 		{Signature: "[REDACTED: pii_email_pattern,secret_token_pattern]", Count: 1},
 	}, singleReport.Buckets[3].TopSignatures)
 }
+
+func TestClassifyFailure_UnicodeWordBoundaries(t *testing.T) {
+	// Em dash is Unicode punctuation, not a word character: "503—upstream" must match 503.
+	require.Equal(t, FailureBucketToolEnvFlake, ClassifyFailure(FailureSample{
+		RunID:          "u1",
+		ErrorSignature: "503\u2014upstream gateway timeout",
+	}))
+	// Accented letter adjacent to "503" is a word character: "café503" must NOT match standalone 503.
+	require.Equal(t, FailureBucketModelReasoningError, ClassifyFailure(FailureSample{
+		RunID:          "u2",
+		ErrorSignature: "café503",
+	}))
+}
