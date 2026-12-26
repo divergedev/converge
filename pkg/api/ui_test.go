@@ -203,6 +203,7 @@ func TestUIHandler_ExpoUniversalLayoutAndSPARoutes(t *testing.T) {
 		"/missions",
 		"/missions/m-123",
 		"/runs/wf-456",
+		"/incidents/inc-789",
 		"/floor",
 		"/catalog",
 		"/ops",

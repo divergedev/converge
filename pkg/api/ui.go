@@ -55,7 +55,7 @@ func isAllowedSPARoute(rawPath string) bool {
 	case "/inbox", "/missions", "/floor", "/catalog", "/ops", "/new-task", "/pair":
 		return true
 	}
-	for _, prefix := range []string{"/missions/", "/runs/"} {
+	for _, prefix := range []string{"/missions/", "/runs/", "/incidents/"} {
 		if strings.HasPrefix(trimmed, prefix) {
 			id := strings.TrimPrefix(trimmed, prefix)
 			if id != "" && !strings.ContainsAny(id, "/ \t\r\n") {
