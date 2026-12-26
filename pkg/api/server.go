@@ -160,6 +160,7 @@ type Config struct {
 	ControlFlagsWriter  ControlFlagsWriter
 	CanaryResetter      CanaryResetter
 	AuditVerifier       AuditVerifier
+	ComplianceProvider  ComplianceReporter
 	PushDevices         index.PushDeviceStore
 	DiffReader          DiffReader
 	ArtifactReader      ArtifactReader

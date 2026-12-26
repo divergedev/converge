@@ -4825,6 +4825,470 @@ func (x *ApplyRepoAutonomyActionResponse) GetUpdatedAt() *timestamppb.Timestamp 
 	return nil
 }
 
+type GetCompliancePostureRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetCompliancePostureRequest) Reset() {
+	*x = GetCompliancePostureRequest{}
+	mi := &file_converge_v1_studio_proto_msgTypes[63]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCompliancePostureRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCompliancePostureRequest) ProtoMessage() {}
+
+func (x *GetCompliancePostureRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[63]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCompliancePostureRequest.ProtoReflect.Descriptor instead.
+func (*GetCompliancePostureRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{63}
+}
+
+type ComplianceControlCheck struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Category      string                 `protobuf:"bytes,2,opt,name=category,proto3" json:"category,omitempty"`
+	Required      bool                   `protobuf:"varint,3,opt,name=required,proto3" json:"required,omitempty"`
+	Passed        bool                   `protobuf:"varint,4,opt,name=passed,proto3" json:"passed,omitempty"`
+	Summary       string                 `protobuf:"bytes,5,opt,name=summary,proto3" json:"summary,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ComplianceControlCheck) Reset() {
+	*x = ComplianceControlCheck{}
+	mi := &file_converge_v1_studio_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ComplianceControlCheck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ComplianceControlCheck) ProtoMessage() {}
+
+func (x *ComplianceControlCheck) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ComplianceControlCheck.ProtoReflect.Descriptor instead.
+func (*ComplianceControlCheck) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{64}
+}
+
+func (x *ComplianceControlCheck) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ComplianceControlCheck) GetCategory() string {
+	if x != nil {
+		return x.Category
+	}
+	return ""
+}
+
+func (x *ComplianceControlCheck) GetRequired() bool {
+	if x != nil {
+		return x.Required
+	}
+	return false
+}
+
+func (x *ComplianceControlCheck) GetPassed() bool {
+	if x != nil {
+		return x.Passed
+	}
+	return false
+}
+
+func (x *ComplianceControlCheck) GetSummary() string {
+	if x != nil {
+		return x.Summary
+	}
+	return ""
+}
+
+type GetCompliancePostureResponse struct {
+	state              protoimpl.MessageState    `protogen:"open.v1"`
+	Profile            string                    `protobuf:"bytes,1,opt,name=profile,proto3" json:"profile,omitempty"`
+	OverallPassed      bool                      `protobuf:"varint,2,opt,name=overall_passed,json=overallPassed,proto3" json:"overall_passed,omitempty"`
+	PolicyDigestSha256 string                    `protobuf:"bytes,3,opt,name=policy_digest_sha256,json=policyDigestSha256,proto3" json:"policy_digest_sha256,omitempty"`
+	DataRegion         string                    `protobuf:"bytes,4,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
+	Controls           []*ComplianceControlCheck `protobuf:"bytes,5,rep,name=controls,proto3" json:"controls,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *GetCompliancePostureResponse) Reset() {
+	*x = GetCompliancePostureResponse{}
+	mi := &file_converge_v1_studio_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCompliancePostureResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCompliancePostureResponse) ProtoMessage() {}
+
+func (x *GetCompliancePostureResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCompliancePostureResponse.ProtoReflect.Descriptor instead.
+func (*GetCompliancePostureResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *GetCompliancePostureResponse) GetProfile() string {
+	if x != nil {
+		return x.Profile
+	}
+	return ""
+}
+
+func (x *GetCompliancePostureResponse) GetOverallPassed() bool {
+	if x != nil {
+		return x.OverallPassed
+	}
+	return false
+}
+
+func (x *GetCompliancePostureResponse) GetPolicyDigestSha256() string {
+	if x != nil {
+		return x.PolicyDigestSha256
+	}
+	return ""
+}
+
+func (x *GetCompliancePostureResponse) GetDataRegion() string {
+	if x != nil {
+		return x.DataRegion
+	}
+	return ""
+}
+
+func (x *GetCompliancePostureResponse) GetControls() []*ComplianceControlCheck {
+	if x != nil {
+		return x.Controls
+	}
+	return nil
+}
+
+type ExportComplianceProofRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	StartDate        string                 `protobuf:"bytes,1,opt,name=start_date,json=startDate,proto3" json:"start_date,omitempty"`
+	EndDate          string                 `protobuf:"bytes,2,opt,name=end_date,json=endDate,proto3" json:"end_date,omitempty"`
+	MaxRecordsPerDay int32                  `protobuf:"varint,3,opt,name=max_records_per_day,json=maxRecordsPerDay,proto3" json:"max_records_per_day,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ExportComplianceProofRequest) Reset() {
+	*x = ExportComplianceProofRequest{}
+	mi := &file_converge_v1_studio_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExportComplianceProofRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExportComplianceProofRequest) ProtoMessage() {}
+
+func (x *ExportComplianceProofRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExportComplianceProofRequest.ProtoReflect.Descriptor instead.
+func (*ExportComplianceProofRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *ExportComplianceProofRequest) GetStartDate() string {
+	if x != nil {
+		return x.StartDate
+	}
+	return ""
+}
+
+func (x *ExportComplianceProofRequest) GetEndDate() string {
+	if x != nil {
+		return x.EndDate
+	}
+	return ""
+}
+
+func (x *ExportComplianceProofRequest) GetMaxRecordsPerDay() int32 {
+	if x != nil {
+		return x.MaxRecordsPerDay
+	}
+	return 0
+}
+
+type AuditWindowSummary struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	StartDate        string                 `protobuf:"bytes,1,opt,name=start_date,json=startDate,proto3" json:"start_date,omitempty"`
+	EndDate          string                 `protobuf:"bytes,2,opt,name=end_date,json=endDate,proto3" json:"end_date,omitempty"`
+	DaysChecked      int32                  `protobuf:"varint,3,opt,name=days_checked,json=daysChecked,proto3" json:"days_checked,omitempty"`
+	RecordsChecked   int32                  `protobuf:"varint,4,opt,name=records_checked,json=recordsChecked,proto3" json:"records_checked,omitempty"`
+	AllValid         bool                   `protobuf:"varint,5,opt,name=all_valid,json=allValid,proto3" json:"all_valid,omitempty"`
+	FirstError       string                 `protobuf:"bytes,6,opt,name=first_error,json=firstError,proto3" json:"first_error,omitempty"`
+	LatestRecordHash string                 `protobuf:"bytes,7,opt,name=latest_record_hash,json=latestRecordHash,proto3" json:"latest_record_hash,omitempty"`
+	SchemaVersion    string                 `protobuf:"bytes,8,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *AuditWindowSummary) Reset() {
+	*x = AuditWindowSummary{}
+	mi := &file_converge_v1_studio_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuditWindowSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuditWindowSummary) ProtoMessage() {}
+
+func (x *AuditWindowSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuditWindowSummary.ProtoReflect.Descriptor instead.
+func (*AuditWindowSummary) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{67}
+}
+
+func (x *AuditWindowSummary) GetStartDate() string {
+	if x != nil {
+		return x.StartDate
+	}
+	return ""
+}
+
+func (x *AuditWindowSummary) GetEndDate() string {
+	if x != nil {
+		return x.EndDate
+	}
+	return ""
+}
+
+func (x *AuditWindowSummary) GetDaysChecked() int32 {
+	if x != nil {
+		return x.DaysChecked
+	}
+	return 0
+}
+
+func (x *AuditWindowSummary) GetRecordsChecked() int32 {
+	if x != nil {
+		return x.RecordsChecked
+	}
+	return 0
+}
+
+func (x *AuditWindowSummary) GetAllValid() bool {
+	if x != nil {
+		return x.AllValid
+	}
+	return false
+}
+
+func (x *AuditWindowSummary) GetFirstError() string {
+	if x != nil {
+		return x.FirstError
+	}
+	return ""
+}
+
+func (x *AuditWindowSummary) GetLatestRecordHash() string {
+	if x != nil {
+		return x.LatestRecordHash
+	}
+	return ""
+}
+
+func (x *AuditWindowSummary) GetSchemaVersion() string {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return ""
+}
+
+type ExportComplianceProofResponse struct {
+	state              protoimpl.MessageState    `protogen:"open.v1"`
+	SchemaVersion      string                    `protobuf:"bytes,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	Profile            string                    `protobuf:"bytes,2,opt,name=profile,proto3" json:"profile,omitempty"`
+	DataRegion         string                    `protobuf:"bytes,3,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
+	PolicyDigestSha256 string                    `protobuf:"bytes,4,opt,name=policy_digest_sha256,json=policyDigestSha256,proto3" json:"policy_digest_sha256,omitempty"`
+	GeneratedAt        *timestamppb.Timestamp    `protobuf:"bytes,5,opt,name=generated_at,json=generatedAt,proto3" json:"generated_at,omitempty"`
+	OverallPassed      bool                      `protobuf:"varint,6,opt,name=overall_passed,json=overallPassed,proto3" json:"overall_passed,omitempty"`
+	Controls           []*ComplianceControlCheck `protobuf:"bytes,7,rep,name=controls,proto3" json:"controls,omitempty"`
+	AuditSummary       *AuditWindowSummary       `protobuf:"bytes,8,opt,name=audit_summary,json=auditSummary,proto3" json:"audit_summary,omitempty"`
+	BundleSha256       string                    `protobuf:"bytes,9,opt,name=bundle_sha256,json=bundleSha256,proto3" json:"bundle_sha256,omitempty"`
+	BundleJson         string                    `protobuf:"bytes,10,opt,name=bundle_json,json=bundleJson,proto3" json:"bundle_json,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *ExportComplianceProofResponse) Reset() {
+	*x = ExportComplianceProofResponse{}
+	mi := &file_converge_v1_studio_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExportComplianceProofResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExportComplianceProofResponse) ProtoMessage() {}
+
+func (x *ExportComplianceProofResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExportComplianceProofResponse.ProtoReflect.Descriptor instead.
+func (*ExportComplianceProofResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{68}
+}
+
+func (x *ExportComplianceProofResponse) GetSchemaVersion() string {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return ""
+}
+
+func (x *ExportComplianceProofResponse) GetProfile() string {
+	if x != nil {
+		return x.Profile
+	}
+	return ""
+}
+
+func (x *ExportComplianceProofResponse) GetDataRegion() string {
+	if x != nil {
+		return x.DataRegion
+	}
+	return ""
+}
+
+func (x *ExportComplianceProofResponse) GetPolicyDigestSha256() string {
+	if x != nil {
+		return x.PolicyDigestSha256
+	}
+	return ""
+}
+
+func (x *ExportComplianceProofResponse) GetGeneratedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.GeneratedAt
+	}
+	return nil
+}
+
+func (x *ExportComplianceProofResponse) GetOverallPassed() bool {
+	if x != nil {
+		return x.OverallPassed
+	}
+	return false
+}
+
+func (x *ExportComplianceProofResponse) GetControls() []*ComplianceControlCheck {
+	if x != nil {
+		return x.Controls
+	}
+	return nil
+}
+
+func (x *ExportComplianceProofResponse) GetAuditSummary() *AuditWindowSummary {
+	if x != nil {
+		return x.AuditSummary
+	}
+	return nil
+}
+
+func (x *ExportComplianceProofResponse) GetBundleSha256() string {
+	if x != nil {
+		return x.BundleSha256
+	}
+	return ""
+}
+
+func (x *ExportComplianceProofResponse) GetBundleJson() string {
+	if x != nil {
+		return x.BundleJson
+	}
+	return ""
+}
+
 var File_converge_v1_studio_proto protoreflect.FileDescriptor
 
 const file_converge_v1_studio_proto_rawDesc = "" +
@@ -5293,7 +5757,51 @@ const file_converge_v1_studio_proto_rawDesc = "" +
 	"\aapplied\x18\x05 \x01(\bR\aapplied\x12\x18\n" +
 	"\amessage\x18\x06 \x01(\tR\amessage\x129\n" +
 	"\n" +
-	"updated_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt*_\n" +
+	"updated_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\x1d\n" +
+	"\x1bGetCompliancePostureRequest\"\x92\x01\n" +
+	"\x16ComplianceControlCheck\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
+	"\bcategory\x18\x02 \x01(\tR\bcategory\x12\x1a\n" +
+	"\brequired\x18\x03 \x01(\bR\brequired\x12\x16\n" +
+	"\x06passed\x18\x04 \x01(\bR\x06passed\x12\x18\n" +
+	"\asummary\x18\x05 \x01(\tR\asummary\"\xf3\x01\n" +
+	"\x1cGetCompliancePostureResponse\x12\x18\n" +
+	"\aprofile\x18\x01 \x01(\tR\aprofile\x12%\n" +
+	"\x0eoverall_passed\x18\x02 \x01(\bR\roverallPassed\x120\n" +
+	"\x14policy_digest_sha256\x18\x03 \x01(\tR\x12policyDigestSha256\x12\x1f\n" +
+	"\vdata_region\x18\x04 \x01(\tR\n" +
+	"dataRegion\x12?\n" +
+	"\bcontrols\x18\x05 \x03(\v2#.converge.v1.ComplianceControlCheckR\bcontrols\"\x87\x01\n" +
+	"\x1cExportComplianceProofRequest\x12\x1d\n" +
+	"\n" +
+	"start_date\x18\x01 \x01(\tR\tstartDate\x12\x19\n" +
+	"\bend_date\x18\x02 \x01(\tR\aendDate\x12-\n" +
+	"\x13max_records_per_day\x18\x03 \x01(\x05R\x10maxRecordsPerDay\"\xad\x02\n" +
+	"\x12AuditWindowSummary\x12\x1d\n" +
+	"\n" +
+	"start_date\x18\x01 \x01(\tR\tstartDate\x12\x19\n" +
+	"\bend_date\x18\x02 \x01(\tR\aendDate\x12!\n" +
+	"\fdays_checked\x18\x03 \x01(\x05R\vdaysChecked\x12'\n" +
+	"\x0frecords_checked\x18\x04 \x01(\x05R\x0erecordsChecked\x12\x1b\n" +
+	"\tall_valid\x18\x05 \x01(\bR\ballValid\x12\x1f\n" +
+	"\vfirst_error\x18\x06 \x01(\tR\n" +
+	"firstError\x12,\n" +
+	"\x12latest_record_hash\x18\a \x01(\tR\x10latestRecordHash\x12%\n" +
+	"\x0eschema_version\x18\b \x01(\tR\rschemaVersion\"\xe6\x03\n" +
+	"\x1dExportComplianceProofResponse\x12%\n" +
+	"\x0eschema_version\x18\x01 \x01(\tR\rschemaVersion\x12\x18\n" +
+	"\aprofile\x18\x02 \x01(\tR\aprofile\x12\x1f\n" +
+	"\vdata_region\x18\x03 \x01(\tR\n" +
+	"dataRegion\x120\n" +
+	"\x14policy_digest_sha256\x18\x04 \x01(\tR\x12policyDigestSha256\x12=\n" +
+	"\fgenerated_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\vgeneratedAt\x12%\n" +
+	"\x0eoverall_passed\x18\x06 \x01(\bR\roverallPassed\x12?\n" +
+	"\bcontrols\x18\a \x03(\v2#.converge.v1.ComplianceControlCheckR\bcontrols\x12D\n" +
+	"\raudit_summary\x18\b \x01(\v2\x1f.converge.v1.AuditWindowSummaryR\fauditSummary\x12#\n" +
+	"\rbundle_sha256\x18\t \x01(\tR\fbundleSha256\x12\x1f\n" +
+	"\vbundle_json\x18\n" +
+	" \x01(\tR\n" +
+	"bundleJson*_\n" +
 	"\fPushPlatform\x12\x1d\n" +
 	"\x19PUSH_PLATFORM_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11PUSH_PLATFORM_IOS\x10\x01\x12\x19\n" +
@@ -5317,7 +5825,7 @@ func file_converge_v1_studio_proto_rawDescGZIP() []byte {
 }
 
 var file_converge_v1_studio_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_converge_v1_studio_proto_msgTypes = make([]protoimpl.MessageInfo, 65)
+var file_converge_v1_studio_proto_msgTypes = make([]protoimpl.MessageInfo, 71)
 var file_converge_v1_studio_proto_goTypes = []any{
 	(PushPlatform)(0),                          // 0: converge.v1.PushPlatform
 	(AutonomyAction)(0),                        // 1: converge.v1.AutonomyAction
@@ -5384,32 +5892,38 @@ var file_converge_v1_studio_proto_goTypes = []any{
 	(*GetRunAutoMergeExplanationResponse)(nil), // 62: converge.v1.GetRunAutoMergeExplanationResponse
 	(*ApplyRepoAutonomyActionRequest)(nil),     // 63: converge.v1.ApplyRepoAutonomyActionRequest
 	(*ApplyRepoAutonomyActionResponse)(nil),    // 64: converge.v1.ApplyRepoAutonomyActionResponse
-	nil,                                        // 65: converge.v1.GetEconomicsRollupResponse.ByOriginEntry
-	nil,                                        // 66: converge.v1.GetEconomicsRollupResponse.ByRepoEntry
-	(*timestamppb.Timestamp)(nil),              // 67: google.protobuf.Timestamp
-	(*TaskStateSnapshot)(nil),                  // 68: converge.v1.TaskStateSnapshot
-	(*ProofBundle)(nil),                        // 69: converge.v1.ProofBundle
-	(*ControlFlags)(nil),                       // 70: converge.v1.ControlFlags
-	(*durationpb.Duration)(nil),                // 71: google.protobuf.Duration
+	(*GetCompliancePostureRequest)(nil),        // 65: converge.v1.GetCompliancePostureRequest
+	(*ComplianceControlCheck)(nil),             // 66: converge.v1.ComplianceControlCheck
+	(*GetCompliancePostureResponse)(nil),       // 67: converge.v1.GetCompliancePostureResponse
+	(*ExportComplianceProofRequest)(nil),       // 68: converge.v1.ExportComplianceProofRequest
+	(*AuditWindowSummary)(nil),                 // 69: converge.v1.AuditWindowSummary
+	(*ExportComplianceProofResponse)(nil),      // 70: converge.v1.ExportComplianceProofResponse
+	nil,                                        // 71: converge.v1.GetEconomicsRollupResponse.ByOriginEntry
+	nil,                                        // 72: converge.v1.GetEconomicsRollupResponse.ByRepoEntry
+	(*timestamppb.Timestamp)(nil),              // 73: google.protobuf.Timestamp
+	(*TaskStateSnapshot)(nil),                  // 74: converge.v1.TaskStateSnapshot
+	(*ProofBundle)(nil),                        // 75: converge.v1.ProofBundle
+	(*ControlFlags)(nil),                       // 76: converge.v1.ControlFlags
+	(*durationpb.Duration)(nil),                // 77: google.protobuf.Duration
 }
 var file_converge_v1_studio_proto_depIdxs = []int32{
-	67, // 0: converge.v1.RunEvent.created_at:type_name -> google.protobuf.Timestamp
-	67, // 1: converge.v1.RunSummary.created_at:type_name -> google.protobuf.Timestamp
-	67, // 2: converge.v1.RunSummary.updated_at:type_name -> google.protobuf.Timestamp
+	73, // 0: converge.v1.RunEvent.created_at:type_name -> google.protobuf.Timestamp
+	73, // 1: converge.v1.RunSummary.created_at:type_name -> google.protobuf.Timestamp
+	73, // 2: converge.v1.RunSummary.updated_at:type_name -> google.protobuf.Timestamp
 	4,  // 3: converge.v1.RunDetail.summary:type_name -> converge.v1.RunSummary
 	2,  // 4: converge.v1.RunDetail.merge_gates:type_name -> converge.v1.MergeGateCheck
-	68, // 5: converge.v1.RunDetail.snapshot:type_name -> converge.v1.TaskStateSnapshot
-	69, // 6: converge.v1.RunDetail.proof:type_name -> converge.v1.ProofBundle
+	74, // 5: converge.v1.RunDetail.snapshot:type_name -> converge.v1.TaskStateSnapshot
+	75, // 6: converge.v1.RunDetail.proof:type_name -> converge.v1.ProofBundle
 	3,  // 7: converge.v1.RunDetail.recent_events:type_name -> converge.v1.RunEvent
 	4,  // 8: converge.v1.ActionInboxItem.run:type_name -> converge.v1.RunSummary
-	67, // 9: converge.v1.ActionInboxItem.since:type_name -> google.protobuf.Timestamp
-	67, // 10: converge.v1.LeaseInfo.acquired_at:type_name -> google.protobuf.Timestamp
-	67, // 11: converge.v1.LeaseInfo.expires_at:type_name -> google.protobuf.Timestamp
-	70, // 12: converge.v1.FactorySummary.control_flags:type_name -> converge.v1.ControlFlags
-	67, // 13: converge.v1.FactorySummary.window_start:type_name -> google.protobuf.Timestamp
-	67, // 14: converge.v1.FactorySummary.window_end:type_name -> google.protobuf.Timestamp
+	73, // 9: converge.v1.ActionInboxItem.since:type_name -> google.protobuf.Timestamp
+	73, // 10: converge.v1.LeaseInfo.acquired_at:type_name -> google.protobuf.Timestamp
+	73, // 11: converge.v1.LeaseInfo.expires_at:type_name -> google.protobuf.Timestamp
+	76, // 12: converge.v1.FactorySummary.control_flags:type_name -> converge.v1.ControlFlags
+	73, // 13: converge.v1.FactorySummary.window_start:type_name -> google.protobuf.Timestamp
+	73, // 14: converge.v1.FactorySummary.window_end:type_name -> google.protobuf.Timestamp
 	10, // 15: converge.v1.RunDiff.files:type_name -> converge.v1.DiffFile
-	67, // 16: converge.v1.RunArtifact.created_at:type_name -> google.protobuf.Timestamp
+	73, // 16: converge.v1.RunArtifact.created_at:type_name -> google.protobuf.Timestamp
 	4,  // 17: converge.v1.ListRunsResponse.runs:type_name -> converge.v1.RunSummary
 	5,  // 18: converge.v1.GetRunDetailResponse.detail:type_name -> converge.v1.RunDetail
 	6,  // 19: converge.v1.ListActionInboxResponse.items:type_name -> converge.v1.ActionInboxItem
@@ -5417,38 +5931,42 @@ var file_converge_v1_studio_proto_depIdxs = []int32{
 	8,  // 21: converge.v1.ListCatalogReposResponse.repos:type_name -> converge.v1.CatalogRepo
 	25, // 22: converge.v1.GetWorkOrderOptionsResponse.models:type_name -> converge.v1.ModelOption
 	26, // 23: converge.v1.ModelOption.efforts:type_name -> converge.v1.ModelEffortOption
-	71, // 24: converge.v1.GetFactorySummaryRequest.window:type_name -> google.protobuf.Duration
+	77, // 24: converge.v1.GetFactorySummaryRequest.window:type_name -> google.protobuf.Duration
 	9,  // 25: converge.v1.GetFactorySummaryResponse.summary:type_name -> converge.v1.FactorySummary
 	11, // 26: converge.v1.GetRunDiffResponse.diff:type_name -> converge.v1.RunDiff
 	12, // 27: converge.v1.GetRunArtifactResponse.artifact:type_name -> converge.v1.RunArtifact
 	3,  // 28: converge.v1.WatchRunEventsResponse.event:type_name -> converge.v1.RunEvent
-	70, // 29: converge.v1.SetControlFlagsResponse.flags:type_name -> converge.v1.ControlFlags
-	67, // 30: converge.v1.SetControlFlagsResponse.updated_at:type_name -> google.protobuf.Timestamp
-	67, // 31: converge.v1.ResetCanaryCircuitResponse.reset_at:type_name -> google.protobuf.Timestamp
-	67, // 32: converge.v1.RedactMissionContentResponse.redacted_at:type_name -> google.protobuf.Timestamp
+	76, // 29: converge.v1.SetControlFlagsResponse.flags:type_name -> converge.v1.ControlFlags
+	73, // 30: converge.v1.SetControlFlagsResponse.updated_at:type_name -> google.protobuf.Timestamp
+	73, // 31: converge.v1.ResetCanaryCircuitResponse.reset_at:type_name -> google.protobuf.Timestamp
+	73, // 32: converge.v1.RedactMissionContentResponse.redacted_at:type_name -> google.protobuf.Timestamp
 	0,  // 33: converge.v1.RegisterPushDeviceRequest.platform:type_name -> converge.v1.PushPlatform
-	67, // 34: converge.v1.RegisterPushDeviceResponse.updated_at:type_name -> google.protobuf.Timestamp
+	73, // 34: converge.v1.RegisterPushDeviceResponse.updated_at:type_name -> google.protobuf.Timestamp
 	50, // 35: converge.v1.GetEconomicsRollupResponse.total:type_name -> converge.v1.EconomicsSummary
-	65, // 36: converge.v1.GetEconomicsRollupResponse.by_origin:type_name -> converge.v1.GetEconomicsRollupResponse.ByOriginEntry
-	66, // 37: converge.v1.GetEconomicsRollupResponse.by_repo:type_name -> converge.v1.GetEconomicsRollupResponse.ByRepoEntry
-	67, // 38: converge.v1.FailureMemoryItem.last_matched_at:type_name -> google.protobuf.Timestamp
-	67, // 39: converge.v1.FailureMemoryItem.expires_at:type_name -> google.protobuf.Timestamp
+	71, // 36: converge.v1.GetEconomicsRollupResponse.by_origin:type_name -> converge.v1.GetEconomicsRollupResponse.ByOriginEntry
+	72, // 37: converge.v1.GetEconomicsRollupResponse.by_repo:type_name -> converge.v1.GetEconomicsRollupResponse.ByRepoEntry
+	73, // 38: converge.v1.FailureMemoryItem.last_matched_at:type_name -> google.protobuf.Timestamp
+	73, // 39: converge.v1.FailureMemoryItem.expires_at:type_name -> google.protobuf.Timestamp
 	53, // 40: converge.v1.ListFailureMemoriesResponse.memories:type_name -> converge.v1.FailureMemoryItem
 	55, // 41: converge.v1.RepoReadinessItem.reasons:type_name -> converge.v1.RepoReadinessReason
 	56, // 42: converge.v1.RepoReadinessItem.calibration:type_name -> converge.v1.RepoReadinessCalibration
-	67, // 43: converge.v1.RepoReadinessItem.demoted_at:type_name -> google.protobuf.Timestamp
+	73, // 43: converge.v1.RepoReadinessItem.demoted_at:type_name -> google.protobuf.Timestamp
 	57, // 44: converge.v1.ListRepoReadinessResponse.items:type_name -> converge.v1.RepoReadinessItem
-	67, // 45: converge.v1.ListRepoReadinessResponse.evaluated_at:type_name -> google.protobuf.Timestamp
+	73, // 45: converge.v1.ListRepoReadinessResponse.evaluated_at:type_name -> google.protobuf.Timestamp
 	60, // 46: converge.v1.GetRunAutoMergeExplanationResponse.checks:type_name -> converge.v1.AutoMergeCheckDetail
 	1,  // 47: converge.v1.ApplyRepoAutonomyActionRequest.action:type_name -> converge.v1.AutonomyAction
-	67, // 48: converge.v1.ApplyRepoAutonomyActionResponse.updated_at:type_name -> google.protobuf.Timestamp
-	50, // 49: converge.v1.GetEconomicsRollupResponse.ByOriginEntry.value:type_name -> converge.v1.EconomicsSummary
-	50, // 50: converge.v1.GetEconomicsRollupResponse.ByRepoEntry.value:type_name -> converge.v1.EconomicsSummary
-	51, // [51:51] is the sub-list for method output_type
-	51, // [51:51] is the sub-list for method input_type
-	51, // [51:51] is the sub-list for extension type_name
-	51, // [51:51] is the sub-list for extension extendee
-	0,  // [0:51] is the sub-list for field type_name
+	73, // 48: converge.v1.ApplyRepoAutonomyActionResponse.updated_at:type_name -> google.protobuf.Timestamp
+	66, // 49: converge.v1.GetCompliancePostureResponse.controls:type_name -> converge.v1.ComplianceControlCheck
+	73, // 50: converge.v1.ExportComplianceProofResponse.generated_at:type_name -> google.protobuf.Timestamp
+	66, // 51: converge.v1.ExportComplianceProofResponse.controls:type_name -> converge.v1.ComplianceControlCheck
+	69, // 52: converge.v1.ExportComplianceProofResponse.audit_summary:type_name -> converge.v1.AuditWindowSummary
+	50, // 53: converge.v1.GetEconomicsRollupResponse.ByOriginEntry.value:type_name -> converge.v1.EconomicsSummary
+	50, // 54: converge.v1.GetEconomicsRollupResponse.ByRepoEntry.value:type_name -> converge.v1.EconomicsSummary
+	55, // [55:55] is the sub-list for method output_type
+	55, // [55:55] is the sub-list for method input_type
+	55, // [55:55] is the sub-list for extension type_name
+	55, // [55:55] is the sub-list for extension extendee
+	0,  // [0:55] is the sub-list for field type_name
 }
 
 func init() { file_converge_v1_studio_proto_init() }
@@ -5464,7 +5982,7 @@ func file_converge_v1_studio_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_converge_v1_studio_proto_rawDesc), len(file_converge_v1_studio_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   65,
+			NumMessages:   71,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -61,6 +61,8 @@ type ConvergeServiceMCPHandler interface {
 	ListRepoReadiness(ctx context.Context, req *ListRepoReadinessRequest) (*ListRepoReadinessResponse, error)
 	GetRunAutoMergeExplanation(ctx context.Context, req *GetRunAutoMergeExplanationRequest) (*GetRunAutoMergeExplanationResponse, error)
 	ApplyRepoAutonomyAction(ctx context.Context, req *ApplyRepoAutonomyActionRequest) (*ApplyRepoAutonomyActionResponse, error)
+	GetCompliancePosture(ctx context.Context, req *GetCompliancePostureRequest) (*GetCompliancePostureResponse, error)
+	ExportComplianceProof(ctx context.Context, req *ExportComplianceProofRequest) (*ExportComplianceProofResponse, error)
 }
 
 const ConvergeService_SubmitWorkOrderName = "ConvergeService_SubmitWorkOrder"
@@ -322,6 +324,16 @@ const ConvergeService_ApplyRepoAutonomyActionName = "ConvergeService_ApplyRepoAu
 const ConvergeService_ApplyRepoAutonomyActionDescription = ""
 
 var ConvergeService_ApplyRepoAutonomyActionSchema = []byte("{\"type\":\"object\",\"properties\":{\"action\":{\"enum\":[\"AUTONOMY_ACTION_UNSPECIFIED\",\"AUTONOMY_ACTION_DEMOTE\",\"AUTONOMY_ACTION_PROMOTE\",\"AUTONOMY_ACTION_REQUALIFY\"],\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"targetStage\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetCompliancePostureName = "ConvergeService_GetCompliancePosture"
+const ConvergeService_GetCompliancePostureDescription = ""
+
+var ConvergeService_GetCompliancePostureSchema = []byte("{\"type\":\"object\",\"additionalProperties\":false}")
+
+const ConvergeService_ExportComplianceProofName = "ConvergeService_ExportComplianceProof"
+const ConvergeService_ExportComplianceProofDescription = ""
+
+var ConvergeService_ExportComplianceProofSchema = []byte("{\"type\":\"object\",\"properties\":{\"endDate\":{\"type\":\"string\"},\"maxRecordsPerDay\":{\"type\":\"integer\"},\"startDate\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeServiceMCPHandler, opts ...mcpruntime.Option) {
 	if tr, ok := registry.(*mcpruntime.ToolRegistry); ok {
@@ -1104,6 +1116,36 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.ApplyRepoAutonomyAction(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetCompliancePostureDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetCompliancePostureSchema),
+		Name:        ConvergeService_GetCompliancePostureName,
+	}, cfg.WrapHandler(ConvergeService_GetCompliancePostureName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetCompliancePostureRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetCompliancePosture(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ExportComplianceProofDescription,
+		InputSchema: json.RawMessage(ConvergeService_ExportComplianceProofSchema),
+		Name:        ConvergeService_ExportComplianceProofName,
+	}, cfg.WrapHandler(ConvergeService_ExportComplianceProofName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ExportComplianceProofRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ExportComplianceProof(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}

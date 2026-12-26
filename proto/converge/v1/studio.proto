@@ -512,3 +512,51 @@ message ApplyRepoAutonomyActionResponse {
   string message = 6;
   google.protobuf.Timestamp updated_at = 7;
 }
+
+message GetCompliancePostureRequest {}
+
+message ComplianceControlCheck {
+  string id = 1;
+  string category = 2;
+  bool required = 3;
+  bool passed = 4;
+  string summary = 5;
+}
+
+message GetCompliancePostureResponse {
+  string profile = 1;
+  bool overall_passed = 2;
+  string policy_digest_sha256 = 3;
+  string data_region = 4;
+  repeated ComplianceControlCheck controls = 5;
+}
+
+message ExportComplianceProofRequest {
+  string start_date = 1;
+  string end_date = 2;
+  int32 max_records_per_day = 3;
+}
+
+message AuditWindowSummary {
+  string start_date = 1;
+  string end_date = 2;
+  int32 days_checked = 3;
+  int32 records_checked = 4;
+  bool all_valid = 5;
+  string first_error = 6;
+  string latest_record_hash = 7;
+  string schema_version = 8;
+}
+
+message ExportComplianceProofResponse {
+  string schema_version = 1;
+  string profile = 2;
+  string data_region = 3;
+  string policy_digest_sha256 = 4;
+  google.protobuf.Timestamp generated_at = 5;
+  bool overall_passed = 6;
+  repeated ComplianceControlCheck controls = 7;
+  AuditWindowSummary audit_summary = 8;
+  string bundle_sha256 = 9;
+  string bundle_json = 10;
+}
