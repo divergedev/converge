@@ -180,6 +180,15 @@ const (
 	// ConvergeServiceUnregisterPushDeviceProcedure is the fully-qualified name of the ConvergeService's
 	// UnregisterPushDevice RPC.
 	ConvergeServiceUnregisterPushDeviceProcedure = "/converge.v1.ConvergeService/UnregisterPushDevice"
+	// ConvergeServiceListRepoReadinessProcedure is the fully-qualified name of the ConvergeService's
+	// ListRepoReadiness RPC.
+	ConvergeServiceListRepoReadinessProcedure = "/converge.v1.ConvergeService/ListRepoReadiness"
+	// ConvergeServiceGetRunAutoMergeExplanationProcedure is the fully-qualified name of the
+	// ConvergeService's GetRunAutoMergeExplanation RPC.
+	ConvergeServiceGetRunAutoMergeExplanationProcedure = "/converge.v1.ConvergeService/GetRunAutoMergeExplanation"
+	// ConvergeServiceApplyRepoAutonomyActionProcedure is the fully-qualified name of the
+	// ConvergeService's ApplyRepoAutonomyAction RPC.
+	ConvergeServiceApplyRepoAutonomyActionProcedure = "/converge.v1.ConvergeService/ApplyRepoAutonomyAction"
 )
 
 // ConvergeServiceClient is a client for the converge.v1.ConvergeService service.
@@ -233,6 +242,9 @@ type ConvergeServiceClient interface {
 	PromoteCell(context.Context, *connect.Request[v1.PromoteCellRequest]) (*connect.Response[v1.PromoteCellResponse], error)
 	RegisterPushDevice(context.Context, *connect.Request[v1.RegisterPushDeviceRequest]) (*connect.Response[v1.RegisterPushDeviceResponse], error)
 	UnregisterPushDevice(context.Context, *connect.Request[v1.UnregisterPushDeviceRequest]) (*connect.Response[v1.UnregisterPushDeviceResponse], error)
+	ListRepoReadiness(context.Context, *connect.Request[v1.ListRepoReadinessRequest]) (*connect.Response[v1.ListRepoReadinessResponse], error)
+	GetRunAutoMergeExplanation(context.Context, *connect.Request[v1.GetRunAutoMergeExplanationRequest]) (*connect.Response[v1.GetRunAutoMergeExplanationResponse], error)
+	ApplyRepoAutonomyAction(context.Context, *connect.Request[v1.ApplyRepoAutonomyActionRequest]) (*connect.Response[v1.ApplyRepoAutonomyActionResponse], error)
 }
 
 // NewConvergeServiceClient constructs a client for the converge.v1.ConvergeService service. By
@@ -540,60 +552,81 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("UnregisterPushDevice")),
 			connect.WithClientOptions(opts...),
 		),
+		listRepoReadiness: connect.NewClient[v1.ListRepoReadinessRequest, v1.ListRepoReadinessResponse](
+			httpClient,
+			baseURL+ConvergeServiceListRepoReadinessProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ListRepoReadiness")),
+			connect.WithClientOptions(opts...),
+		),
+		getRunAutoMergeExplanation: connect.NewClient[v1.GetRunAutoMergeExplanationRequest, v1.GetRunAutoMergeExplanationResponse](
+			httpClient,
+			baseURL+ConvergeServiceGetRunAutoMergeExplanationProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("GetRunAutoMergeExplanation")),
+			connect.WithClientOptions(opts...),
+		),
+		applyRepoAutonomyAction: connect.NewClient[v1.ApplyRepoAutonomyActionRequest, v1.ApplyRepoAutonomyActionResponse](
+			httpClient,
+			baseURL+ConvergeServiceApplyRepoAutonomyActionProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ApplyRepoAutonomyAction")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // convergeServiceClient implements ConvergeServiceClient.
 type convergeServiceClient struct {
-	submitWorkOrder      *connect.Client[v1.SubmitWorkOrderRequest, v1.SubmitWorkOrderResponse]
-	getTaskStatus        *connect.Client[v1.GetTaskStatusRequest, v1.GetTaskStatusResponse]
-	getRolloutStatus     *connect.Client[v1.GetRolloutStatusRequest, v1.GetRolloutStatusResponse]
-	abortTask            *connect.Client[v1.AbortTaskRequest, v1.AbortTaskResponse]
-	getControlFlags      *connect.Client[v1.GetControlFlagsRequest, v1.GetControlFlagsResponse]
-	abortChange          *connect.Client[v1.AbortChangeRequest, v1.AbortChangeResponse]
-	getCallerIdentity    *connect.Client[v1.GetCallerIdentityRequest, v1.GetCallerIdentityResponse]
-	explainAuthz         *connect.Client[v1.ExplainAuthzRequest, v1.ExplainAuthzResponse]
-	listRuns             *connect.Client[v1.ListRunsRequest, v1.ListRunsResponse]
-	getRunDetail         *connect.Client[v1.GetRunDetailRequest, v1.GetRunDetailResponse]
-	listActionInbox      *connect.Client[v1.ListActionInboxRequest, v1.ListActionInboxResponse]
-	listLeases           *connect.Client[v1.ListLeasesRequest, v1.ListLeasesResponse]
-	listCatalogRepos     *connect.Client[v1.ListCatalogReposRequest, v1.ListCatalogReposResponse]
-	getWorkOrderOptions  *connect.Client[v1.GetWorkOrderOptionsRequest, v1.GetWorkOrderOptionsResponse]
-	getFactorySummary    *connect.Client[v1.GetFactorySummaryRequest, v1.GetFactorySummaryResponse]
-	getRunDiff           *connect.Client[v1.GetRunDiffRequest, v1.GetRunDiffResponse]
-	getRunArtifact       *connect.Client[v1.GetRunArtifactRequest, v1.GetRunArtifactResponse]
-	watchRunEvents       *connect.Client[v1.WatchRunEventsRequest, v1.WatchRunEventsResponse]
-	setControlFlags      *connect.Client[v1.SetControlFlagsRequest, v1.SetControlFlagsResponse]
-	resetCanaryCircuit   *connect.Client[v1.ResetCanaryCircuitRequest, v1.ResetCanaryCircuitResponse]
-	verifyAuditChain     *connect.Client[v1.VerifyAuditChainRequest, v1.VerifyAuditChainResponse]
-	redactMissionContent *connect.Client[v1.RedactMissionContentRequest, v1.RedactMissionContentResponse]
-	createMission        *connect.Client[v1.CreateMissionRequest, v1.CreateMissionResponse]
-	listMissions         *connect.Client[v1.ListMissionsRequest, v1.ListMissionsResponse]
-	getMissionDetail     *connect.Client[v1.GetMissionDetailRequest, v1.GetMissionDetailResponse]
-	attachMissionSource  *connect.Client[v1.AttachMissionSourceRequest, v1.AttachMissionSourceResponse]
-	sendMissionChat      *connect.Client[v1.SendMissionChatRequest, v1.SendMissionChatResponse]
-	watchMission         *connect.Client[v1.WatchMissionRequest, v1.WatchMissionResponse]
-	answerClarification  *connect.Client[v1.AnswerClarificationRequest, v1.AnswerClarificationResponse]
-	markMissionReady     *connect.Client[v1.MarkMissionReadyRequest, v1.MarkMissionReadyResponse]
-	approvePlan          *connect.Client[v1.ApprovePlanRequest, v1.ApprovePlanResponse]
-	revisePlan           *connect.Client[v1.RevisePlanRequest, v1.RevisePlanResponse]
-	previewWorkOrder     *connect.Client[v1.PreviewWorkOrderRequest, v1.PreviewWorkOrderResponse]
-	createReviewThread   *connect.Client[v1.CreateReviewThreadRequest, v1.CreateReviewThreadResponse]
-	steerTask            *connect.Client[v1.SteerTaskRequest, v1.SteerTaskResponse]
-	controlTask          *connect.Client[v1.ControlTaskRequest, v1.ControlTaskResponse]
-	controlRollout       *connect.Client[v1.ControlRolloutRequest, v1.ControlRolloutResponse]
-	approveAndMerge      *connect.Client[v1.ApproveAndMergeRequest, v1.ApproveAndMergeResponse]
-	listTemplates        *connect.Client[v1.ListTemplatesRequest, v1.ListTemplatesResponse]
-	saveTemplate         *connect.Client[v1.SaveTemplateRequest, v1.SaveTemplateResponse]
-	proposeFactoryRule   *connect.Client[v1.ProposeFactoryRuleRequest, v1.ProposeFactoryRuleResponse]
-	escalateRun          *connect.Client[v1.EscalateRunRequest, v1.EscalateRunResponse]
-	listConnectedOAuth   *connect.Client[v1.ListConnectedOAuthRequest, v1.ListConnectedOAuthResponse]
-	startOAuthConnect    *connect.Client[v1.StartOAuthConnectRequest, v1.StartOAuthConnectResponse]
-	revokeConnectedOAuth *connect.Client[v1.RevokeConnectedOAuthRequest, v1.RevokeConnectedOAuthResponse]
-	commentOnChange      *connect.Client[v1.CommentOnChangeRequest, v1.CommentOnChangeResponse]
-	promoteCell          *connect.Client[v1.PromoteCellRequest, v1.PromoteCellResponse]
-	registerPushDevice   *connect.Client[v1.RegisterPushDeviceRequest, v1.RegisterPushDeviceResponse]
-	unregisterPushDevice *connect.Client[v1.UnregisterPushDeviceRequest, v1.UnregisterPushDeviceResponse]
+	submitWorkOrder            *connect.Client[v1.SubmitWorkOrderRequest, v1.SubmitWorkOrderResponse]
+	getTaskStatus              *connect.Client[v1.GetTaskStatusRequest, v1.GetTaskStatusResponse]
+	getRolloutStatus           *connect.Client[v1.GetRolloutStatusRequest, v1.GetRolloutStatusResponse]
+	abortTask                  *connect.Client[v1.AbortTaskRequest, v1.AbortTaskResponse]
+	getControlFlags            *connect.Client[v1.GetControlFlagsRequest, v1.GetControlFlagsResponse]
+	abortChange                *connect.Client[v1.AbortChangeRequest, v1.AbortChangeResponse]
+	getCallerIdentity          *connect.Client[v1.GetCallerIdentityRequest, v1.GetCallerIdentityResponse]
+	explainAuthz               *connect.Client[v1.ExplainAuthzRequest, v1.ExplainAuthzResponse]
+	listRuns                   *connect.Client[v1.ListRunsRequest, v1.ListRunsResponse]
+	getRunDetail               *connect.Client[v1.GetRunDetailRequest, v1.GetRunDetailResponse]
+	listActionInbox            *connect.Client[v1.ListActionInboxRequest, v1.ListActionInboxResponse]
+	listLeases                 *connect.Client[v1.ListLeasesRequest, v1.ListLeasesResponse]
+	listCatalogRepos           *connect.Client[v1.ListCatalogReposRequest, v1.ListCatalogReposResponse]
+	getWorkOrderOptions        *connect.Client[v1.GetWorkOrderOptionsRequest, v1.GetWorkOrderOptionsResponse]
+	getFactorySummary          *connect.Client[v1.GetFactorySummaryRequest, v1.GetFactorySummaryResponse]
+	getRunDiff                 *connect.Client[v1.GetRunDiffRequest, v1.GetRunDiffResponse]
+	getRunArtifact             *connect.Client[v1.GetRunArtifactRequest, v1.GetRunArtifactResponse]
+	watchRunEvents             *connect.Client[v1.WatchRunEventsRequest, v1.WatchRunEventsResponse]
+	setControlFlags            *connect.Client[v1.SetControlFlagsRequest, v1.SetControlFlagsResponse]
+	resetCanaryCircuit         *connect.Client[v1.ResetCanaryCircuitRequest, v1.ResetCanaryCircuitResponse]
+	verifyAuditChain           *connect.Client[v1.VerifyAuditChainRequest, v1.VerifyAuditChainResponse]
+	redactMissionContent       *connect.Client[v1.RedactMissionContentRequest, v1.RedactMissionContentResponse]
+	createMission              *connect.Client[v1.CreateMissionRequest, v1.CreateMissionResponse]
+	listMissions               *connect.Client[v1.ListMissionsRequest, v1.ListMissionsResponse]
+	getMissionDetail           *connect.Client[v1.GetMissionDetailRequest, v1.GetMissionDetailResponse]
+	attachMissionSource        *connect.Client[v1.AttachMissionSourceRequest, v1.AttachMissionSourceResponse]
+	sendMissionChat            *connect.Client[v1.SendMissionChatRequest, v1.SendMissionChatResponse]
+	watchMission               *connect.Client[v1.WatchMissionRequest, v1.WatchMissionResponse]
+	answerClarification        *connect.Client[v1.AnswerClarificationRequest, v1.AnswerClarificationResponse]
+	markMissionReady           *connect.Client[v1.MarkMissionReadyRequest, v1.MarkMissionReadyResponse]
+	approvePlan                *connect.Client[v1.ApprovePlanRequest, v1.ApprovePlanResponse]
+	revisePlan                 *connect.Client[v1.RevisePlanRequest, v1.RevisePlanResponse]
+	previewWorkOrder           *connect.Client[v1.PreviewWorkOrderRequest, v1.PreviewWorkOrderResponse]
+	createReviewThread         *connect.Client[v1.CreateReviewThreadRequest, v1.CreateReviewThreadResponse]
+	steerTask                  *connect.Client[v1.SteerTaskRequest, v1.SteerTaskResponse]
+	controlTask                *connect.Client[v1.ControlTaskRequest, v1.ControlTaskResponse]
+	controlRollout             *connect.Client[v1.ControlRolloutRequest, v1.ControlRolloutResponse]
+	approveAndMerge            *connect.Client[v1.ApproveAndMergeRequest, v1.ApproveAndMergeResponse]
+	listTemplates              *connect.Client[v1.ListTemplatesRequest, v1.ListTemplatesResponse]
+	saveTemplate               *connect.Client[v1.SaveTemplateRequest, v1.SaveTemplateResponse]
+	proposeFactoryRule         *connect.Client[v1.ProposeFactoryRuleRequest, v1.ProposeFactoryRuleResponse]
+	escalateRun                *connect.Client[v1.EscalateRunRequest, v1.EscalateRunResponse]
+	listConnectedOAuth         *connect.Client[v1.ListConnectedOAuthRequest, v1.ListConnectedOAuthResponse]
+	startOAuthConnect          *connect.Client[v1.StartOAuthConnectRequest, v1.StartOAuthConnectResponse]
+	revokeConnectedOAuth       *connect.Client[v1.RevokeConnectedOAuthRequest, v1.RevokeConnectedOAuthResponse]
+	commentOnChange            *connect.Client[v1.CommentOnChangeRequest, v1.CommentOnChangeResponse]
+	promoteCell                *connect.Client[v1.PromoteCellRequest, v1.PromoteCellResponse]
+	registerPushDevice         *connect.Client[v1.RegisterPushDeviceRequest, v1.RegisterPushDeviceResponse]
+	unregisterPushDevice       *connect.Client[v1.UnregisterPushDeviceRequest, v1.UnregisterPushDeviceResponse]
+	listRepoReadiness          *connect.Client[v1.ListRepoReadinessRequest, v1.ListRepoReadinessResponse]
+	getRunAutoMergeExplanation *connect.Client[v1.GetRunAutoMergeExplanationRequest, v1.GetRunAutoMergeExplanationResponse]
+	applyRepoAutonomyAction    *connect.Client[v1.ApplyRepoAutonomyActionRequest, v1.ApplyRepoAutonomyActionResponse]
 }
 
 // SubmitWorkOrder calls converge.v1.ConvergeService.SubmitWorkOrder.
@@ -841,6 +874,21 @@ func (c *convergeServiceClient) UnregisterPushDevice(ctx context.Context, req *c
 	return c.unregisterPushDevice.CallUnary(ctx, req)
 }
 
+// ListRepoReadiness calls converge.v1.ConvergeService.ListRepoReadiness.
+func (c *convergeServiceClient) ListRepoReadiness(ctx context.Context, req *connect.Request[v1.ListRepoReadinessRequest]) (*connect.Response[v1.ListRepoReadinessResponse], error) {
+	return c.listRepoReadiness.CallUnary(ctx, req)
+}
+
+// GetRunAutoMergeExplanation calls converge.v1.ConvergeService.GetRunAutoMergeExplanation.
+func (c *convergeServiceClient) GetRunAutoMergeExplanation(ctx context.Context, req *connect.Request[v1.GetRunAutoMergeExplanationRequest]) (*connect.Response[v1.GetRunAutoMergeExplanationResponse], error) {
+	return c.getRunAutoMergeExplanation.CallUnary(ctx, req)
+}
+
+// ApplyRepoAutonomyAction calls converge.v1.ConvergeService.ApplyRepoAutonomyAction.
+func (c *convergeServiceClient) ApplyRepoAutonomyAction(ctx context.Context, req *connect.Request[v1.ApplyRepoAutonomyActionRequest]) (*connect.Response[v1.ApplyRepoAutonomyActionResponse], error) {
+	return c.applyRepoAutonomyAction.CallUnary(ctx, req)
+}
+
 // ConvergeServiceHandler is an implementation of the converge.v1.ConvergeService service.
 type ConvergeServiceHandler interface {
 	SubmitWorkOrder(context.Context, *connect.Request[v1.SubmitWorkOrderRequest]) (*connect.Response[v1.SubmitWorkOrderResponse], error)
@@ -892,6 +940,9 @@ type ConvergeServiceHandler interface {
 	PromoteCell(context.Context, *connect.Request[v1.PromoteCellRequest]) (*connect.Response[v1.PromoteCellResponse], error)
 	RegisterPushDevice(context.Context, *connect.Request[v1.RegisterPushDeviceRequest]) (*connect.Response[v1.RegisterPushDeviceResponse], error)
 	UnregisterPushDevice(context.Context, *connect.Request[v1.UnregisterPushDeviceRequest]) (*connect.Response[v1.UnregisterPushDeviceResponse], error)
+	ListRepoReadiness(context.Context, *connect.Request[v1.ListRepoReadinessRequest]) (*connect.Response[v1.ListRepoReadinessResponse], error)
+	GetRunAutoMergeExplanation(context.Context, *connect.Request[v1.GetRunAutoMergeExplanationRequest]) (*connect.Response[v1.GetRunAutoMergeExplanationResponse], error)
+	ApplyRepoAutonomyAction(context.Context, *connect.Request[v1.ApplyRepoAutonomyActionRequest]) (*connect.Response[v1.ApplyRepoAutonomyActionResponse], error)
 }
 
 // NewConvergeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1195,6 +1246,24 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("UnregisterPushDevice")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceListRepoReadinessHandler := connect.NewUnaryHandler(
+		ConvergeServiceListRepoReadinessProcedure,
+		svc.ListRepoReadiness,
+		connect.WithSchema(convergeServiceMethods.ByName("ListRepoReadiness")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceGetRunAutoMergeExplanationHandler := connect.NewUnaryHandler(
+		ConvergeServiceGetRunAutoMergeExplanationProcedure,
+		svc.GetRunAutoMergeExplanation,
+		connect.WithSchema(convergeServiceMethods.ByName("GetRunAutoMergeExplanation")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceApplyRepoAutonomyActionHandler := connect.NewUnaryHandler(
+		ConvergeServiceApplyRepoAutonomyActionProcedure,
+		svc.ApplyRepoAutonomyAction,
+		connect.WithSchema(convergeServiceMethods.ByName("ApplyRepoAutonomyAction")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/converge.v1.ConvergeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConvergeServiceSubmitWorkOrderProcedure:
@@ -1295,6 +1364,12 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceRegisterPushDeviceHandler.ServeHTTP(w, r)
 		case ConvergeServiceUnregisterPushDeviceProcedure:
 			convergeServiceUnregisterPushDeviceHandler.ServeHTTP(w, r)
+		case ConvergeServiceListRepoReadinessProcedure:
+			convergeServiceListRepoReadinessHandler.ServeHTTP(w, r)
+		case ConvergeServiceGetRunAutoMergeExplanationProcedure:
+			convergeServiceGetRunAutoMergeExplanationHandler.ServeHTTP(w, r)
+		case ConvergeServiceApplyRepoAutonomyActionProcedure:
+			convergeServiceApplyRepoAutonomyActionHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1498,4 +1573,16 @@ func (UnimplementedConvergeServiceHandler) RegisterPushDevice(context.Context, *
 
 func (UnimplementedConvergeServiceHandler) UnregisterPushDevice(context.Context, *connect.Request[v1.UnregisterPushDeviceRequest]) (*connect.Response[v1.UnregisterPushDeviceResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.UnregisterPushDevice is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ListRepoReadiness(context.Context, *connect.Request[v1.ListRepoReadinessRequest]) (*connect.Response[v1.ListRepoReadinessResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ListRepoReadiness is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) GetRunAutoMergeExplanation(context.Context, *connect.Request[v1.GetRunAutoMergeExplanationRequest]) (*connect.Response[v1.GetRunAutoMergeExplanationResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetRunAutoMergeExplanation is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ApplyRepoAutonomyAction(context.Context, *connect.Request[v1.ApplyRepoAutonomyActionRequest]) (*connect.Response[v1.ApplyRepoAutonomyActionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ApplyRepoAutonomyAction is not implemented"))
 }

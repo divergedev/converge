@@ -289,6 +289,18 @@ func (b *serverMCPBridge) UnregisterPushDevice(ctx context.Context, req *converg
 	return callMCP(ctx, b.srv, b.authToken, req, b.srv.UnregisterPushDevice)
 }
 
+func (b *serverMCPBridge) ListRepoReadiness(ctx context.Context, req *convergev1.ListRepoReadinessRequest) (*convergev1.ListRepoReadinessResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ListRepoReadiness)
+}
+
+func (b *serverMCPBridge) GetRunAutoMergeExplanation(ctx context.Context, req *convergev1.GetRunAutoMergeExplanationRequest) (*convergev1.GetRunAutoMergeExplanationResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetRunAutoMergeExplanation)
+}
+
+func (b *serverMCPBridge) ApplyRepoAutonomyAction(ctx context.Context, req *convergev1.ApplyRepoAutonomyActionRequest) (*convergev1.ApplyRepoAutonomyActionResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ApplyRepoAutonomyAction)
+}
+
 // MCPHandler adapts Server onto the generated convergev1.ConvergeServiceMCPHandler interface.
 func (s *Server) MCPHandler(authToken string) convergev1.ConvergeServiceMCPHandler {
 	return &serverMCPBridge{srv: s, authToken: authToken}

@@ -162,6 +162,7 @@ type Config struct {
 	ArtifactReader      ArtifactReader
 	LeaseLister         LeaseLister
 	CatalogLister       CatalogLister
+	ReadinessProvider   ReadinessProvider
 	MissionController             MissionController
 	MissionIndex                  index.MissionIndex
 	MissionStream                 index.MissionStreamBroker

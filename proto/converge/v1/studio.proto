@@ -350,3 +350,97 @@ message UnregisterPushDeviceRequest {
 message UnregisterPushDeviceResponse {
   bool unregistered = 1;
 }
+
+enum AutonomyAction {
+  AUTONOMY_ACTION_UNSPECIFIED = 0;
+  AUTONOMY_ACTION_DEMOTE = 1;
+  AUTONOMY_ACTION_PROMOTE = 2;
+  AUTONOMY_ACTION_REQUALIFY = 3;
+}
+
+message RepoReadinessReason {
+  string code = 1;
+  string gate = 2;
+  string message = 3;
+}
+
+message RepoReadinessCalibration {
+  int32 window_days = 1;
+  int32 consecutive_days = 2;
+  int32 sample_count = 3;
+  double pass_rate = 4;
+  double flake_rate = 5;
+  double revert_rate = 6;
+  int32 policy_violation_count = 7;
+  int32 shadow_would_have_merged_count = 8;
+  bool codeowners_compliant = 9;
+  bool canary_tripped = 10;
+}
+
+message RepoReadinessItem {
+  string repo_path = 1;
+  string team = 2;
+  string tenant_id = 3;
+  string data_region = 4;
+  string current_stage = 5;
+  string recommended_stage = 6;
+  string action = 7;
+  int32 score = 8;
+  repeated RepoReadinessReason reasons = 9;
+  repeated string failing_gates = 10;
+  RepoReadinessCalibration calibration = 11;
+  bool demotion_active = 12;
+  bool promotion_enabled = 13;
+  google.protobuf.Timestamp demoted_at = 14;
+  repeated string demotion_reason_codes = 15;
+}
+
+message ListRepoReadinessRequest {
+  string team = 1;
+  string tenant_id = 2;
+  string data_region = 3;
+  string query = 4;
+  int32 window_days = 5;
+}
+
+message ListRepoReadinessResponse {
+  repeated RepoReadinessItem items = 1;
+  google.protobuf.Timestamp evaluated_at = 2;
+}
+
+message AutoMergeCheckDetail {
+  string name = 1;
+  bool passed = 2;
+  string reason_code = 3;
+  string remediation = 4;
+  string detail = 5;
+}
+
+message GetRunAutoMergeExplanationRequest {
+  string workflow_id = 1;
+}
+
+message GetRunAutoMergeExplanationResponse {
+  string workflow_id = 1;
+  string repo_path = 2;
+  bool allowed = 3;
+  string primary_reason = 4;
+  repeated AutoMergeCheckDetail checks = 5;
+}
+
+message ApplyRepoAutonomyActionRequest {
+  string repo_path = 1;
+  AutonomyAction action = 2;
+  string target_stage = 3;
+  string reason = 4;
+}
+
+message ApplyRepoAutonomyActionResponse {
+  string repo_path = 1;
+  string previous_stage = 2;
+  string effective_stage = 3;
+  bool demotion_active = 4;
+  bool applied = 5;
+  string message = 6;
+  google.protobuf.Timestamp updated_at = 7;
+}
