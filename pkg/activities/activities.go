@@ -276,6 +276,9 @@ type PrepareWorkspaceResult struct {
 	UploadPatchURL      string    `json:"uploadPatchUrl"`
 	UploadMetaURL       string    `json:"uploadMetaUrl"`
 	UploadCheckpointURL string    `json:"uploadCheckpointUrl,omitempty"`
+	UploadPatchRef      string    `json:"uploadPatchRef,omitempty"`
+	UploadMetaRef       string    `json:"uploadMetaRef,omitempty"`
+	UploadCheckpointRef string    `json:"uploadCheckpointRef,omitempty"`
 	GraphSHA256         string    `json:"graphSha256,omitempty"`
 	GraphGeneratedAt time.Time `json:"graphGeneratedAt,omitempty"`
 	GraphStale       bool      `json:"graphStale,omitempty"`
@@ -325,9 +328,28 @@ func (a *Activities) PrepareWorkspace(ctx context.Context, req PrepareWorkspaceR
 		UploadPatchURL: patchURL,
 		UploadMetaURL:  metaURL,
 	}
+	if resolver, ok := a.Store.(converge.ArtifactReferenceResolver); ok {
+		patchRef, refErr := resolver.ArtifactObjectRef(artifactRunID, "patch.diff")
+		if refErr != nil {
+			return PrepareWorkspaceResult{}, refErr
+		}
+		metaRef, refErr := resolver.ArtifactObjectRef(artifactRunID, "meta.json")
+		if refErr != nil {
+			return PrepareWorkspaceResult{}, refErr
+		}
+		res.UploadPatchRef = patchRef
+		res.UploadMetaRef = metaRef
+	}
 	if minter, ok := a.Store.(converge.CheckpointURLMinter); ok {
 		if chkURL, chkErr := minter.MintCheckpointUploadURL(ctx, artifactRunID); chkErr == nil {
-			res.UploadCheckpointURL = chkURL
+			if resolver, ok := a.Store.(converge.ArtifactReferenceResolver); ok {
+				if chkRef, refErr := resolver.ArtifactObjectRef(artifactRunID, "wip.patch"); refErr == nil {
+					res.UploadCheckpointURL = chkURL
+					res.UploadCheckpointRef = chkRef
+				}
+			} else {
+				res.UploadCheckpointURL = chkURL
+			}
 		}
 	}
 	if a.CodeGraph != nil {

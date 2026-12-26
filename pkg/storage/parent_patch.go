@@ -336,7 +336,7 @@ func (s *GCSStore) MintPatchedTarballDownloadURL(
 		}
 	}
 
-	return s.presignV4(ctx, http.MethodGet, key)
+	return s.mintSandboxStagingURL(ctx, http.MethodGet, "tarballs", runID, safeRun, safeSHA+"-p"+shaPrefix+".tar.gz", key)
 }
 
 // UploadPatch stores a composed cumulative patch artifact under artifacts/<keySuffix>/patch-cumulative.diff

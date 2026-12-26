@@ -29,17 +29,33 @@ func (s *stubInterrupter) Interrupt(_ context.Context, runID string, attempt, di
 
 type stubCheckpointStore struct {
 	gotRunID string
+	withRefs bool
 }
 
 func (s *stubCheckpointStore) MintTarballDownloadURL(_ context.Context, _, _, _ string) (string, error) {
 	return "https://storage.example/base.tar.gz", nil
 }
-func (s *stubCheckpointStore) MintArtifactUploadURLs(_ context.Context, _ string) (string, string, error) {
+func (s *stubCheckpointStore) MintArtifactUploadURLs(_ context.Context, runID string) (string, string, error) {
+	if s.withRefs {
+		return "http://proxy.example/staging/t/nonce/runs/" + runID + "/patch.diff",
+			"http://proxy.example/staging/t/nonce/runs/" + runID + "/meta.json", nil
+	}
 	return "https://storage.example/patch.diff", "https://storage.example/meta.json", nil
 }
 func (s *stubCheckpointStore) MintCheckpointUploadURL(_ context.Context, runID string) (string, error) {
 	s.gotRunID = runID
+	if s.withRefs {
+		return "http://proxy.example/staging/t/nonce/runs/" + runID + "/wip.patch", nil
+	}
 	return "https://storage.example/runs/" + runID + "/wip.patch", nil
+}
+
+type stubRefCheckpointStore struct {
+	stubCheckpointStore
+}
+
+func (s *stubRefCheckpointStore) ArtifactObjectRef(runID, artifact string) (string, error) {
+	return "factory/runs/" + runID + "/" + artifact, nil
 }
 
 type stubVCSMain struct{}
@@ -128,5 +144,34 @@ func TestExecuteSandbox_CheckpointedExitCode143Succeeds(t *testing.T) {
 	}
 	if _, err := failActs.ExecuteSandbox(t.Context(), converge.SandboxRequest{RepoPath: "org/repo"}); err == nil {
 		t.Fatal("expected non-checkpointed exit 143 to fail with ERR_SANDBOX_EXIT")
+	}
+}
+
+func TestPrepareWorkspace_CanonicalRefsExcludeProxyNonce(t *testing.T) {
+	store := &stubRefCheckpointStore{stubCheckpointStore: stubCheckpointStore{withRefs: true}}
+	acts := &Activities{VCS: stubVCSMain{}, Store: store}
+
+	ws, err := acts.PrepareWorkspace(t.Context(), PrepareWorkspaceRequest{
+		RunID:       "run-1",
+		Attempt:     2,
+		DispatchSeq: 2,
+		RepoPath:    "org/repo",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws.UploadPatchRef != "factory/runs/run-1-a2-g2/patch.diff" {
+		t.Fatalf("UploadPatchRef=%q", ws.UploadPatchRef)
+	}
+	if ws.UploadMetaRef != "factory/runs/run-1-a2-g2/meta.json" {
+		t.Fatalf("UploadMetaRef=%q", ws.UploadMetaRef)
+	}
+	if ws.UploadCheckpointRef != "factory/runs/run-1-a2-g2/wip.patch" {
+		t.Fatalf("UploadCheckpointRef=%q", ws.UploadCheckpointRef)
+	}
+	for _, ref := range []string{ws.UploadPatchRef, ws.UploadMetaRef, ws.UploadCheckpointRef} {
+		if strings.Contains(ref, "/staging/t/") || strings.Contains(ref, "nonce") {
+			t.Fatalf("canonical ref leaked proxy path or nonce: %q", ref)
+		}
 	}
 }
