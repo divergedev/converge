@@ -116,4 +116,6 @@ service ConvergeService {
   rpc PromoteCell(PromoteCellRequest) returns (PromoteCellResponse);
   rpc RegisterPushDevice(RegisterPushDeviceRequest) returns (RegisterPushDeviceResponse);
   rpc UnregisterPushDevice(UnregisterPushDeviceRequest) returns (UnregisterPushDeviceResponse);
+  rpc GetEconomicsRollup(GetEconomicsRollupRequest) returns (GetEconomicsRollupResponse);
+  rpc ListFailureMemories(ListFailureMemoriesRequest) returns (ListFailureMemoriesResponse);
 }

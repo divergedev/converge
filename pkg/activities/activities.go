@@ -216,6 +216,7 @@ type Activities struct {
 	Stream                   index.StreamBroker
 	MissionIndex             index.MissionIndex
 	MissionStream            index.MissionStreamBroker
+	FailureMemory            index.FailureMemoryStore
 	Milestones               MilestoneNotifier
 	EscalationDigest         EscalationDigestRunner
 	ImmediateEscalation      ImmediateEscalationSender

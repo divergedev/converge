@@ -180,6 +180,12 @@ const (
 	// ConvergeServiceUnregisterPushDeviceProcedure is the fully-qualified name of the ConvergeService's
 	// UnregisterPushDevice RPC.
 	ConvergeServiceUnregisterPushDeviceProcedure = "/converge.v1.ConvergeService/UnregisterPushDevice"
+	// ConvergeServiceGetEconomicsRollupProcedure is the fully-qualified name of the ConvergeService's
+	// GetEconomicsRollup RPC.
+	ConvergeServiceGetEconomicsRollupProcedure = "/converge.v1.ConvergeService/GetEconomicsRollup"
+	// ConvergeServiceListFailureMemoriesProcedure is the fully-qualified name of the ConvergeService's
+	// ListFailureMemories RPC.
+	ConvergeServiceListFailureMemoriesProcedure = "/converge.v1.ConvergeService/ListFailureMemories"
 )
 
 // ConvergeServiceClient is a client for the converge.v1.ConvergeService service.
@@ -233,6 +239,8 @@ type ConvergeServiceClient interface {
 	PromoteCell(context.Context, *connect.Request[v1.PromoteCellRequest]) (*connect.Response[v1.PromoteCellResponse], error)
 	RegisterPushDevice(context.Context, *connect.Request[v1.RegisterPushDeviceRequest]) (*connect.Response[v1.RegisterPushDeviceResponse], error)
 	UnregisterPushDevice(context.Context, *connect.Request[v1.UnregisterPushDeviceRequest]) (*connect.Response[v1.UnregisterPushDeviceResponse], error)
+	GetEconomicsRollup(context.Context, *connect.Request[v1.GetEconomicsRollupRequest]) (*connect.Response[v1.GetEconomicsRollupResponse], error)
+	ListFailureMemories(context.Context, *connect.Request[v1.ListFailureMemoriesRequest]) (*connect.Response[v1.ListFailureMemoriesResponse], error)
 }
 
 // NewConvergeServiceClient constructs a client for the converge.v1.ConvergeService service. By
@@ -540,6 +548,18 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("UnregisterPushDevice")),
 			connect.WithClientOptions(opts...),
 		),
+		getEconomicsRollup: connect.NewClient[v1.GetEconomicsRollupRequest, v1.GetEconomicsRollupResponse](
+			httpClient,
+			baseURL+ConvergeServiceGetEconomicsRollupProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("GetEconomicsRollup")),
+			connect.WithClientOptions(opts...),
+		),
+		listFailureMemories: connect.NewClient[v1.ListFailureMemoriesRequest, v1.ListFailureMemoriesResponse](
+			httpClient,
+			baseURL+ConvergeServiceListFailureMemoriesProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ListFailureMemories")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -594,6 +614,8 @@ type convergeServiceClient struct {
 	promoteCell          *connect.Client[v1.PromoteCellRequest, v1.PromoteCellResponse]
 	registerPushDevice   *connect.Client[v1.RegisterPushDeviceRequest, v1.RegisterPushDeviceResponse]
 	unregisterPushDevice *connect.Client[v1.UnregisterPushDeviceRequest, v1.UnregisterPushDeviceResponse]
+	getEconomicsRollup   *connect.Client[v1.GetEconomicsRollupRequest, v1.GetEconomicsRollupResponse]
+	listFailureMemories  *connect.Client[v1.ListFailureMemoriesRequest, v1.ListFailureMemoriesResponse]
 }
 
 // SubmitWorkOrder calls converge.v1.ConvergeService.SubmitWorkOrder.
@@ -841,6 +863,16 @@ func (c *convergeServiceClient) UnregisterPushDevice(ctx context.Context, req *c
 	return c.unregisterPushDevice.CallUnary(ctx, req)
 }
 
+// GetEconomicsRollup calls converge.v1.ConvergeService.GetEconomicsRollup.
+func (c *convergeServiceClient) GetEconomicsRollup(ctx context.Context, req *connect.Request[v1.GetEconomicsRollupRequest]) (*connect.Response[v1.GetEconomicsRollupResponse], error) {
+	return c.getEconomicsRollup.CallUnary(ctx, req)
+}
+
+// ListFailureMemories calls converge.v1.ConvergeService.ListFailureMemories.
+func (c *convergeServiceClient) ListFailureMemories(ctx context.Context, req *connect.Request[v1.ListFailureMemoriesRequest]) (*connect.Response[v1.ListFailureMemoriesResponse], error) {
+	return c.listFailureMemories.CallUnary(ctx, req)
+}
+
 // ConvergeServiceHandler is an implementation of the converge.v1.ConvergeService service.
 type ConvergeServiceHandler interface {
 	SubmitWorkOrder(context.Context, *connect.Request[v1.SubmitWorkOrderRequest]) (*connect.Response[v1.SubmitWorkOrderResponse], error)
@@ -892,6 +924,8 @@ type ConvergeServiceHandler interface {
 	PromoteCell(context.Context, *connect.Request[v1.PromoteCellRequest]) (*connect.Response[v1.PromoteCellResponse], error)
 	RegisterPushDevice(context.Context, *connect.Request[v1.RegisterPushDeviceRequest]) (*connect.Response[v1.RegisterPushDeviceResponse], error)
 	UnregisterPushDevice(context.Context, *connect.Request[v1.UnregisterPushDeviceRequest]) (*connect.Response[v1.UnregisterPushDeviceResponse], error)
+	GetEconomicsRollup(context.Context, *connect.Request[v1.GetEconomicsRollupRequest]) (*connect.Response[v1.GetEconomicsRollupResponse], error)
+	ListFailureMemories(context.Context, *connect.Request[v1.ListFailureMemoriesRequest]) (*connect.Response[v1.ListFailureMemoriesResponse], error)
 }
 
 // NewConvergeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1195,6 +1229,18 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("UnregisterPushDevice")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceGetEconomicsRollupHandler := connect.NewUnaryHandler(
+		ConvergeServiceGetEconomicsRollupProcedure,
+		svc.GetEconomicsRollup,
+		connect.WithSchema(convergeServiceMethods.ByName("GetEconomicsRollup")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceListFailureMemoriesHandler := connect.NewUnaryHandler(
+		ConvergeServiceListFailureMemoriesProcedure,
+		svc.ListFailureMemories,
+		connect.WithSchema(convergeServiceMethods.ByName("ListFailureMemories")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/converge.v1.ConvergeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConvergeServiceSubmitWorkOrderProcedure:
@@ -1295,6 +1341,10 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceRegisterPushDeviceHandler.ServeHTTP(w, r)
 		case ConvergeServiceUnregisterPushDeviceProcedure:
 			convergeServiceUnregisterPushDeviceHandler.ServeHTTP(w, r)
+		case ConvergeServiceGetEconomicsRollupProcedure:
+			convergeServiceGetEconomicsRollupHandler.ServeHTTP(w, r)
+		case ConvergeServiceListFailureMemoriesProcedure:
+			convergeServiceListFailureMemoriesHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1498,4 +1548,12 @@ func (UnimplementedConvergeServiceHandler) RegisterPushDevice(context.Context, *
 
 func (UnimplementedConvergeServiceHandler) UnregisterPushDevice(context.Context, *connect.Request[v1.UnregisterPushDeviceRequest]) (*connect.Response[v1.UnregisterPushDeviceResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.UnregisterPushDevice is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) GetEconomicsRollup(context.Context, *connect.Request[v1.GetEconomicsRollupRequest]) (*connect.Response[v1.GetEconomicsRollupResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetEconomicsRollup is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ListFailureMemories(context.Context, *connect.Request[v1.ListFailureMemoriesRequest]) (*connect.Response[v1.ListFailureMemoriesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ListFailureMemories is not implemented"))
 }

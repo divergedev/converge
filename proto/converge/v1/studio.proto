@@ -350,3 +350,71 @@ message UnregisterPushDeviceRequest {
 message UnregisterPushDeviceResponse {
   bool unregistered = 1;
 }
+
+message GetEconomicsRollupRequest {
+  string start_date = 1;
+  string end_date = 2;
+  string repo_path = 3;
+  string origin = 4;
+  string team = 5;
+}
+
+message EconomicsSummary {
+  int32 run_count = 1;
+  int32 merged_count = 2;
+  double total_llm_cost_usd = 3;
+  double total_sandbox_compute_usd = 4;
+  double total_preview_compute_usd = 5;
+  double total_combined_cost_usd = 6;
+  double total_ci_runner_minutes = 7;
+  double total_wall_clock_sec = 8;
+  optional double cost_per_merged_run_usd = 9;
+  optional double avg_prompt_cache_hit_ratio = 10;
+  int32 cache_measured_count = 11;
+  int32 reverted_count = 12;
+  double revert_rate = 13;
+  int32 human_touched_count = 14;
+  double human_touch_rate = 15;
+  int32 total_human_review_touches = 16;
+}
+
+message GetEconomicsRollupResponse {
+  EconomicsSummary total = 1;
+  map<string, EconomicsSummary> by_origin = 2;
+  map<string, EconomicsSummary> by_repo = 3;
+  string start_date = 4;
+  string end_date = 5;
+  string data_region = 6;
+  int32 records_skipped = 7;
+}
+
+message ListFailureMemoriesRequest {
+  string repo_scope = 1;
+  bool graduation_candidates_only = 2;
+  int32 min_prevented_retries = 3;
+  int32 limit = 4;
+}
+
+message FailureMemoryItem {
+  string memory_id = 1;
+  string data_region = 2;
+  string repo_scope = 3;
+  string tool_name = 4;
+  string normalized_err_hash = 5;
+  string lockfile_major_hash = 6;
+  string error_signature = 7;
+  string verified_fix_hint = 8;
+  repeated string provenance_run_ids = 9;
+  int32 times_retrieved = 10;
+  int32 prevented_retries = 11;
+  bool graduated_to_skill = 12;
+  google.protobuf.Timestamp last_matched_at = 13;
+  google.protobuf.Timestamp expires_at = 14;
+}
+
+message ListFailureMemoriesResponse {
+  repeated FailureMemoryItem memories = 1;
+  string data_region = 2;
+  int32 total_prevented_retries = 3;
+  int32 graduation_candidate_count = 4;
+}

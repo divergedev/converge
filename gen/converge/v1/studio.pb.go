@@ -3341,6 +3341,622 @@ func (x *UnregisterPushDeviceResponse) GetUnregistered() bool {
 	return false
 }
 
+type GetEconomicsRollupRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	StartDate     string                 `protobuf:"bytes,1,opt,name=start_date,json=startDate,proto3" json:"start_date,omitempty"`
+	EndDate       string                 `protobuf:"bytes,2,opt,name=end_date,json=endDate,proto3" json:"end_date,omitempty"`
+	RepoPath      string                 `protobuf:"bytes,3,opt,name=repo_path,json=repoPath,proto3" json:"repo_path,omitempty"`
+	Origin        string                 `protobuf:"bytes,4,opt,name=origin,proto3" json:"origin,omitempty"`
+	Team          string                 `protobuf:"bytes,5,opt,name=team,proto3" json:"team,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetEconomicsRollupRequest) Reset() {
+	*x = GetEconomicsRollupRequest{}
+	mi := &file_converge_v1_studio_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetEconomicsRollupRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetEconomicsRollupRequest) ProtoMessage() {}
+
+func (x *GetEconomicsRollupRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetEconomicsRollupRequest.ProtoReflect.Descriptor instead.
+func (*GetEconomicsRollupRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *GetEconomicsRollupRequest) GetStartDate() string {
+	if x != nil {
+		return x.StartDate
+	}
+	return ""
+}
+
+func (x *GetEconomicsRollupRequest) GetEndDate() string {
+	if x != nil {
+		return x.EndDate
+	}
+	return ""
+}
+
+func (x *GetEconomicsRollupRequest) GetRepoPath() string {
+	if x != nil {
+		return x.RepoPath
+	}
+	return ""
+}
+
+func (x *GetEconomicsRollupRequest) GetOrigin() string {
+	if x != nil {
+		return x.Origin
+	}
+	return ""
+}
+
+func (x *GetEconomicsRollupRequest) GetTeam() string {
+	if x != nil {
+		return x.Team
+	}
+	return ""
+}
+
+type EconomicsSummary struct {
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	RunCount                int32                  `protobuf:"varint,1,opt,name=run_count,json=runCount,proto3" json:"run_count,omitempty"`
+	MergedCount             int32                  `protobuf:"varint,2,opt,name=merged_count,json=mergedCount,proto3" json:"merged_count,omitempty"`
+	TotalLlmCostUsd         float64                `protobuf:"fixed64,3,opt,name=total_llm_cost_usd,json=totalLlmCostUsd,proto3" json:"total_llm_cost_usd,omitempty"`
+	TotalSandboxComputeUsd  float64                `protobuf:"fixed64,4,opt,name=total_sandbox_compute_usd,json=totalSandboxComputeUsd,proto3" json:"total_sandbox_compute_usd,omitempty"`
+	TotalPreviewComputeUsd  float64                `protobuf:"fixed64,5,opt,name=total_preview_compute_usd,json=totalPreviewComputeUsd,proto3" json:"total_preview_compute_usd,omitempty"`
+	TotalCombinedCostUsd    float64                `protobuf:"fixed64,6,opt,name=total_combined_cost_usd,json=totalCombinedCostUsd,proto3" json:"total_combined_cost_usd,omitempty"`
+	TotalCiRunnerMinutes    float64                `protobuf:"fixed64,7,opt,name=total_ci_runner_minutes,json=totalCiRunnerMinutes,proto3" json:"total_ci_runner_minutes,omitempty"`
+	TotalWallClockSec       float64                `protobuf:"fixed64,8,opt,name=total_wall_clock_sec,json=totalWallClockSec,proto3" json:"total_wall_clock_sec,omitempty"`
+	CostPerMergedRunUsd     *float64               `protobuf:"fixed64,9,opt,name=cost_per_merged_run_usd,json=costPerMergedRunUsd,proto3,oneof" json:"cost_per_merged_run_usd,omitempty"`
+	AvgPromptCacheHitRatio  *float64               `protobuf:"fixed64,10,opt,name=avg_prompt_cache_hit_ratio,json=avgPromptCacheHitRatio,proto3,oneof" json:"avg_prompt_cache_hit_ratio,omitempty"`
+	CacheMeasuredCount      int32                  `protobuf:"varint,11,opt,name=cache_measured_count,json=cacheMeasuredCount,proto3" json:"cache_measured_count,omitempty"`
+	RevertedCount           int32                  `protobuf:"varint,12,opt,name=reverted_count,json=revertedCount,proto3" json:"reverted_count,omitempty"`
+	RevertRate              float64                `protobuf:"fixed64,13,opt,name=revert_rate,json=revertRate,proto3" json:"revert_rate,omitempty"`
+	HumanTouchedCount       int32                  `protobuf:"varint,14,opt,name=human_touched_count,json=humanTouchedCount,proto3" json:"human_touched_count,omitempty"`
+	HumanTouchRate          float64                `protobuf:"fixed64,15,opt,name=human_touch_rate,json=humanTouchRate,proto3" json:"human_touch_rate,omitempty"`
+	TotalHumanReviewTouches int32                  `protobuf:"varint,16,opt,name=total_human_review_touches,json=totalHumanReviewTouches,proto3" json:"total_human_review_touches,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *EconomicsSummary) Reset() {
+	*x = EconomicsSummary{}
+	mi := &file_converge_v1_studio_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EconomicsSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EconomicsSummary) ProtoMessage() {}
+
+func (x *EconomicsSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EconomicsSummary.ProtoReflect.Descriptor instead.
+func (*EconomicsSummary) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *EconomicsSummary) GetRunCount() int32 {
+	if x != nil {
+		return x.RunCount
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetMergedCount() int32 {
+	if x != nil {
+		return x.MergedCount
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetTotalLlmCostUsd() float64 {
+	if x != nil {
+		return x.TotalLlmCostUsd
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetTotalSandboxComputeUsd() float64 {
+	if x != nil {
+		return x.TotalSandboxComputeUsd
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetTotalPreviewComputeUsd() float64 {
+	if x != nil {
+		return x.TotalPreviewComputeUsd
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetTotalCombinedCostUsd() float64 {
+	if x != nil {
+		return x.TotalCombinedCostUsd
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetTotalCiRunnerMinutes() float64 {
+	if x != nil {
+		return x.TotalCiRunnerMinutes
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetTotalWallClockSec() float64 {
+	if x != nil {
+		return x.TotalWallClockSec
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetCostPerMergedRunUsd() float64 {
+	if x != nil && x.CostPerMergedRunUsd != nil {
+		return *x.CostPerMergedRunUsd
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetAvgPromptCacheHitRatio() float64 {
+	if x != nil && x.AvgPromptCacheHitRatio != nil {
+		return *x.AvgPromptCacheHitRatio
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetCacheMeasuredCount() int32 {
+	if x != nil {
+		return x.CacheMeasuredCount
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetRevertedCount() int32 {
+	if x != nil {
+		return x.RevertedCount
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetRevertRate() float64 {
+	if x != nil {
+		return x.RevertRate
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetHumanTouchedCount() int32 {
+	if x != nil {
+		return x.HumanTouchedCount
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetHumanTouchRate() float64 {
+	if x != nil {
+		return x.HumanTouchRate
+	}
+	return 0
+}
+
+func (x *EconomicsSummary) GetTotalHumanReviewTouches() int32 {
+	if x != nil {
+		return x.TotalHumanReviewTouches
+	}
+	return 0
+}
+
+type GetEconomicsRollupResponse struct {
+	state          protoimpl.MessageState       `protogen:"open.v1"`
+	Total          *EconomicsSummary            `protobuf:"bytes,1,opt,name=total,proto3" json:"total,omitempty"`
+	ByOrigin       map[string]*EconomicsSummary `protobuf:"bytes,2,rep,name=by_origin,json=byOrigin,proto3" json:"by_origin,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	ByRepo         map[string]*EconomicsSummary `protobuf:"bytes,3,rep,name=by_repo,json=byRepo,proto3" json:"by_repo,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	StartDate      string                       `protobuf:"bytes,4,opt,name=start_date,json=startDate,proto3" json:"start_date,omitempty"`
+	EndDate        string                       `protobuf:"bytes,5,opt,name=end_date,json=endDate,proto3" json:"end_date,omitempty"`
+	DataRegion     string                       `protobuf:"bytes,6,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
+	RecordsSkipped int32                        `protobuf:"varint,7,opt,name=records_skipped,json=recordsSkipped,proto3" json:"records_skipped,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *GetEconomicsRollupResponse) Reset() {
+	*x = GetEconomicsRollupResponse{}
+	mi := &file_converge_v1_studio_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetEconomicsRollupResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetEconomicsRollupResponse) ProtoMessage() {}
+
+func (x *GetEconomicsRollupResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetEconomicsRollupResponse.ProtoReflect.Descriptor instead.
+func (*GetEconomicsRollupResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *GetEconomicsRollupResponse) GetTotal() *EconomicsSummary {
+	if x != nil {
+		return x.Total
+	}
+	return nil
+}
+
+func (x *GetEconomicsRollupResponse) GetByOrigin() map[string]*EconomicsSummary {
+	if x != nil {
+		return x.ByOrigin
+	}
+	return nil
+}
+
+func (x *GetEconomicsRollupResponse) GetByRepo() map[string]*EconomicsSummary {
+	if x != nil {
+		return x.ByRepo
+	}
+	return nil
+}
+
+func (x *GetEconomicsRollupResponse) GetStartDate() string {
+	if x != nil {
+		return x.StartDate
+	}
+	return ""
+}
+
+func (x *GetEconomicsRollupResponse) GetEndDate() string {
+	if x != nil {
+		return x.EndDate
+	}
+	return ""
+}
+
+func (x *GetEconomicsRollupResponse) GetDataRegion() string {
+	if x != nil {
+		return x.DataRegion
+	}
+	return ""
+}
+
+func (x *GetEconomicsRollupResponse) GetRecordsSkipped() int32 {
+	if x != nil {
+		return x.RecordsSkipped
+	}
+	return 0
+}
+
+type ListFailureMemoriesRequest struct {
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	RepoScope                string                 `protobuf:"bytes,1,opt,name=repo_scope,json=repoScope,proto3" json:"repo_scope,omitempty"`
+	GraduationCandidatesOnly bool                   `protobuf:"varint,2,opt,name=graduation_candidates_only,json=graduationCandidatesOnly,proto3" json:"graduation_candidates_only,omitempty"`
+	MinPreventedRetries      int32                  `protobuf:"varint,3,opt,name=min_prevented_retries,json=minPreventedRetries,proto3" json:"min_prevented_retries,omitempty"`
+	Limit                    int32                  `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *ListFailureMemoriesRequest) Reset() {
+	*x = ListFailureMemoriesRequest{}
+	mi := &file_converge_v1_studio_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListFailureMemoriesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListFailureMemoriesRequest) ProtoMessage() {}
+
+func (x *ListFailureMemoriesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListFailureMemoriesRequest.ProtoReflect.Descriptor instead.
+func (*ListFailureMemoriesRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *ListFailureMemoriesRequest) GetRepoScope() string {
+	if x != nil {
+		return x.RepoScope
+	}
+	return ""
+}
+
+func (x *ListFailureMemoriesRequest) GetGraduationCandidatesOnly() bool {
+	if x != nil {
+		return x.GraduationCandidatesOnly
+	}
+	return false
+}
+
+func (x *ListFailureMemoriesRequest) GetMinPreventedRetries() int32 {
+	if x != nil {
+		return x.MinPreventedRetries
+	}
+	return 0
+}
+
+func (x *ListFailureMemoriesRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type FailureMemoryItem struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	MemoryId          string                 `protobuf:"bytes,1,opt,name=memory_id,json=memoryId,proto3" json:"memory_id,omitempty"`
+	DataRegion        string                 `protobuf:"bytes,2,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
+	RepoScope         string                 `protobuf:"bytes,3,opt,name=repo_scope,json=repoScope,proto3" json:"repo_scope,omitempty"`
+	ToolName          string                 `protobuf:"bytes,4,opt,name=tool_name,json=toolName,proto3" json:"tool_name,omitempty"`
+	NormalizedErrHash string                 `protobuf:"bytes,5,opt,name=normalized_err_hash,json=normalizedErrHash,proto3" json:"normalized_err_hash,omitempty"`
+	LockfileMajorHash string                 `protobuf:"bytes,6,opt,name=lockfile_major_hash,json=lockfileMajorHash,proto3" json:"lockfile_major_hash,omitempty"`
+	ErrorSignature    string                 `protobuf:"bytes,7,opt,name=error_signature,json=errorSignature,proto3" json:"error_signature,omitempty"`
+	VerifiedFixHint   string                 `protobuf:"bytes,8,opt,name=verified_fix_hint,json=verifiedFixHint,proto3" json:"verified_fix_hint,omitempty"`
+	ProvenanceRunIds  []string               `protobuf:"bytes,9,rep,name=provenance_run_ids,json=provenanceRunIds,proto3" json:"provenance_run_ids,omitempty"`
+	TimesRetrieved    int32                  `protobuf:"varint,10,opt,name=times_retrieved,json=timesRetrieved,proto3" json:"times_retrieved,omitempty"`
+	PreventedRetries  int32                  `protobuf:"varint,11,opt,name=prevented_retries,json=preventedRetries,proto3" json:"prevented_retries,omitempty"`
+	GraduatedToSkill  bool                   `protobuf:"varint,12,opt,name=graduated_to_skill,json=graduatedToSkill,proto3" json:"graduated_to_skill,omitempty"`
+	LastMatchedAt     *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=last_matched_at,json=lastMatchedAt,proto3" json:"last_matched_at,omitempty"`
+	ExpiresAt         *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *FailureMemoryItem) Reset() {
+	*x = FailureMemoryItem{}
+	mi := &file_converge_v1_studio_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FailureMemoryItem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FailureMemoryItem) ProtoMessage() {}
+
+func (x *FailureMemoryItem) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FailureMemoryItem.ProtoReflect.Descriptor instead.
+func (*FailureMemoryItem) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *FailureMemoryItem) GetMemoryId() string {
+	if x != nil {
+		return x.MemoryId
+	}
+	return ""
+}
+
+func (x *FailureMemoryItem) GetDataRegion() string {
+	if x != nil {
+		return x.DataRegion
+	}
+	return ""
+}
+
+func (x *FailureMemoryItem) GetRepoScope() string {
+	if x != nil {
+		return x.RepoScope
+	}
+	return ""
+}
+
+func (x *FailureMemoryItem) GetToolName() string {
+	if x != nil {
+		return x.ToolName
+	}
+	return ""
+}
+
+func (x *FailureMemoryItem) GetNormalizedErrHash() string {
+	if x != nil {
+		return x.NormalizedErrHash
+	}
+	return ""
+}
+
+func (x *FailureMemoryItem) GetLockfileMajorHash() string {
+	if x != nil {
+		return x.LockfileMajorHash
+	}
+	return ""
+}
+
+func (x *FailureMemoryItem) GetErrorSignature() string {
+	if x != nil {
+		return x.ErrorSignature
+	}
+	return ""
+}
+
+func (x *FailureMemoryItem) GetVerifiedFixHint() string {
+	if x != nil {
+		return x.VerifiedFixHint
+	}
+	return ""
+}
+
+func (x *FailureMemoryItem) GetProvenanceRunIds() []string {
+	if x != nil {
+		return x.ProvenanceRunIds
+	}
+	return nil
+}
+
+func (x *FailureMemoryItem) GetTimesRetrieved() int32 {
+	if x != nil {
+		return x.TimesRetrieved
+	}
+	return 0
+}
+
+func (x *FailureMemoryItem) GetPreventedRetries() int32 {
+	if x != nil {
+		return x.PreventedRetries
+	}
+	return 0
+}
+
+func (x *FailureMemoryItem) GetGraduatedToSkill() bool {
+	if x != nil {
+		return x.GraduatedToSkill
+	}
+	return false
+}
+
+func (x *FailureMemoryItem) GetLastMatchedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.LastMatchedAt
+	}
+	return nil
+}
+
+func (x *FailureMemoryItem) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+type ListFailureMemoriesResponse struct {
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	Memories                 []*FailureMemoryItem   `protobuf:"bytes,1,rep,name=memories,proto3" json:"memories,omitempty"`
+	DataRegion               string                 `protobuf:"bytes,2,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
+	TotalPreventedRetries    int32                  `protobuf:"varint,3,opt,name=total_prevented_retries,json=totalPreventedRetries,proto3" json:"total_prevented_retries,omitempty"`
+	GraduationCandidateCount int32                  `protobuf:"varint,4,opt,name=graduation_candidate_count,json=graduationCandidateCount,proto3" json:"graduation_candidate_count,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *ListFailureMemoriesResponse) Reset() {
+	*x = ListFailureMemoriesResponse{}
+	mi := &file_converge_v1_studio_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListFailureMemoriesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListFailureMemoriesResponse) ProtoMessage() {}
+
+func (x *ListFailureMemoriesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListFailureMemoriesResponse.ProtoReflect.Descriptor instead.
+func (*ListFailureMemoriesResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *ListFailureMemoriesResponse) GetMemories() []*FailureMemoryItem {
+	if x != nil {
+		return x.Memories
+	}
+	return nil
+}
+
+func (x *ListFailureMemoriesResponse) GetDataRegion() string {
+	if x != nil {
+		return x.DataRegion
+	}
+	return ""
+}
+
+func (x *ListFailureMemoriesResponse) GetTotalPreventedRetries() int32 {
+	if x != nil {
+		return x.TotalPreventedRetries
+	}
+	return 0
+}
+
+func (x *ListFailureMemoriesResponse) GetGraduationCandidateCount() int32 {
+	if x != nil {
+		return x.GraduationCandidateCount
+	}
+	return 0
+}
+
 var File_converge_v1_studio_proto protoreflect.FileDescriptor
 
 const file_converge_v1_studio_proto_rawDesc = "" +
@@ -3654,7 +4270,82 @@ const file_converge_v1_studio_proto_rawDesc = "" +
 	"\n" +
 	"push_token\x18\x02 \x01(\tR\tpushToken\"B\n" +
 	"\x1cUnregisterPushDeviceResponse\x12\"\n" +
-	"\funregistered\x18\x01 \x01(\bR\funregistered*_\n" +
+	"\funregistered\x18\x01 \x01(\bR\funregistered\"\x9e\x01\n" +
+	"\x19GetEconomicsRollupRequest\x12\x1d\n" +
+	"\n" +
+	"start_date\x18\x01 \x01(\tR\tstartDate\x12\x19\n" +
+	"\bend_date\x18\x02 \x01(\tR\aendDate\x12\x1b\n" +
+	"\trepo_path\x18\x03 \x01(\tR\brepoPath\x12\x16\n" +
+	"\x06origin\x18\x04 \x01(\tR\x06origin\x12\x12\n" +
+	"\x04team\x18\x05 \x01(\tR\x04team\"\xdc\x06\n" +
+	"\x10EconomicsSummary\x12\x1b\n" +
+	"\trun_count\x18\x01 \x01(\x05R\brunCount\x12!\n" +
+	"\fmerged_count\x18\x02 \x01(\x05R\vmergedCount\x12+\n" +
+	"\x12total_llm_cost_usd\x18\x03 \x01(\x01R\x0ftotalLlmCostUsd\x129\n" +
+	"\x19total_sandbox_compute_usd\x18\x04 \x01(\x01R\x16totalSandboxComputeUsd\x129\n" +
+	"\x19total_preview_compute_usd\x18\x05 \x01(\x01R\x16totalPreviewComputeUsd\x125\n" +
+	"\x17total_combined_cost_usd\x18\x06 \x01(\x01R\x14totalCombinedCostUsd\x125\n" +
+	"\x17total_ci_runner_minutes\x18\a \x01(\x01R\x14totalCiRunnerMinutes\x12/\n" +
+	"\x14total_wall_clock_sec\x18\b \x01(\x01R\x11totalWallClockSec\x129\n" +
+	"\x17cost_per_merged_run_usd\x18\t \x01(\x01H\x00R\x13costPerMergedRunUsd\x88\x01\x01\x12?\n" +
+	"\x1aavg_prompt_cache_hit_ratio\x18\n" +
+	" \x01(\x01H\x01R\x16avgPromptCacheHitRatio\x88\x01\x01\x120\n" +
+	"\x14cache_measured_count\x18\v \x01(\x05R\x12cacheMeasuredCount\x12%\n" +
+	"\x0ereverted_count\x18\f \x01(\x05R\rrevertedCount\x12\x1f\n" +
+	"\vrevert_rate\x18\r \x01(\x01R\n" +
+	"revertRate\x12.\n" +
+	"\x13human_touched_count\x18\x0e \x01(\x05R\x11humanTouchedCount\x12(\n" +
+	"\x10human_touch_rate\x18\x0f \x01(\x01R\x0ehumanTouchRate\x12;\n" +
+	"\x1atotal_human_review_touches\x18\x10 \x01(\x05R\x17totalHumanReviewTouchesB\x1a\n" +
+	"\x18_cost_per_merged_run_usdB\x1d\n" +
+	"\x1b_avg_prompt_cache_hit_ratio\"\xad\x04\n" +
+	"\x1aGetEconomicsRollupResponse\x123\n" +
+	"\x05total\x18\x01 \x01(\v2\x1d.converge.v1.EconomicsSummaryR\x05total\x12R\n" +
+	"\tby_origin\x18\x02 \x03(\v25.converge.v1.GetEconomicsRollupResponse.ByOriginEntryR\bbyOrigin\x12L\n" +
+	"\aby_repo\x18\x03 \x03(\v23.converge.v1.GetEconomicsRollupResponse.ByRepoEntryR\x06byRepo\x12\x1d\n" +
+	"\n" +
+	"start_date\x18\x04 \x01(\tR\tstartDate\x12\x19\n" +
+	"\bend_date\x18\x05 \x01(\tR\aendDate\x12\x1f\n" +
+	"\vdata_region\x18\x06 \x01(\tR\n" +
+	"dataRegion\x12'\n" +
+	"\x0frecords_skipped\x18\a \x01(\x05R\x0erecordsSkipped\x1aZ\n" +
+	"\rByOriginEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x123\n" +
+	"\x05value\x18\x02 \x01(\v2\x1d.converge.v1.EconomicsSummaryR\x05value:\x028\x01\x1aX\n" +
+	"\vByRepoEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x123\n" +
+	"\x05value\x18\x02 \x01(\v2\x1d.converge.v1.EconomicsSummaryR\x05value:\x028\x01\"\xc3\x01\n" +
+	"\x1aListFailureMemoriesRequest\x12\x1d\n" +
+	"\n" +
+	"repo_scope\x18\x01 \x01(\tR\trepoScope\x12<\n" +
+	"\x1agraduation_candidates_only\x18\x02 \x01(\bR\x18graduationCandidatesOnly\x122\n" +
+	"\x15min_prevented_retries\x18\x03 \x01(\x05R\x13minPreventedRetries\x12\x14\n" +
+	"\x05limit\x18\x04 \x01(\x05R\x05limit\"\xf3\x04\n" +
+	"\x11FailureMemoryItem\x12\x1b\n" +
+	"\tmemory_id\x18\x01 \x01(\tR\bmemoryId\x12\x1f\n" +
+	"\vdata_region\x18\x02 \x01(\tR\n" +
+	"dataRegion\x12\x1d\n" +
+	"\n" +
+	"repo_scope\x18\x03 \x01(\tR\trepoScope\x12\x1b\n" +
+	"\ttool_name\x18\x04 \x01(\tR\btoolName\x12.\n" +
+	"\x13normalized_err_hash\x18\x05 \x01(\tR\x11normalizedErrHash\x12.\n" +
+	"\x13lockfile_major_hash\x18\x06 \x01(\tR\x11lockfileMajorHash\x12'\n" +
+	"\x0ferror_signature\x18\a \x01(\tR\x0eerrorSignature\x12*\n" +
+	"\x11verified_fix_hint\x18\b \x01(\tR\x0fverifiedFixHint\x12,\n" +
+	"\x12provenance_run_ids\x18\t \x03(\tR\x10provenanceRunIds\x12'\n" +
+	"\x0ftimes_retrieved\x18\n" +
+	" \x01(\x05R\x0etimesRetrieved\x12+\n" +
+	"\x11prevented_retries\x18\v \x01(\x05R\x10preventedRetries\x12,\n" +
+	"\x12graduated_to_skill\x18\f \x01(\bR\x10graduatedToSkill\x12B\n" +
+	"\x0flast_matched_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\rlastMatchedAt\x129\n" +
+	"\n" +
+	"expires_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xf0\x01\n" +
+	"\x1bListFailureMemoriesResponse\x12:\n" +
+	"\bmemories\x18\x01 \x03(\v2\x1e.converge.v1.FailureMemoryItemR\bmemories\x12\x1f\n" +
+	"\vdata_region\x18\x02 \x01(\tR\n" +
+	"dataRegion\x126\n" +
+	"\x17total_prevented_retries\x18\x03 \x01(\x05R\x15totalPreventedRetries\x12<\n" +
+	"\x1agraduation_candidate_count\x18\x04 \x01(\x05R\x18graduationCandidateCount*_\n" +
 	"\fPushPlatform\x12\x1d\n" +
 	"\x19PUSH_PLATFORM_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11PUSH_PLATFORM_IOS\x10\x01\x12\x19\n" +
@@ -3673,7 +4364,7 @@ func file_converge_v1_studio_proto_rawDescGZIP() []byte {
 }
 
 var file_converge_v1_studio_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_converge_v1_studio_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
+var file_converge_v1_studio_proto_msgTypes = make([]protoimpl.MessageInfo, 55)
 var file_converge_v1_studio_proto_goTypes = []any{
 	(PushPlatform)(0),                    // 0: converge.v1.PushPlatform
 	(*MergeGateCheck)(nil),               // 1: converge.v1.MergeGateCheck
@@ -3723,30 +4414,38 @@ var file_converge_v1_studio_proto_goTypes = []any{
 	(*RegisterPushDeviceResponse)(nil),   // 45: converge.v1.RegisterPushDeviceResponse
 	(*UnregisterPushDeviceRequest)(nil),  // 46: converge.v1.UnregisterPushDeviceRequest
 	(*UnregisterPushDeviceResponse)(nil), // 47: converge.v1.UnregisterPushDeviceResponse
-	(*timestamppb.Timestamp)(nil),        // 48: google.protobuf.Timestamp
-	(*TaskStateSnapshot)(nil),            // 49: converge.v1.TaskStateSnapshot
-	(*ProofBundle)(nil),                  // 50: converge.v1.ProofBundle
-	(*ControlFlags)(nil),                 // 51: converge.v1.ControlFlags
-	(*durationpb.Duration)(nil),          // 52: google.protobuf.Duration
+	(*GetEconomicsRollupRequest)(nil),    // 48: converge.v1.GetEconomicsRollupRequest
+	(*EconomicsSummary)(nil),             // 49: converge.v1.EconomicsSummary
+	(*GetEconomicsRollupResponse)(nil),   // 50: converge.v1.GetEconomicsRollupResponse
+	(*ListFailureMemoriesRequest)(nil),   // 51: converge.v1.ListFailureMemoriesRequest
+	(*FailureMemoryItem)(nil),            // 52: converge.v1.FailureMemoryItem
+	(*ListFailureMemoriesResponse)(nil),  // 53: converge.v1.ListFailureMemoriesResponse
+	nil,                                  // 54: converge.v1.GetEconomicsRollupResponse.ByOriginEntry
+	nil,                                  // 55: converge.v1.GetEconomicsRollupResponse.ByRepoEntry
+	(*timestamppb.Timestamp)(nil),        // 56: google.protobuf.Timestamp
+	(*TaskStateSnapshot)(nil),            // 57: converge.v1.TaskStateSnapshot
+	(*ProofBundle)(nil),                  // 58: converge.v1.ProofBundle
+	(*ControlFlags)(nil),                 // 59: converge.v1.ControlFlags
+	(*durationpb.Duration)(nil),          // 60: google.protobuf.Duration
 }
 var file_converge_v1_studio_proto_depIdxs = []int32{
-	48, // 0: converge.v1.RunEvent.created_at:type_name -> google.protobuf.Timestamp
-	48, // 1: converge.v1.RunSummary.created_at:type_name -> google.protobuf.Timestamp
-	48, // 2: converge.v1.RunSummary.updated_at:type_name -> google.protobuf.Timestamp
+	56, // 0: converge.v1.RunEvent.created_at:type_name -> google.protobuf.Timestamp
+	56, // 1: converge.v1.RunSummary.created_at:type_name -> google.protobuf.Timestamp
+	56, // 2: converge.v1.RunSummary.updated_at:type_name -> google.protobuf.Timestamp
 	3,  // 3: converge.v1.RunDetail.summary:type_name -> converge.v1.RunSummary
 	1,  // 4: converge.v1.RunDetail.merge_gates:type_name -> converge.v1.MergeGateCheck
-	49, // 5: converge.v1.RunDetail.snapshot:type_name -> converge.v1.TaskStateSnapshot
-	50, // 6: converge.v1.RunDetail.proof:type_name -> converge.v1.ProofBundle
+	57, // 5: converge.v1.RunDetail.snapshot:type_name -> converge.v1.TaskStateSnapshot
+	58, // 6: converge.v1.RunDetail.proof:type_name -> converge.v1.ProofBundle
 	2,  // 7: converge.v1.RunDetail.recent_events:type_name -> converge.v1.RunEvent
 	3,  // 8: converge.v1.ActionInboxItem.run:type_name -> converge.v1.RunSummary
-	48, // 9: converge.v1.ActionInboxItem.since:type_name -> google.protobuf.Timestamp
-	48, // 10: converge.v1.LeaseInfo.acquired_at:type_name -> google.protobuf.Timestamp
-	48, // 11: converge.v1.LeaseInfo.expires_at:type_name -> google.protobuf.Timestamp
-	51, // 12: converge.v1.FactorySummary.control_flags:type_name -> converge.v1.ControlFlags
-	48, // 13: converge.v1.FactorySummary.window_start:type_name -> google.protobuf.Timestamp
-	48, // 14: converge.v1.FactorySummary.window_end:type_name -> google.protobuf.Timestamp
+	56, // 9: converge.v1.ActionInboxItem.since:type_name -> google.protobuf.Timestamp
+	56, // 10: converge.v1.LeaseInfo.acquired_at:type_name -> google.protobuf.Timestamp
+	56, // 11: converge.v1.LeaseInfo.expires_at:type_name -> google.protobuf.Timestamp
+	59, // 12: converge.v1.FactorySummary.control_flags:type_name -> converge.v1.ControlFlags
+	56, // 13: converge.v1.FactorySummary.window_start:type_name -> google.protobuf.Timestamp
+	56, // 14: converge.v1.FactorySummary.window_end:type_name -> google.protobuf.Timestamp
 	9,  // 15: converge.v1.RunDiff.files:type_name -> converge.v1.DiffFile
-	48, // 16: converge.v1.RunArtifact.created_at:type_name -> google.protobuf.Timestamp
+	56, // 16: converge.v1.RunArtifact.created_at:type_name -> google.protobuf.Timestamp
 	3,  // 17: converge.v1.ListRunsResponse.runs:type_name -> converge.v1.RunSummary
 	4,  // 18: converge.v1.GetRunDetailResponse.detail:type_name -> converge.v1.RunDetail
 	5,  // 19: converge.v1.ListActionInboxResponse.items:type_name -> converge.v1.ActionInboxItem
@@ -3754,22 +4453,30 @@ var file_converge_v1_studio_proto_depIdxs = []int32{
 	7,  // 21: converge.v1.ListCatalogReposResponse.repos:type_name -> converge.v1.CatalogRepo
 	24, // 22: converge.v1.GetWorkOrderOptionsResponse.models:type_name -> converge.v1.ModelOption
 	25, // 23: converge.v1.ModelOption.efforts:type_name -> converge.v1.ModelEffortOption
-	52, // 24: converge.v1.GetFactorySummaryRequest.window:type_name -> google.protobuf.Duration
+	60, // 24: converge.v1.GetFactorySummaryRequest.window:type_name -> google.protobuf.Duration
 	8,  // 25: converge.v1.GetFactorySummaryResponse.summary:type_name -> converge.v1.FactorySummary
 	10, // 26: converge.v1.GetRunDiffResponse.diff:type_name -> converge.v1.RunDiff
 	11, // 27: converge.v1.GetRunArtifactResponse.artifact:type_name -> converge.v1.RunArtifact
 	2,  // 28: converge.v1.WatchRunEventsResponse.event:type_name -> converge.v1.RunEvent
-	51, // 29: converge.v1.SetControlFlagsResponse.flags:type_name -> converge.v1.ControlFlags
-	48, // 30: converge.v1.SetControlFlagsResponse.updated_at:type_name -> google.protobuf.Timestamp
-	48, // 31: converge.v1.ResetCanaryCircuitResponse.reset_at:type_name -> google.protobuf.Timestamp
-	48, // 32: converge.v1.RedactMissionContentResponse.redacted_at:type_name -> google.protobuf.Timestamp
+	59, // 29: converge.v1.SetControlFlagsResponse.flags:type_name -> converge.v1.ControlFlags
+	56, // 30: converge.v1.SetControlFlagsResponse.updated_at:type_name -> google.protobuf.Timestamp
+	56, // 31: converge.v1.ResetCanaryCircuitResponse.reset_at:type_name -> google.protobuf.Timestamp
+	56, // 32: converge.v1.RedactMissionContentResponse.redacted_at:type_name -> google.protobuf.Timestamp
 	0,  // 33: converge.v1.RegisterPushDeviceRequest.platform:type_name -> converge.v1.PushPlatform
-	48, // 34: converge.v1.RegisterPushDeviceResponse.updated_at:type_name -> google.protobuf.Timestamp
-	35, // [35:35] is the sub-list for method output_type
-	35, // [35:35] is the sub-list for method input_type
-	35, // [35:35] is the sub-list for extension type_name
-	35, // [35:35] is the sub-list for extension extendee
-	0,  // [0:35] is the sub-list for field type_name
+	56, // 34: converge.v1.RegisterPushDeviceResponse.updated_at:type_name -> google.protobuf.Timestamp
+	49, // 35: converge.v1.GetEconomicsRollupResponse.total:type_name -> converge.v1.EconomicsSummary
+	54, // 36: converge.v1.GetEconomicsRollupResponse.by_origin:type_name -> converge.v1.GetEconomicsRollupResponse.ByOriginEntry
+	55, // 37: converge.v1.GetEconomicsRollupResponse.by_repo:type_name -> converge.v1.GetEconomicsRollupResponse.ByRepoEntry
+	56, // 38: converge.v1.FailureMemoryItem.last_matched_at:type_name -> google.protobuf.Timestamp
+	56, // 39: converge.v1.FailureMemoryItem.expires_at:type_name -> google.protobuf.Timestamp
+	52, // 40: converge.v1.ListFailureMemoriesResponse.memories:type_name -> converge.v1.FailureMemoryItem
+	49, // 41: converge.v1.GetEconomicsRollupResponse.ByOriginEntry.value:type_name -> converge.v1.EconomicsSummary
+	49, // 42: converge.v1.GetEconomicsRollupResponse.ByRepoEntry.value:type_name -> converge.v1.EconomicsSummary
+	43, // [43:43] is the sub-list for method output_type
+	43, // [43:43] is the sub-list for method input_type
+	43, // [43:43] is the sub-list for extension type_name
+	43, // [43:43] is the sub-list for extension extendee
+	0,  // [0:43] is the sub-list for field type_name
 }
 
 func init() { file_converge_v1_studio_proto_init() }
@@ -3778,13 +4485,14 @@ func file_converge_v1_studio_proto_init() {
 		return
 	}
 	file_converge_v1_converge_proto_init()
+	file_converge_v1_studio_proto_msgTypes[48].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_converge_v1_studio_proto_rawDesc), len(file_converge_v1_studio_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   47,
+			NumMessages:   55,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

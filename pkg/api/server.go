@@ -23,6 +23,7 @@ import (
 	"github.com/divergedev/converge/pkg/egress"
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/ingest"
+	"github.com/divergedev/converge/pkg/metrics"
 	"github.com/divergedev/converge/pkg/planner"
 	"github.com/divergedev/converge/pkg/residency"
 	"github.com/divergedev/converge/pkg/workflows"
@@ -154,6 +155,8 @@ type Config struct {
 	ControlFlags        activities.ControlFlagsProvider
 	RunIndex            index.RunIndex
 	Stream              index.StreamBroker
+	FailureMemory       index.FailureMemoryStore
+	EconomicsProvider   metrics.EconomicsReader
 	ControlFlagsWriter  ControlFlagsWriter
 	CanaryResetter      CanaryResetter
 	AuditVerifier       AuditVerifier
