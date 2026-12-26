@@ -47,6 +47,7 @@ type AdoptChangeInput struct {
 	ExtraProtectedPatterns []string              `json:"extraProtectedPatterns,omitempty"`
 	LiveControlEnabled     bool                  `json:"liveControlEnabled,omitempty"`
 	MaxPauseDuration       time.Duration         `json:"maxPauseDuration,omitempty"`
+	TaskQueues             TaskQueues            `json:"taskQueues,omitempty"`
 	Metadata               map[string]string     `json:"metadata,omitempty"`
 }
 
@@ -127,14 +128,20 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 		StartToCloseTimeout: 30 * time.Second,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
 	})
-	vcsCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+	vcsOpts := workflow.ActivityOptions{
 		StartToCloseTimeout: 2 * time.Minute,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 5},
-	})
-	verifyCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+	}
+	verifyOpts := workflow.ActivityOptions{
 		StartToCloseTimeout: 5 * time.Minute,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
-	})
+	}
+	if tq := strings.TrimSpace(in.TaskQueues.VCS); tq != "" {
+		vcsOpts.TaskQueue = tq
+		verifyOpts.TaskQueue = tq
+	}
+	vcsCtx := workflow.WithActivityOptions(ctx, vcsOpts)
+	verifyCtx := workflow.WithActivityOptions(ctx, verifyOpts)
 
 	runID := strings.TrimSpace(in.Order.RunID)
 	if runID == "" {

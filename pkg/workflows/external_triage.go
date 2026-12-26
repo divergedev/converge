@@ -29,6 +29,7 @@ type ExternalTriageInput struct {
 	DefaultTier                converge.AutonomyTier `json:"defaultTier,omitempty"`
 	ReevaluateCooldown         time.Duration         `json:"reevaluateCooldown,omitempty"`
 	EnableShadowReconciliation bool                  `json:"enableShadowReconciliation,omitempty"`
+	TaskQueues                 TaskQueues            `json:"taskQueues,omitempty"`
 }
 
 // TriageItemResult records the triage action taken for a single external PR/MR.
@@ -77,10 +78,14 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 		StartToCloseTimeout: 30 * time.Second,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
 	})
-	vcsCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+	vcsOpts := workflow.ActivityOptions{
 		StartToCloseTimeout: 2 * time.Minute,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
-	})
+	}
+	if tq := strings.TrimSpace(in.TaskQueues.VCS); tq != "" {
+		vcsOpts.TaskQueue = tq
+	}
+	vcsCtx := workflow.WithActivityOptions(ctx, vcsOpts)
 
 	var changes []converge.ExternalChange
 	if err := workflow.ExecuteActivity(vcsCtx, actRef.ListOpenExternalChanges, activities.ListOpenExternalChangesRequest{
@@ -306,6 +311,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 				Labels:        ch.Labels,
 				WebURL:        ch.WebURL,
 				EffectiveTier: in.DefaultTier,
+				TaskQueues:    in.TaskQueues,
 				Order: converge.WorkOrder{
 					RunID:          wfID,
 					Tier:           in.DefaultTier,
