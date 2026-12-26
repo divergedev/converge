@@ -204,6 +204,12 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		activeParentPatchSHA256        string
 		activeSteerSHA256              string
 		currentCell                    *repair.AttemptCell
+		stashedCheckpoint              *CheckpointSummary
+		lastFailureDigest              string
+		reviewDecision                 converge.ReviewDecision
+		hasReview                      bool
+		ciPassed                       bool
+		ciSourceSHA                    string
 		proof                          = converge.ProofBundle{
 			RepoPath:              in.RepoPath,
 			CodemodOnly:           in.CodemodOnly,
@@ -226,6 +232,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	updSteerCh := workflow.NewBufferedChannel(ctx, 16)
 	updAbortCh := workflow.NewBufferedChannel(ctx, 16)
 	updPromoteCh := workflow.NewBufferedChannel(ctx, 16)
+	updHandbackCh := workflow.NewBufferedChannel(ctx, 16)
 
 	isTaskTerminal := func(state string) bool {
 		switch state {
@@ -239,7 +246,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	if err := workflow.SetUpdateHandlerWithOptions(
 		ctx,
 		UpdateTaskControl,
-		func(_ workflow.Context, req TaskControlUpdateRequest) (TaskControlUpdateResponse, error) {
+		func(updCtx workflow.Context, req TaskControlUpdateRequest) (TaskControlUpdateResponse, error) {
 			action := strings.ToLower(strings.TrimSpace(req.Action))
 			switch action {
 			case "pause":
@@ -275,6 +282,75 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					CellID:          req.CellID,
 					ExpectedHeadSHA: req.ExpectedHeadSHA,
 					Actor:           req.Actor,
+				})
+			case "handback":
+				expectedSHA := strings.ToLower(strings.TrimSpace(req.ExpectedHeadSHA))
+				actor := strings.TrimSpace(req.Actor)
+				instr := strings.TrimSpace(req.Instructions)
+				if snap.ChangeID != "" || strings.TrimSpace(in.ExistingBranch) != "" {
+					updVCSCtx := workflow.WithActivityOptions(updCtx, vcsShortOpts)
+					var live converge.MergeState
+					if err := workflow.ExecuteActivity(updVCSCtx, actRef.GetLiveMergeState, activities.PollChangeStatusRequest{
+						RepoPath: in.RepoPath,
+						ChangeID: snap.ChangeID,
+					}).Get(updCtx, &live); err != nil {
+						return TaskControlUpdateResponse{}, err
+					}
+					liveSHA := strings.ToLower(strings.TrimSpace(live.ChangeHeadSHA))
+					if liveSHA == "" || liveSHA != expectedSHA {
+						return TaskControlUpdateResponse{}, temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("live head SHA %q does not match expected %s", live.ChangeHeadSHA, expectedSHA),
+							UpdateErrHeadSHAStale,
+							nil,
+						)
+					}
+				}
+				snap.TrustedBaseSHA = expectedSHA
+				snap.HeadSHA = expectedSHA
+				proof.BaseSHA = expectedSHA
+				proof.HeadSHA = expectedSHA
+				proof.CISourceSHA = ""
+				stashedCheckpoint = nil
+				snap.Checkpoint = nil
+				activeParentCellID = repair.RootCellID
+				activeParentBaseSHA = ""
+				activeParentPatchURI = ""
+				activeParentPatchSHA256 = ""
+				archive.InvalidateBaseSHA(expectedSHA)
+				syncArchiveSnapshot()
+				ciPassed = false
+				ciSourceSHA = ""
+				hasReview = false
+				reviewDecision = converge.ReviewDecision{}
+				lastFailureDigest = ""
+				instructionsSHA256 := ""
+				if instr != "" {
+					instructionsSHA256 = converge.ComputeInstructionsSHA256(instr)
+					pendingSteers = append(pendingSteers, instr)
+				}
+				auditProof := proof
+				auditProof.BaseSHA = expectedSHA
+				auditProof.HeadSHA = expectedSHA
+				updShortCtx := workflow.WithActivityOptions(updCtx, shortOpts)
+				_ = workflow.ExecuteActivity(updShortCtx, actRef.RecordAudit, activities.AuditRecord{
+					Timestamp:          workflow.Now(updCtx),
+					Order:              in.Order,
+					Proof:              auditProof,
+					Outcome:            "human_handback",
+					ChangeID:           snap.ChangeID,
+					Reason:             "human_handback",
+					ReasonCode:         "human_handback",
+					DataRegion:         in.Order.DataRegion,
+					Actor:              actor,
+					AuthMode:           strings.TrimSpace(req.CallerChannel),
+					ExpectedHeadSHA:    expectedSHA,
+					InstructionsSHA256: instructionsSHA256,
+				}).Get(updCtx, nil)
+				updHandbackCh.SendAsync(ResumeSignal{
+					Reason:          req.Reason,
+					Actor:           actor,
+					ExpectedHeadSHA: expectedSHA,
+					KeepWIP:         false,
 				})
 			}
 			return TaskControlUpdateResponse{
@@ -340,6 +416,35 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					}
 				case "abort":
 					// Allowed in any non-terminal state.
+				case "handback":
+					if snap.State != "PAUSED" {
+						return temporal.NewNonRetryableApplicationError(
+							fmt.Sprintf("cannot handback task in state %s", snap.State),
+							UpdateErrInvalidState,
+							nil,
+						)
+					}
+					if strings.EqualFold(strings.TrimSpace(req.CallerChannel), "AGENT_OBO") {
+						return temporal.NewNonRetryableApplicationError(
+							"handback is forbidden for AGENT_OBO callers",
+							UpdateErrAgentOBODenied,
+							nil,
+						)
+					}
+					if strings.TrimSpace(req.Actor) == "" {
+						return temporal.NewNonRetryableApplicationError(
+							"handback actor is required",
+							UpdateErrInvalidState,
+							nil,
+						)
+					}
+					if !isValidGitHexSHA(req.ExpectedHeadSHA) {
+						return temporal.NewNonRetryableApplicationError(
+							"handback expected_head_sha must be a valid hex commit SHA",
+							UpdateErrInvalidState,
+							nil,
+						)
+					}
 				case "promote_cell":
 					if snap.State != "PUBLISHED" {
 						return temporal.NewNonRetryableApplicationError(
@@ -557,7 +662,6 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	useCheckpointInterrupt := liveControlEnabled &&
 		workflow.GetVersion(ctx, "repo-task-checkpoint-interrupt", workflow.DefaultVersion, 1) != workflow.DefaultVersion
 	var (
-		stashedCheckpoint     *CheckpointSummary
 		activeCheckpoint      *CheckpointSummary
 		resumedFromCheckpoint bool
 	)
@@ -707,8 +811,16 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 				aborted = true
 				abortReason = strings.TrimSpace(sig.Reason)
 			}
+			handleHandback := func(c workflow.ReceiveChannel, _ bool) {
+				var sig ResumeSignal
+				c.Receive(ctx, &sig)
+				stashedCheckpoint = nil
+				snap.Checkpoint = nil
+				resumed = true
+			}
 			sel.AddReceive(resumeCh, handleResume)
 			sel.AddReceive(updResumeCh, handleResume)
+			sel.AddReceive(updHandbackCh, handleHandback)
 			sel.AddReceive(steerCh, handleSteer)
 			sel.AddReceive(updSteerCh, handleSteer)
 			sel.AddReceive(abortCh, handleAbort)
@@ -967,17 +1079,12 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	}
 
 	var (
-		lastFailureDigest string
-		lastDiagnostic    string
-		reviewDecision    converge.ReviewDecision
-		hasReview         bool
-		ciPassed          bool
-		ciSourceSHA       string
-		activeDriver      = in.Order.Driver
-		activeModel       = in.Model
-		activeRungID      string
-		stuckDet          = repair.NewStuckLoopDetector(2)
-		rebaseGuard       = NewRebaseGuard(DefaultMaxRebases)
+		lastDiagnostic string
+		activeDriver   = in.Order.Driver
+		activeModel    = in.Model
+		activeRungID   string
+		stuckDet       = repair.NewStuckLoopDetector(2)
+		rebaseGuard    = NewRebaseGuard(DefaultMaxRebases)
 	)
 	var ladder *driver.EscalationLadder
 	if len(in.EscalationRungs) > 0 {
@@ -2272,7 +2379,8 @@ taskLoop:
 							if err := workflow.ExecuteActivity(shortCtx, actRef.CheckControlFlags).Get(ctx, &flags); err != nil {
 								return RepoTaskResult{}, err
 							}
-							wantAutoMerge = in.EffectiveTier == converge.AutonomyTier0Automated &&
+							wantAutoMerge = ciPassed &&
+								in.EffectiveTier == converge.AutonomyTier0Automated &&
 								in.Order.AllowAutoMerge &&
 								policy.AllowAutoMerge &&
 								!flags.AutoMergePaused
@@ -2840,4 +2948,18 @@ func isSandboxExitError(err error) bool {
 		return true
 	}
 	return strings.Contains(err.Error(), "sandbox exited with code ")
+}
+
+func isValidGitHexSHA(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if len(s) < 7 || len(s) > 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }

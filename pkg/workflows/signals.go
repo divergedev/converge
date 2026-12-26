@@ -52,6 +52,7 @@ const (
 	UpdateErrSpecSHAMismatch       = "SPEC_SHA_MISMATCH"
 	UpdateErrHeadSHAStale          = "HEAD_SHA_STALE"
 	UpdateErrSelfApprovalForbidden = "SELF_APPROVAL_FORBIDDEN"
+	UpdateErrAgentOBODenied        = "AGENT_OBO_DENIED"
 	UpdateErrInvalidState          = "INVALID_STATE"
 	UpdateErrAlreadyPaused         = "ALREADY_PAUSED"
 	UpdateErrStaleBase             = "STALE_BASE"
@@ -170,8 +171,9 @@ type TaskStateSnapshot struct {
 	State       string `json:"state"`
 	Attempts    int    `json:"attempts"`
 	ChangeID    string `json:"changeId,omitempty"`
-	HeadSHA     string `json:"headSha,omitempty"`
-	ChangeURL   string `json:"changeUrl,omitempty"`
+	HeadSHA        string `json:"headSha,omitempty"`
+	TrustedBaseSHA string `json:"trustedBaseSha,omitempty"`
+	ChangeURL      string `json:"changeUrl,omitempty"`
 	PreviewURL  string `json:"previewUrl,omitempty"`
 	WaitingOn   string `json:"waitingOn,omitempty"`
 	DataRegion  string `json:"dataRegion,omitempty"`
@@ -200,9 +202,10 @@ type RolloutStateSnapshot struct {
 
 // TaskControlUpdateRequest carries a synchronously validated control command for RepoTaskWorkflow.
 type TaskControlUpdateRequest struct {
-	Action             string `json:"action"` // pause | resume | steer | abort | promote_cell
+	Action             string `json:"action"` // pause | resume | steer | abort | promote_cell | handback
 	Reason             string `json:"reason,omitempty"`
 	Actor              string `json:"actor,omitempty"`
+	CallerChannel      string `json:"callerChannel,omitempty"`
 	Instructions       string `json:"instructions,omitempty"`
 	PreemptCurrent     bool   `json:"preemptCurrent,omitempty"`
 	PreserveCheckpoint bool   `json:"preserveCheckpoint,omitempty"`

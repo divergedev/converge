@@ -41,6 +41,7 @@ func NormalizeAuditReason(reason string) string {
 		"ci_failed_human_takeover",
 		"tier0_ci_failed_consolidated_to_digest",
 		"human_commit_detected_on_bot_branch",
+		"human_handback",
 		"human_review_required",
 		"manual_review_required",
 		"upstream_dependency_not_merged",
