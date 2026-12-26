@@ -300,7 +300,7 @@ func TestGCSStore_StagingProxyURLs(t *testing.T) {
 
 	signCalled := false
 	nonce := "cvg2.run-1.1.1999999999.deadbeef"
-	var nonceFn func(string) (string, bool) = func(runID string) (string, bool) {
+	nonceFn := func(runID string) (string, bool) {
 		if runID != "run-1" {
 			return "", false
 		}
