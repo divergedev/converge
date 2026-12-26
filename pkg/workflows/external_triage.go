@@ -70,6 +70,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 	now := workflow.Now(ctx).UTC()
 	shadowNoHOL := workflow.GetVersion(ctx, "triage-shadow-no-hol-block", workflow.DefaultVersion, 1) == 1
 	reevalOnUnpauseOrGrad := workflow.GetVersion(ctx, "triage-reeval-unpause-and-graduation", workflow.DefaultVersion, 1) == 1
+	recordTriageMetrics := workflow.GetVersion(ctx, "triage-record-metrics", workflow.DefaultVersion, 1) == 1
 
 	var actRef *activities.Activities
 	shortCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
@@ -160,6 +161,10 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 		}
 
 		serializeRepo := !shadowNoHOL || !policy.ExternalShadowMode
+		effectiveTeam := strings.TrimSpace(in.Team)
+		if effectiveTeam == "" {
+			effectiveTeam = strings.TrimSpace(policy.Team)
+		}
 		higherActive := false
 		for _, item := range items {
 			ch := item.change
@@ -251,7 +256,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 					RunID:                wfID,
 					Kind:                 "adopt_external_change",
 					DataRegion:           in.DataRegion,
-					Team:                 in.Team,
+					Team:                 effectiveTeam,
 					RepoPath:             ch.RepoPath,
 					Visibility:           "team_scoped",
 					Priority:             fmt.Sprintf("%d", item.proposal.Priority),
@@ -305,7 +310,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 					RunID:          wfID,
 					Tier:           in.DefaultTier,
 					Priority:       item.proposal.Priority,
-					Team:           in.Team,
+					Team:           effectiveTeam,
 					TargetRepos:    []string{ch.RepoPath},
 					AllowAutoMerge: true,
 					DataRegion:     in.DataRegion,
@@ -343,6 +348,13 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 	if in.EnableShadowReconciliation {
 		var cal activities.ReconcileShadowDecisionsResult
 		_ = workflow.ExecuteActivity(shortCtx, actRef.ReconcileShadowDecisions, activities.ReconcileShadowDecisionsRequest{}).Get(ctx, &cal)
+	}
+	if recordTriageMetrics {
+		_ = workflow.ExecuteActivity(shortCtx, actRef.RecordExternalTriageMetrics, activities.RecordExternalTriageMetricsRequest{
+			Scanned:  res.Scanned,
+			Started:  res.Started,
+			Deferred: res.Deferred,
+		}).Get(shortCtx, nil)
 	}
 	return res, nil
 }

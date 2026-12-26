@@ -20,6 +20,7 @@ func Register(r sdkworker.Registry, acts *activities.Activities) {
 	r.RegisterWorkflow(workflows.FactoryRunWorkflow)
 	r.RegisterWorkflow(workflows.JanitorWorkflow)
 	r.RegisterWorkflow(workflows.MissionWorkflow)
+	r.RegisterWorkflow(workflows.EscalationDigestWorkflow)
 
 	if acts != nil {
 		r.RegisterActivity(acts)
@@ -63,6 +64,10 @@ func RegisterControl(r sdkworker.Registry, acts *activities.Activities) {
 		acts.TrainAfterStep,
 		acts.TrainOnPause,
 		acts.TrainOnComplete,
+		acts.RunEscalationDigest,
+		acts.SendImmediateEscalation,
+		acts.RecordExternalOutcomeMetric,
+		acts.RecordExternalTriageMetrics,
 	} {
 		r.RegisterActivity(fn)
 	}
@@ -88,6 +93,7 @@ func RegisterVCSEdge(r sdkworker.Registry, acts *activities.Activities) {
 		acts.UpdateChangeBody,
 		acts.AtomicMerge,
 		acts.ValidateRepoRegion,
+		acts.SyncChangeReasonLabels,
 	} {
 		r.RegisterActivity(fn)
 	}
