@@ -118,6 +118,7 @@ func TestRegisterControl_RegistersExtensionHookActivities(t *testing.T) {
 		acts.TrainAfterStep,
 		acts.TrainOnPause,
 		acts.TrainOnComplete,
+		acts.EvaluateDiffCritic,
 	} {
 		ptr := reflect.ValueOf(want).Pointer()
 		if !ctrlPtrs[ptr] {

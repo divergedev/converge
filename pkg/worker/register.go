@@ -64,6 +64,7 @@ func RegisterControl(r sdkworker.Registry, acts *activities.Activities) {
 		acts.TrainAfterStep,
 		acts.TrainOnPause,
 		acts.TrainOnComplete,
+		acts.EvaluateDiffCritic,
 		acts.RunEscalationDigest,
 		acts.SendImmediateEscalation,
 		acts.RecordExternalOutcomeMetric,

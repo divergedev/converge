@@ -39,43 +39,45 @@ type CorpusOptions struct {
 
 // CorpusAttempt records sanitized telemetry for one historical attempt export.
 type CorpusAttempt struct {
-	Attempt             int      `json:"attempt"`
-	RunID               string   `json:"runId"`
-	RepoPath            string   `json:"repoPath,omitempty"`
-	BaseSHA             string   `json:"baseSha,omitempty"`
-	Prompt              string   `json:"prompt,omitempty"`
-	Model               string   `json:"model,omitempty"`
-	ExitCode            int      `json:"exitCode"`
-	TerminationReason   string   `json:"terminationReason,omitempty"`
-	DurationMs          int64    `json:"durationMs,omitempty"`
-	PatchSHA256         string   `json:"patchSha256,omitempty"`
-	PrefixSHA256        string   `json:"prefixSha256,omitempty"`
-	PromptBytes         int      `json:"promptBytes,omitempty"`
-	ApproxPromptTokens  int      `json:"approxPromptTokens,omitempty"`
-	CitedContextPaths   []string `json:"citedContextPaths,omitempty"`
-	PromptCacheHitRatio float64  `json:"promptCacheHitRatio,omitempty"`
+	Attempt             int                             `json:"attempt"`
+	RunID               string                          `json:"runId"`
+	RepoPath            string                          `json:"repoPath,omitempty"`
+	BaseSHA             string                          `json:"baseSha,omitempty"`
+	Prompt              string                          `json:"prompt,omitempty"`
+	Model               string                          `json:"model,omitempty"`
+	ExitCode            int                             `json:"exitCode"`
+	TerminationReason   string                          `json:"terminationReason,omitempty"`
+	DurationMs          int64                           `json:"durationMs,omitempty"`
+	PatchSHA256         string                          `json:"patchSha256,omitempty"`
+	PrefixSHA256        string                          `json:"prefixSha256,omitempty"`
+	PromptBytes         int                             `json:"promptBytes,omitempty"`
+	ApproxPromptTokens  int                             `json:"approxPromptTokens,omitempty"`
+	CitedContextPaths   []string                        `json:"citedContextPaths,omitempty"`
+	ContextManifest     []converge.ContextManifestEntry `json:"contextManifest,omitempty"`
+	PromptCacheHitRatio float64                         `json:"promptCacheHitRatio,omitempty"`
 }
 
 // CorpusEntry represents one redacted historical run selected into an evaluation corpus.
 type CorpusEntry struct {
-	RunID                 string          `json:"runId"`
-	RepoPath              string          `json:"repoPath"`
-	BaseSHA               string          `json:"baseSha,omitempty"`
-	Prompt                string          `json:"prompt,omitempty"`
-	Model                 string          `json:"model,omitempty"`
-	Bucket                string          `json:"bucket"`
-	OutcomeStatus         string          `json:"outcomeStatus,omitempty"`
-	AttemptCount          int             `json:"attemptCount"`
-	DurationMs            int64           `json:"durationMs,omitempty"`
-	PatchSHA256           string          `json:"patchSha256,omitempty"`
-	PrefixSHA256          string          `json:"prefixSha256,omitempty"`
-	PromptBytes           int             `json:"promptBytes,omitempty"`
-	ApproxPromptTokens    int             `json:"approxPromptTokens,omitempty"`
-	CitedContextPaths     []string        `json:"citedContextPaths,omitempty"`
-	PromptCacheHitRatio   float64         `json:"promptCacheHitRatio,omitempty"`
-	LastTerminationReason string          `json:"lastTerminationReason,omitempty"`
-	LastExitCode          int             `json:"lastExitCode"`
-	Attempts              []CorpusAttempt `json:"attempts,omitempty"`
+	RunID                 string                          `json:"runId"`
+	RepoPath              string                          `json:"repoPath"`
+	BaseSHA               string                          `json:"baseSha,omitempty"`
+	Prompt                string                          `json:"prompt,omitempty"`
+	Model                 string                          `json:"model,omitempty"`
+	Bucket                string                          `json:"bucket"`
+	OutcomeStatus         string                          `json:"outcomeStatus,omitempty"`
+	AttemptCount          int                             `json:"attemptCount"`
+	DurationMs            int64                           `json:"durationMs,omitempty"`
+	PatchSHA256           string                          `json:"patchSha256,omitempty"`
+	PrefixSHA256          string                          `json:"prefixSha256,omitempty"`
+	PromptBytes           int                             `json:"promptBytes,omitempty"`
+	ApproxPromptTokens    int                             `json:"approxPromptTokens,omitempty"`
+	CitedContextPaths     []string                        `json:"citedContextPaths,omitempty"`
+	ContextManifest       []converge.ContextManifestEntry `json:"contextManifest,omitempty"`
+	PromptCacheHitRatio   float64                         `json:"promptCacheHitRatio,omitempty"`
+	LastTerminationReason string                          `json:"lastTerminationReason,omitempty"`
+	LastExitCode          int                             `json:"lastExitCode"`
+	Attempts              []CorpusAttempt                 `json:"attempts,omitempty"`
 }
 
 // Corpus is a deterministically stratified snapshot of historical runs for offline replay.
@@ -112,8 +114,9 @@ type rawAttempt struct {
 	PrefixSHA256        string   `json:"prefixSha256"`
 	PromptBytes         int      `json:"promptBytes"`
 	ApproxPromptTokens  int      `json:"approxPromptTokens"`
-	CitedContextPaths   []string `json:"citedContextPaths"`
-	PromptCacheHitRatio float64  `json:"promptCacheHitRatio"`
+	CitedContextPaths   []string                        `json:"citedContextPaths"`
+	ContextManifest     []converge.ContextManifestEntry `json:"contextManifest"`
+	PromptCacheHitRatio float64                         `json:"promptCacheHitRatio"`
 }
 
 // BuildCorpusFromDir scans a redacted run-export directory containing
@@ -390,6 +393,7 @@ func readRunEntry(root *os.Root, runDirName string, outcome rawOutcome) (CorpusE
 			PromptBytes:         ra.PromptBytes,
 			ApproxPromptTokens:  ra.ApproxPromptTokens,
 			CitedContextPaths:   ra.CitedContextPaths,
+			ContextManifest:     ra.ContextManifest,
 			PromptCacheHitRatio: ra.PromptCacheHitRatio,
 		})
 	}
@@ -450,6 +454,7 @@ func readRunEntry(root *os.Root, runDirName string, outcome rawOutcome) (CorpusE
 		PromptBytes:           last.PromptBytes,
 		ApproxPromptTokens:    last.ApproxPromptTokens,
 		CitedContextPaths:     last.CitedContextPaths,
+		ContextManifest:       last.ContextManifest,
 		PromptCacheHitRatio:   last.PromptCacheHitRatio,
 		LastTerminationReason: last.TerminationReason,
 		LastExitCode:          last.ExitCode,
