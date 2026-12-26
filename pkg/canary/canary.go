@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -219,9 +220,10 @@ type Event struct {
 
 // WebhookConfig configures the /webhooks/canary handler.
 type WebhookConfig struct {
-	AuthToken string
-	Breaker   *CircuitBreakerFlags
-	Reverter  Reverter
+	AuthToken            string
+	Breaker              *CircuitBreakerFlags
+	Reverter             Reverter
+	ChangedFilesProvider func(ctx context.Context, repoPath, commitSHA string) ([]string, error)
 }
 
 // WebhookHandler receives post-merge canary degradation webhooks (POST), exposes
@@ -301,8 +303,24 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var revertChangeID string
+	var revertBlockedReason string
 	reverted := false
-	if h.cfg.Reverter != nil {
+	if h.cfg.ChangedFilesProvider != nil {
+		files, err := h.cfg.ChangedFilesProvider(r.Context(), ev.RepoPath, ev.MergedSHA)
+		if err != nil {
+			http.Error(w, "inspect changed files failed: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		if err := GuardRevertCommit(files); err != nil {
+			if errors.Is(err, ErrSchemaMigrationPresent) {
+				revertBlockedReason = RevertBlockedReasonSchemaMigration
+			} else {
+				http.Error(w, "revert guard failed: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+		}
+	}
+	if revertBlockedReason == "" && h.cfg.Reverter != nil {
 		target := strings.TrimSpace(ev.TargetBranch)
 		if target == "" {
 			target = "main"
@@ -316,11 +334,15 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reverted = true
 	}
 
-	writeJSON(w, http.StatusAccepted, map[string]interface{}{
+	resp := map[string]interface{}{
 		"reverted":       reverted,
 		"revertChangeId": revertChangeID,
 		"circuitTripped": h.cfg.Breaker != nil,
-	})
+	}
+	if revertBlockedReason != "" {
+		resp["revertBlockedReason"] = revertBlockedReason
+	}
+	writeJSON(w, http.StatusAccepted, resp)
 }
 
 func (h *WebhookHandler) authorized(r *http.Request) bool {
