@@ -118,4 +118,7 @@ service ConvergeService {
   rpc UnregisterPushDevice(UnregisterPushDeviceRequest) returns (UnregisterPushDeviceResponse);
   rpc GetEconomicsRollup(GetEconomicsRollupRequest) returns (GetEconomicsRollupResponse);
   rpc ListFailureMemories(ListFailureMemoriesRequest) returns (ListFailureMemoriesResponse);
+  rpc ListRepoReadiness(ListRepoReadinessRequest) returns (ListRepoReadinessResponse);
+  rpc GetRunAutoMergeExplanation(GetRunAutoMergeExplanationRequest) returns (GetRunAutoMergeExplanationResponse);
+  rpc ApplyRepoAutonomyAction(ApplyRepoAutonomyActionRequest) returns (ApplyRepoAutonomyActionResponse);
 }
