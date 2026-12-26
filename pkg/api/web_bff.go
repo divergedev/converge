@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -28,7 +30,15 @@ type WebStepUpChallenge struct {
 	Sub       string
 	ReturnTo  string
 	AMR       []string
+	IssuedAt  time.Time
 	ExpiresAt time.Time
+}
+
+type signedStepUpPayload struct {
+	Sub      string   `json:"sub"`
+	AuthTime int64    `json:"authTime"`
+	AMR      []string `json:"amr,omitempty"`
+	Exp      int64    `json:"exp"`
 }
 
 // WebSessionStore abstracts Valkey/Redis-backed host-only BFF step-up state.
@@ -73,13 +83,94 @@ func isValidRelativeReturnTo(raw string) bool {
 	if raw == "" || !strings.HasPrefix(raw, "/ui/") {
 		return false
 	}
+	lower := strings.ToLower(raw)
 	if strings.HasPrefix(raw, "//") || strings.Contains(raw, "\\") || strings.Contains(raw, "..") {
+		return false
+	}
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%2f") {
 		return false
 	}
 	if strings.Contains(raw, "://") || strings.ContainsAny(raw, "\r\n\t\x00") {
 		return false
 	}
 	return true
+}
+
+func hasHardwarePasskeyAMR(amr []string) bool {
+	for _, a := range amr {
+		switch strings.ToLower(strings.TrimSpace(a)) {
+		case "hwk", "fido", "passkey", "webauthn":
+			return true
+		}
+	}
+	return false
+}
+
+func signStepUpCookieValue(secret string, p auth.Principal, now time.Time) (string, error) {
+	raw, err := json.Marshal(signedStepUpPayload{
+		Sub:      p.ID,
+		AuthTime: p.AuthTime.UTC().Unix(),
+		AMR:      p.AMR,
+		Exp:      now.UTC().Add(webStepUpTTL).Unix(),
+	})
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write(raw)
+	return base64.RawURLEncoding.EncodeToString(raw) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+}
+
+func (s *Server) verifyStepUpCookie(r *http.Request, expectedSub string, now time.Time) (time.Time, []string, bool) {
+	secret := strings.TrimSpace(s.cfg.WebStepUpHMACSecret)
+	if r == nil || secret == "" || strings.TrimSpace(expectedSub) == "" {
+		return time.Time{}, nil, false
+	}
+	c, err := r.Cookie(HostStepUpCookieName)
+	if err != nil || c == nil || c.Value == "" {
+		return time.Time{}, nil, false
+	}
+	pB64, sigB64, ok := strings.Cut(c.Value, ".")
+	if !ok || pB64 == "" || sigB64 == "" {
+		return time.Time{}, nil, false
+	}
+	raw, err1 := base64.RawURLEncoding.DecodeString(pB64)
+	gotSig, err2 := base64.RawURLEncoding.DecodeString(sigB64)
+	if err1 != nil || err2 != nil {
+		return time.Time{}, nil, false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write(raw)
+	if !hmac.Equal(gotSig, mac.Sum(nil)) {
+		return time.Time{}, nil, false
+	}
+	var payload signedStepUpPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return time.Time{}, nil, false
+	}
+	if payload.Sub != expectedSub || payload.AuthTime <= 0 || now.UTC().Unix() > payload.Exp {
+		return time.Time{}, nil, false
+	}
+	at := time.Unix(payload.AuthTime, 0).UTC()
+	if at.After(now.UTC().Add(60 * time.Second)) {
+		return time.Time{}, nil, false
+	}
+	return at, payload.AMR, true
+}
+
+func isValidExternalStepUpURL(raw string) (*url.URL, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.User != nil {
+		return nil, false
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return nil, false
+	}
+	return u, true
 }
 
 func randomNonce() (string, error) {
@@ -90,7 +181,8 @@ func randomNonce() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// WebStepUpHandler handles POST /auth/web/step-up, initiating a nonce+sub-bound popup step-up.
+// WebStepUpHandler handles POST /auth/web/step-up, initiating a nonce+sub-bound popup step-up
+// against a configured external HTTPS IdP authorization endpoint.
 func (s *Server) WebStepUpHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -100,10 +192,25 @@ func (s *Server) WebStepUpHandler() http.Handler {
 			})
 			return
 		}
-		if s.cfg.WebSessionStore == nil {
+		if s.cfg.WebSessionStore == nil || strings.TrimSpace(s.cfg.WebStepUpHMACSecret) == "" {
 			remotemodule.WriteError(w, http.StatusNotImplemented, remotemodule.ErrorBody{
 				Code:    "INTERNAL",
-				Message: "Web step-up session store not configured.",
+				Message: "Web step-up session store and signing secret are required.",
+			})
+			return
+		}
+		u, ok := isValidExternalStepUpURL(s.cfg.WebStepUpRedirectURL)
+		if !ok {
+			remotemodule.WriteError(w, http.StatusNotImplemented, remotemodule.ErrorBody{
+				Code:    "INTERNAL",
+				Message: "External HTTPS WebStepUpRedirectURL must be configured.",
+			})
+			return
+		}
+		if ct := strings.TrimSpace(r.Header.Get("Content-Type")); !remotemodule.JSONContentTypeRe.MatchString(ct) {
+			remotemodule.WriteError(w, http.StatusUnsupportedMediaType, remotemodule.ErrorBody{
+				Code:    "INVALID_ARGUMENT",
+				Message: "Content-Type must be application/json.",
 			})
 			return
 		}
@@ -172,12 +279,14 @@ func (s *Server) WebStepUpHandler() http.Handler {
 		if strings.EqualFold(strings.TrimSpace(body.AMR), "passkey") {
 			amr = []string{"hwk"}
 		}
+		now := time.Now().UTC()
 		if err := s.cfg.WebSessionStore.PutStepUpChallenge(r.Context(), WebStepUpChallenge{
 			Nonce:     nonce,
 			Sub:       p.ID,
 			ReturnTo:  returnTo,
 			AMR:       amr,
-			ExpiresAt: time.Now().UTC().Add(stepUpChallengeTTL),
+			IssuedAt:  now,
+			ExpiresAt: now.Add(stepUpChallengeTTL),
 		}); err != nil {
 			remotemodule.WriteError(w, http.StatusInternalServerError, remotemodule.ErrorBody{
 				Code:    "INTERNAL",
@@ -186,18 +295,6 @@ func (s *Server) WebStepUpHandler() http.Handler {
 			return
 		}
 
-		base := strings.TrimSpace(s.cfg.WebStepUpRedirectURL)
-		if base == "" {
-			base = "/auth/web/step-up/callback"
-		}
-		u, parseErr := url.Parse(base)
-		if parseErr != nil {
-			remotemodule.WriteError(w, http.StatusInternalServerError, remotemodule.ErrorBody{
-				Code:    "INTERNAL",
-				Message: "Invalid step-up redirect URL configuration.",
-			})
-			return
-		}
 		q := u.Query()
 		q.Set("nonce", nonce)
 		q.Set("prompt", "login")
@@ -215,8 +312,9 @@ func (s *Server) WebStepUpHandler() http.Handler {
 }
 
 // WebStepUpCallbackHandler completes GET /auth/web/step-up/callback, binds nonce+sub,
-// sets a host-only __Host-converge_stepup cookie, and renders strict-CSP HTML that notifies
-// the opener via same-origin BroadcastChannel (zero inline <script>).
+// verifies auth_time advanced post-challenge and required hardware passkey AMR,
+// sets a signed host-only __Host-converge_stepup cookie, and renders strict-CSP HTML
+// that notifies the opener via same-origin BroadcastChannel (zero inline <script>).
 func (s *Server) WebStepUpCallbackHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -231,7 +329,8 @@ func (s *Server) WebStepUpCallbackHandler() http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if s.cfg.WebSessionStore == nil {
+		secret := strings.TrimSpace(s.cfg.WebStepUpHMACSecret)
+		if s.cfg.WebSessionStore == nil || secret == "" {
 			http.Error(w, "step-up not configured", http.StatusNotImplemented)
 			return
 		}
@@ -250,10 +349,24 @@ func (s *Server) WebStepUpCallbackHandler() http.Handler {
 			http.Error(w, "invalid or mismatched step-up challenge", http.StatusForbidden)
 			return
 		}
+		now := time.Now().UTC()
+		if p.AuthTime.IsZero() || p.AuthTime.UTC().Before(ch.IssuedAt.UTC()) || p.AuthTime.UTC().After(now.Add(60*time.Second)) {
+			http.Error(w, "fresh authentication after challenge is required", http.StatusForbidden)
+			return
+		}
+		if len(ch.AMR) > 0 && !hasHardwarePasskeyAMR(p.AMR) {
+			http.Error(w, "phishing-resistant passkey verification required", http.StatusForbidden)
+			return
+		}
+		cookieVal, err := signStepUpCookieValue(secret, p, now)
+		if err != nil {
+			http.Error(w, "failed to sign step-up assertion", http.StatusInternalServerError)
+			return
+		}
 
 		http.SetCookie(w, &http.Cookie{
 			Name:     HostStepUpCookieName,
-			Value:    nonce,
+			Value:    cookieVal,
 			Path:     "/",
 			HttpOnly: true,
 			Secure:   true,

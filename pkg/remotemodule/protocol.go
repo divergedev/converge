@@ -330,7 +330,10 @@ func VerifyProxyHMACAssertion(r *http.Request, expectedModuleID, secret string, 
 	if modID == "" || sub == "" || tsRaw == "" || sigRaw == "" {
 		return Caller{}, errors.New("missing required proxy assertion headers")
 	}
-	if expectedModuleID != "" && modID != expectedModuleID {
+	if strings.TrimSpace(expectedModuleID) == "" {
+		return Caller{}, errors.New("expected module id is required")
+	}
+	if modID != expectedModuleID {
 		return Caller{}, fmt.Errorf("module id mismatch: got %q, want %q", modID, expectedModuleID)
 	}
 	tsUnix, err := strconv.ParseInt(tsRaw, 10, 64)

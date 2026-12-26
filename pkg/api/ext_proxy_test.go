@@ -30,6 +30,10 @@ func TestExtProxyHandler_StripsHeadersEnforcesCSRFAndCapsResponse(t *testing.T) 
 		verifiedCaller, verifyErr = remotemodule.VerifyProxyHMACAssertion(r, "spend-prod", secret, 60*time.Second, time.Now())
 
 		switch respMode {
+		case "html":
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`<html>not json</html>`))
 		case "gzip":
 			w.Header().Set("Content-Encoding", "gzip")
 			w.WriteHeader(http.StatusOK)
@@ -128,6 +132,25 @@ func TestExtProxyHandler_StripsHeadersEnforcesCSRFAndCapsResponse(t *testing.T) 
 	}
 	if !strings.Contains(reg.Render(), `converge_remote_ext_requests_total{module_id="spend-prod",endpoint="manifest"} 1`) {
 		t.Fatalf("expected ext PMF metric, got:\n%s", reg.Render())
+	}
+	if strings.Contains(reg.Render(), `/ext/spend-prod`) {
+		t.Fatalf("expected /ext/* excluded from converge_remote_rpc_requests_total, got:\n%s", reg.Render())
+	}
+
+	// Reject non-JSON upstream Content-Type.
+	respMode = "html"
+	htmlRec := httptest.NewRecorder()
+	mux.ServeHTTP(htmlRec, makeReq(http.MethodPost, "application/json", "same-origin", "https://studio.example.com", `{}`))
+	if htmlRec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on non-JSON upstream Content-Type, got %d", htmlRec.Code)
+	}
+
+	// Reject >64 KiB request body.
+	respMode = "ok"
+	bigReqRec := httptest.NewRecorder()
+	mux.ServeHTTP(bigReqRec, makeReq(http.MethodPost, "application/json", "same-origin", "https://studio.example.com", `{"x":"`+strings.Repeat("a", 70000)+`"}`))
+	if bigReqRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on oversized request body, got %d", bigReqRec.Code)
 	}
 
 	// Reject upstream Content-Encoding.

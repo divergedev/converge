@@ -14,16 +14,22 @@ import (
 
 func TestWebStepUpFlowAndReturnToValidation(t *testing.T) {
 	currentUser := "alice@example.com"
+	currentAuthTime := time.Now().UTC().Add(-20 * time.Minute)
+	currentAMR := []string{"pwd"}
+	const stepUpSecret = "step-up-hmac-secret-0123456789"
 	srv := NewServer(Config{
-		AllowedOrigins:  []string{"https://studio.example.com"},
-		WebSessionStore: NewMemoryWebSessionStore(),
+		AllowedOrigins:       []string{"https://studio.example.com"},
+		WebSessionStore:      NewMemoryWebSessionStore(),
+		WebStepUpRedirectURL: "https://idp.example.com/oauth/authorize",
+		WebStepUpHMACSecret:  stepUpSecret,
 		Authenticator: missionFnAuth{fn: func(_ context.Context, _ *http.Request) (auth.Principal, error) {
 			return auth.Principal{
 				ID:          currentUser,
 				Email:       currentUser,
 				Kind:        auth.PrincipalHuman,
 				Channel:     auth.ChannelWebInteractive,
-				AuthTime:    time.Now().UTC(),
+				AuthTime:    currentAuthTime,
+				AMR:         currentAMR,
 				GlobalRoles: []string{"engineer"},
 			}, nil
 		}},
@@ -31,8 +37,8 @@ func TestWebStepUpFlowAndReturnToValidation(t *testing.T) {
 	mux := http.NewServeMux()
 	srv.Register(mux)
 
-	// Reject malformed / open-redirect returnTo values.
-	for _, bad := range []string{`https://evil.com/ui/`, `//evil.com/ui/`, `/ui/\evil.com`, `/ui/../admin`, `/other`} {
+	// Reject malformed / open-redirect / encoded traversal returnTo values.
+	for _, bad := range []string{`https://evil.com/ui/`, `//evil.com/ui/`, `/ui/\evil.com`, `/ui/../admin`, `/ui/%2e%2e/admin`, `/ui/%5cevil.com`, `/other`} {
 		req := httptest.NewRequest(http.MethodPost, "/auth/web/step-up", strings.NewReader(`{"returnTo":`+jsonQuote(bad)+`}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -44,7 +50,18 @@ func TestWebStepUpFlowAndReturnToValidation(t *testing.T) {
 		}
 	}
 
-	// Valid initiation returns nonce and authorizationUrl.
+	// Non-JSON Content-Type rejected with 415.
+	badCT := httptest.NewRequest(http.MethodPost, "/auth/web/step-up", strings.NewReader(`{"returnTo":"/ui/inbox"}`))
+	badCT.Header.Set("Content-Type", "text/plain")
+	badCT.Header.Set("Sec-Fetch-Site", "same-origin")
+	badCT.Header.Set("Origin", "https://studio.example.com")
+	badCTRec := httptest.NewRecorder()
+	mux.ServeHTTP(badCTRec, badCT)
+	if badCTRec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 on text/plain, got %d", badCTRec.Code)
+	}
+
+	// Valid initiation returns external HTTPS IdP authorizationUrl and nonce.
 	initReq := httptest.NewRequest(http.MethodPost, "/auth/web/step-up", strings.NewReader(`{"returnTo":"/ui/p/ext/hub","amr":"passkey"}`))
 	initReq.Header.Set("Content-Type", "application/json")
 	initReq.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -61,21 +78,55 @@ func TestWebStepUpFlowAndReturnToValidation(t *testing.T) {
 	if err := json.Unmarshal(initRec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if out.Nonce == "" || !strings.Contains(out.AuthorizationURL, "max_age=0") {
+	if out.Nonce == "" || !strings.HasPrefix(out.AuthorizationURL, "https://idp.example.com/oauth/authorize") || !strings.Contains(out.AuthorizationURL, "max_age=0") {
 		t.Fatalf("unexpected step-up payload: %+v", out)
 	}
 
 	// Callback with wrong sub must fail closed.
 	currentUser = "mallory@example.com"
+	currentAuthTime = time.Now().UTC().Add(time.Second)
+	currentAMR = []string{"hwk"}
 	badCb := httptest.NewRecorder()
 	mux.ServeHTTP(badCb, httptest.NewRequest(http.MethodGet, "/auth/web/step-up/callback?nonce="+out.Nonce, nil))
 	if badCb.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on mismatched sub, got %d", badCb.Code)
 	}
 
-	// Re-initiate and complete callback with matching sub.
+	// Callback with stale auth_time (< challenge.IssuedAt) must fail closed.
 	currentUser = "alice@example.com"
-	initReq2 := httptest.NewRequest(http.MethodPost, "/auth/web/step-up", strings.NewReader(`{"returnTo":"/ui/inbox"}`))
+	currentAuthTime = time.Now().UTC().Add(-10 * time.Minute)
+	currentAMR = []string{"hwk"}
+	initReqStale := httptest.NewRequest(http.MethodPost, "/auth/web/step-up", strings.NewReader(`{"returnTo":"/ui/inbox","amr":"passkey"}`))
+	initReqStale.Header.Set("Content-Type", "application/json")
+	initReqStale.Header.Set("Sec-Fetch-Site", "same-origin")
+	initReqStale.Header.Set("Origin", "https://studio.example.com")
+	initRecStale := httptest.NewRecorder()
+	mux.ServeHTTP(initRecStale, initReqStale)
+	_ = json.Unmarshal(initRecStale.Body.Bytes(), &out)
+	staleCb := httptest.NewRecorder()
+	mux.ServeHTTP(staleCb, httptest.NewRequest(http.MethodGet, "/auth/web/step-up/callback?nonce="+out.Nonce, nil))
+	if staleCb.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on stale auth_time, got %d", staleCb.Code)
+	}
+
+	// Callback missing hardware passkey AMR must fail closed on passkey challenge.
+	initReqNoHWK := httptest.NewRequest(http.MethodPost, "/auth/web/step-up", strings.NewReader(`{"returnTo":"/ui/inbox","amr":"passkey"}`))
+	initReqNoHWK.Header.Set("Content-Type", "application/json")
+	initReqNoHWK.Header.Set("Sec-Fetch-Site", "same-origin")
+	initReqNoHWK.Header.Set("Origin", "https://studio.example.com")
+	initRecNoHWK := httptest.NewRecorder()
+	mux.ServeHTTP(initRecNoHWK, initReqNoHWK)
+	_ = json.Unmarshal(initRecNoHWK.Body.Bytes(), &out)
+	currentAuthTime = time.Now().UTC().Add(time.Second)
+	currentAMR = []string{"pwd"}
+	noHwkCb := httptest.NewRecorder()
+	mux.ServeHTTP(noHwkCb, httptest.NewRequest(http.MethodGet, "/auth/web/step-up/callback?nonce="+out.Nonce, nil))
+	if noHwkCb.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on missing hwk AMR, got %d", noHwkCb.Code)
+	}
+
+	// Fresh auth_time + hwk mints signed __Host-converge_stepup cookie verified by verifyStepUpCookie.
+	initReq2 := httptest.NewRequest(http.MethodPost, "/auth/web/step-up", strings.NewReader(`{"returnTo":"/ui/inbox","amr":"passkey"}`))
 	initReq2.Header.Set("Content-Type", "application/json")
 	initReq2.Header.Set("Sec-Fetch-Site", "same-origin")
 	initReq2.Header.Set("Origin", "https://studio.example.com")
@@ -83,10 +134,12 @@ func TestWebStepUpFlowAndReturnToValidation(t *testing.T) {
 	mux.ServeHTTP(initRec2, initReq2)
 	_ = json.Unmarshal(initRec2.Body.Bytes(), &out)
 
+	currentAuthTime = time.Now().UTC().Add(time.Second)
+	currentAMR = []string{"hwk"}
 	cbRec := httptest.NewRecorder()
 	mux.ServeHTTP(cbRec, httptest.NewRequest(http.MethodGet, "/auth/web/step-up/callback?nonce="+out.Nonce, nil))
 	if cbRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on matching callback, got %d", cbRec.Code)
+		t.Fatalf("expected 200 on matching fresh passkey callback, got %d body=%s", cbRec.Code, cbRec.Body.String())
 	}
 	if strings.Contains(cbRec.Body.String(), "<script>") {
 		t.Fatalf("callback HTML must not contain inline <script>: %s", cbRec.Body.String())
@@ -94,14 +147,22 @@ func TestWebStepUpFlowAndReturnToValidation(t *testing.T) {
 	if cbRec.Header().Get("Cross-Origin-Opener-Policy") != "same-origin" {
 		t.Fatalf("expected COOP: same-origin")
 	}
-	foundCookie := false
+	var stepUpCookie *http.Cookie
 	for _, c := range cbRec.Result().Cookies() {
 		if c.Name == HostStepUpCookieName && c.HttpOnly && c.Secure && c.SameSite == http.SameSiteStrictMode {
-			foundCookie = true
+			stepUpCookie = c
 		}
 	}
-	if !foundCookie {
+	if stepUpCookie == nil {
 		t.Fatalf("expected host-only Secure HttpOnly SameSite=Strict %s cookie", HostStepUpCookieName)
+	}
+	verifyReq := httptest.NewRequest(http.MethodPost, "/ext/spend/v1alpha1/action", nil)
+	verifyReq.AddCookie(stepUpCookie)
+	if _, amr, ok := srv.verifyStepUpCookie(verifyReq, "alice@example.com", time.Now().UTC()); !ok || len(amr) == 0 || amr[0] != "hwk" {
+		t.Fatalf("expected signed step-up cookie verification to pass, ok=%v amr=%v", ok, amr)
+	}
+	if _, _, ok := srv.verifyStepUpCookie(verifyReq, "mallory@example.com", time.Now().UTC()); ok {
+		t.Fatalf("expected step-up cookie rejected for different sub")
 	}
 
 	// Script endpoint serves BroadcastChannel notifier cleanly.

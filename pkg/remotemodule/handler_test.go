@@ -130,4 +130,50 @@ func TestVerifyProxyHMACAssertion(t *testing.T) {
 	if _, err := VerifyProxyHMACAssertion(r, "spend-prod", secret, 60*time.Second, now.Add(2*time.Minute)); err == nil {
 		t.Fatalf("expected expired assertion to fail")
 	}
+	if _, err := VerifyProxyHMACAssertion(r, "", secret, 60*time.Second, now); err == nil {
+		t.Fatalf("expected empty expectedModuleID to fail closed")
+	}
+}
+
+type failingIdemStore struct{}
+
+func (failingIdemStore) Get(_ context.Context, _ string) (*IdempotencyEntry, bool, error) {
+	return nil, false, http.ErrHandlerTimeout
+}
+func (failingIdemStore) Set(_ context.Context, _ string, _ IdempotencyEntry, _ time.Duration) error {
+	return nil
+}
+
+func TestStage11SecurityHardening(t *testing.T) {
+	now := time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)
+
+	// Params and inputs must not collide in ActionPayloadHash.
+	a := ActionRequest{ActionID: "act", Params: map[string]string{"x": "1"}}
+	b := ActionRequest{ActionID: "act", Inputs: map[string]string{"x": "1"}}
+	if ActionPayloadHash(a) == ActionPayloadHash(b) {
+		t.Fatalf("ActionPayloadHash collided between params and inputs")
+	}
+
+	// Idempotency fails closed on empty key and store.Get error.
+	caller := Caller{Sub: "alice@example.com", AuthTime: now}
+	if _, st, eb := RunIdempotent(context.Background(), NewMemoryIdempotencyStore(), caller, ActionRequest{ActionID: "act"}, time.Minute, func() (ActionResponse, int, *ErrorBody) {
+		t.Fatalf("fn must not execute with empty idempotencyKey")
+		return ActionResponse{}, 200, nil
+	}); st != http.StatusBadRequest || eb == nil {
+		t.Fatalf("expected 400 on empty idempotencyKey, got %d %+v", st, eb)
+	}
+	if _, st, eb := RunIdempotent(context.Background(), failingIdemStore{}, caller, ActionRequest{ActionID: "act", IdempotencyKey: "k1"}, time.Minute, func() (ActionResponse, int, *ErrorBody) {
+		t.Fatalf("fn must not execute on idempotency store error")
+		return ActionResponse{}, 200, nil
+	}); st != http.StatusServiceUnavailable || eb == nil {
+		t.Fatalf("expected 503 on store.Get error, got %d %+v", st, eb)
+	}
+
+	// Future auth_time and non-hardware "swk" AMR must fail closed.
+	if st, eb := RequireStepUp(Caller{Sub: "alice", AuthTime: now.Add(5 * time.Minute)}, 15, false, now); st != http.StatusForbidden || eb.Code != "FRESH_AUTH_REQUIRED" {
+		t.Fatalf("expected future auth_time rejected, got %d %+v", st, eb)
+	}
+	if st, eb := RequireStepUp(Caller{Sub: "alice", AuthTime: now, AMR: []string{"swk"}}, 15, true, now); st != http.StatusForbidden || eb.Code != "PASSKEY_REQUIRED" {
+		t.Fatalf("expected swk rejected for passkey requirement, got %d %+v", st, eb)
+	}
 }

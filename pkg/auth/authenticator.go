@@ -41,14 +41,17 @@ var (
 	ErrCSRFFailed = errors.New("same-origin csrf check failed")
 )
 
-// StripUntrustedGatewayHeaders unconditionally removes inbound X-Verified-* headers
-// so callers cannot spoof verified proxy attributes.
+// StripUntrustedGatewayHeaders unconditionally removes inbound X-Verified-*,
+// X-Remote-Module-*, and X-Remote-Channel headers so callers cannot spoof verified proxy attributes.
 func StripUntrustedGatewayHeaders(r *http.Request) {
 	if r == nil || r.Header == nil {
 		return
 	}
 	for k := range r.Header {
-		if strings.HasPrefix(strings.ToLower(k), "x-verified-") {
+		kl := strings.ToLower(k)
+		if strings.HasPrefix(kl, "x-verified-") ||
+			strings.HasPrefix(kl, "x-remote-module-") ||
+			kl == "x-remote-channel" {
 			r.Header.Del(k)
 		}
 	}

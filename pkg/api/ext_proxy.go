@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -55,6 +56,22 @@ func (s *Server) extProxyHTTPClient(endpoint string) *http.Client {
 	}
 }
 
+func normalizeMetricRoute(rawPath string) string {
+	switch {
+	case strings.HasPrefix(rawPath, "/ext/"):
+		// Counted exclusively by converge_remote_ext_requests_total.
+		return ""
+	case strings.HasPrefix(rawPath, "/converge.v1.ConvergeService/"):
+		return rawPath
+	case strings.HasPrefix(rawPath, "/auth/web/step-up"):
+		return "/auth/web/step-up"
+	case strings.HasPrefix(rawPath, "/api/"):
+		return "/api/other"
+	default:
+		return "/other"
+	}
+}
+
 func isAllowedOriginHeader(originHeader string, r *http.Request, allowedOrigins []string) bool {
 	origin := strings.TrimSpace(originHeader)
 	if origin == "" {
@@ -72,7 +89,13 @@ func isAllowedOriginHeader(originHeader string, r *http.Request, allowedOrigins 
 		}
 		return false
 	}
-	// Default strict same-origin match against request Host.
+	// Default strict same-origin match: require https (or http on loopback only) and matching Host.
+	scheme := strings.ToLower(parsedOrigin.Scheme)
+	host := strings.ToLower(parsedOrigin.Hostname())
+	isLoopback := host == "127.0.0.1" || host == "localhost" || host == "::1"
+	if scheme != "https" && !(scheme == "http" && isLoopback) {
+		return false
+	}
 	return strings.EqualFold(parsedOrigin.Host, r.Host)
 }
 
@@ -227,6 +250,12 @@ func (s *Server) ExtProxyHandler() http.Handler {
 		upstreamReq.Header.Set("Accept-Encoding", "identity")
 
 		now := time.Now().UTC()
+		if suTime, suAMR, ok := s.verifyStepUpCookie(r, p.ID, now); ok && suTime.After(p.AuthTime) {
+			p.AuthTime = suTime
+			if len(suAMR) > 0 {
+				p.AMR = suAMR
+			}
+		}
 		ts := strconv.FormatInt(now.Unix(), 10)
 		authTime := ""
 		if !p.AuthTime.IsZero() {
@@ -251,7 +280,8 @@ func (s *Server) ExtProxyHandler() http.Handler {
 
 		resp, doErr := s.extProxyHTTPClient(endpoint).Do(upstreamReq)
 		if doErr != nil {
-			if errors.Is(doErr, context.DeadlineExceeded) {
+			var netErr net.Error
+			if errors.Is(doErr, context.DeadlineExceeded) || (errors.As(doErr, &netErr) && netErr.Timeout()) {
 				remotemodule.WriteError(w, http.StatusGatewayTimeout, remotemodule.ErrorBody{
 					Code:    "RATE_LIMITED",
 					Message: "Extension module timed out.",
@@ -270,6 +300,13 @@ func (s *Server) ExtProxyHandler() http.Handler {
 			remotemodule.WriteError(w, http.StatusBadGateway, remotemodule.ErrorBody{
 				Code:    "INTERNAL",
 				Message: "Upstream module must not return Content-Encoding.",
+			})
+			return
+		}
+		if upstreamCT := strings.TrimSpace(resp.Header.Get("Content-Type")); !remotemodule.JSONContentTypeRe.MatchString(upstreamCT) {
+			remotemodule.WriteError(w, http.StatusBadGateway, remotemodule.ErrorBody{
+				Code:    "INTERNAL",
+				Message: "Upstream module must return application/json.",
 			})
 			return
 		}

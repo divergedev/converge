@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package remotemodule
 
 import (
@@ -76,13 +77,16 @@ func (m *MemoryIdempotencyStore) Set(_ context.Context, key string, entry Idempo
 }
 
 // ActionPayloadHash hashes the semantic fields of an ActionRequest, excluding
-// ephemeral correlationId and client metadata.
+// ephemeral correlationId and client metadata. Uses \x1f section delimiters so
+// params and inputs cannot collide.
 func ActionPayloadHash(req ActionRequest) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(req.ActionID))
-	_, _ = h.Write([]byte("\x00"))
+	_, _ = h.Write([]byte("\x00\x1f"))
 	writeSortedMap(h, req.Params)
+	_, _ = h.Write([]byte("\x1f"))
 	writeSortedMap(h, req.Inputs)
+	_, _ = h.Write([]byte("\x1f"))
 	_, _ = h.Write([]byte(req.Reason))
 	_, _ = h.Write([]byte("\x00"))
 	_, _ = h.Write([]byte(req.DisplayedConfirmHash))
@@ -114,12 +118,26 @@ func RunIdempotent(
 	ttl time.Duration,
 	fn func() (ActionResponse, int, *ErrorBody),
 ) (ActionResponse, int, *ErrorBody) {
-	if store == nil || strings.TrimSpace(req.IdempotencyKey) == "" {
+	if store == nil {
 		return fn()
 	}
-	key := caller.Sub + "\x00" + req.ActionID + "\x00" + strings.TrimSpace(req.IdempotencyKey)
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey == "" {
+		return ActionResponse{}, http.StatusBadRequest, &ErrorBody{
+			Code:    "INVALID_ARGUMENT",
+			Message: "idempotencyKey is required for mutating actions.",
+		}
+	}
+	key := caller.Sub + "\x00" + req.ActionID + "\x00" + idemKey
 	payloadHash := ActionPayloadHash(req)
-	if existing, found, err := store.Get(ctx, key); err == nil && found {
+	existing, found, err := store.Get(ctx, key)
+	if err != nil {
+		return ActionResponse{}, http.StatusServiceUnavailable, &ErrorBody{
+			Code:    "INTERNAL",
+			Message: "Idempotency store unavailable; retry shortly.",
+		}
+	}
+	if found {
 		if existing.PayloadHash != payloadHash {
 			return ActionResponse{}, http.StatusConflict, &ErrorBody{
 				Code:    "IDEMPOTENCY_KEY_CONFLICT",
@@ -130,10 +148,12 @@ func RunIdempotent(
 	}
 	resp, status, errBody := fn()
 	if errBody == nil && status >= 200 && status < 300 {
-		_ = store.Set(ctx, key, IdempotencyEntry{
+		if setErr := store.Set(ctx, key, IdempotencyEntry{
 			PayloadHash: payloadHash,
 			Response:    resp,
-		}, ttl)
+		}, ttl); setErr != nil {
+			slog.Warn("remotemodule: failed to persist idempotency entry", "action_id", req.ActionID, "error", setErr)
+		}
 	}
 	return resp, status, errBody
 }
@@ -147,7 +167,9 @@ func RequireStepUp(caller Caller, maxAgeMinutes int, requirePasskey bool, now ti
 		}
 	}
 	if maxAgeMinutes > 0 {
-		if caller.AuthTime.IsZero() || now.UTC().Sub(caller.AuthTime.UTC()) > time.Duration(maxAgeMinutes)*time.Minute {
+		if caller.AuthTime.IsZero() ||
+			caller.AuthTime.UTC().After(now.UTC().Add(60*time.Second)) ||
+			now.UTC().Sub(caller.AuthTime.UTC()) > time.Duration(maxAgeMinutes)*time.Minute {
 			return http.StatusForbidden, &ErrorBody{
 				Code:    "FRESH_AUTH_REQUIRED",
 				Message: "Recent re-authentication is required for this action.",
@@ -160,7 +182,7 @@ func RequireStepUp(caller Caller, maxAgeMinutes int, requirePasskey bool, now ti
 func hasPasskeyAMR(amr []string) bool {
 	for _, a := range amr {
 		switch strings.ToLower(strings.TrimSpace(a)) {
-		case "hwk", "swk", "fido", "passkey", "webauthn", "pop":
+		case "hwk", "fido", "passkey", "webauthn":
 			return true
 		}
 	}

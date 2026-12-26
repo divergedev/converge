@@ -197,6 +197,7 @@ type Config struct {
 	ExtProxyMaxBytes      int64
 	WebSessionStore       WebSessionStore
 	WebStepUpRedirectURL  string
+	WebStepUpHMACSecret   string
 	Metrics               *metrics.Registry
 }
 
@@ -356,7 +357,9 @@ func (s *Server) authenticateHTTPRequest(ctx context.Context, r *http.Request) (
 	}
 
 	if s.cfg.Metrics != nil && r != nil && r.URL != nil {
-		s.cfg.Metrics.IncRemoteRPC(string(p.Channel), r.URL.Path)
+		if route := normalizeMetricRoute(r.URL.Path); route != "" {
+			s.cfg.Metrics.IncRemoteRPC(string(p.Channel), route)
+		}
 	}
 
 	return p, nil
