@@ -255,3 +255,123 @@ func verifyV4Signature(t *testing.T, priv *rsa.PrivateKey, method, signedURL str
 		t.Fatalf("GCS V4 RSA signature verification failed for %s: %v", signedURL, err)
 	}
 }
+
+func TestGCSStore_StagingProxyURLs(t *testing.T) {
+	// Invalid configurations must fail closed at construction time.
+	for _, tc := range []struct {
+		name string
+		cfg  GCSConfig
+	}{
+		{
+			name: "missing nonce provider",
+			cfg:  GCSConfig{Bucket: "bkt", StagingProxyBaseURL: "http://proxy:8080/staging"},
+		},
+		{
+			name: "userinfo rejected",
+			cfg: GCSConfig{
+				Bucket:              "bkt",
+				StagingProxyBaseURL: "http://user:pass@proxy:8080/staging",
+				StagingNonceForRun:  func(string) (string, bool) { return "cvg2.r.1.9.aa", true },
+			},
+		},
+		{
+			name: "query string rejected",
+			cfg: GCSConfig{
+				Bucket:              "bkt",
+				StagingProxyBaseURL: "http://proxy:8080/staging?foo=bar",
+				StagingNonceForRun:  func(string) (string, bool) { return "cvg2.r.1.9.aa", true },
+			},
+		},
+		{
+			name: "non-http scheme rejected",
+			cfg: GCSConfig{
+				Bucket:              "bkt",
+				StagingProxyBaseURL: "ftp://proxy:8080/staging",
+				StagingNonceForRun:  func(string) (string, bool) { return "cvg2.r.1.9.aa", true },
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewGCSStore(tc.cfg); err == nil {
+				t.Fatalf("expected NewGCSStore error for %s", tc.name)
+			}
+		})
+	}
+
+	signCalled := false
+	nonce := "cvg2.run-1.1.1999999999.deadbeef"
+	var nonceFn func(string) (string, bool) = func(runID string) (string, bool) {
+		if runID != "run-1" {
+			return "", false
+		}
+		return nonce, true
+	}
+	store, err := NewGCSStore(GCSConfig{
+		Bucket:              "example-factory-staging-bucket",
+		Prefix:              "factory",
+		StagingProxyBaseURL: "http://factory-iap-forwarder.factory-system.svc.cluster.local:8080/staging/",
+		StagingNonceForRun:  func(runID string) (string, bool) { return nonceFn(runID) },
+		SignBytes: func(context.Context, []byte) ([]byte, error) {
+			signCalled = true
+			return nil, errors.New("SignBytes must not be called when StagingProxyBaseURL is set")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const base = "http://factory-iap-forwarder.factory-system.svc.cluster.local:8080/staging/t/"
+	tarURL, err := store.MintTarballDownloadURL(t.Context(), "run-1", "org/repo", "abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := base + nonce + "/tarballs/run-1/abc123.tar.gz"; tarURL != want {
+		t.Fatalf("tarURL=%q want=%q", tarURL, want)
+	}
+
+	patchURL, metaURL, err := store.MintArtifactUploadURLs(t.Context(), "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := base + nonce + "/runs/run-1/patch.diff"; patchURL != want {
+		t.Fatalf("patchURL=%q want=%q", patchURL, want)
+	}
+	if want := base + nonce + "/runs/run-1/meta.json"; metaURL != want {
+		t.Fatalf("metaURL=%q want=%q", metaURL, want)
+	}
+
+	wipURL, err := store.MintCheckpointUploadURL(t.Context(), "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := base + nonce + "/runs/run-1/wip.patch"; wipURL != want {
+		t.Fatalf("wipURL=%q want=%q", wipURL, want)
+	}
+
+	parentPatch := []byte("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+	parentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(parentPatch)
+	}))
+	defer parentSrv.Close()
+	sum := sha256.Sum256(parentPatch)
+	parentHex := hex.EncodeToString(sum[:])
+	patchedURL, err := store.MintPatchedTarballDownloadURL(t.Context(), "run-1", "org/repo", "abc123", parentSrv.URL+"/p.diff", parentHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := base + nonce + "/tarballs/run-1/abc123-p" + parentHex[:16] + ".tar.gz"; patchedURL != want {
+		t.Fatalf("patchedURL=%q want=%q", patchedURL, want)
+	}
+
+	// Missing or invalid nonce must fail closed and never fall back to presignV4.
+	if _, err := store.MintCheckpointUploadURL(t.Context(), "run-missing"); err == nil {
+		t.Fatal("expected missing nonce error")
+	}
+	nonceFn = func(string) (string, bool) { return "bad/../nonce", true }
+	if _, err := store.MintCheckpointUploadURL(t.Context(), "run-1"); err == nil {
+		t.Fatal("expected invalid nonce error")
+	}
+	if signCalled {
+		t.Fatal("SignBytes must not be called when StagingProxyBaseURL is set")
+	}
+}

@@ -46,22 +46,26 @@ type GCSConfig struct {
 	TokenProvider       cloudauth.TokenProvider
 	SignBytes           func(ctx context.Context, payload []byte) ([]byte, error)
 	StageTarball        TarballStager
+	StagingProxyBaseURL string
+	StagingNonceForRun  func(runID string) (string, bool)
 	Now                 func() time.Time
 }
 
 // GCSStore implements converge.ObjectStore, inspector.PatchFetcher, and janitor object sweeping
 // backed by GCS JSON APIs and Workload Identity IAM signBlob V4 presigned URLs.
 type GCSStore struct {
-	bucket        string
-	prefix        string
-	baseURL       *url.URL
-	iamBaseURL    string
-	urlTTL        time.Duration
-	client        *http.Client
-	tokenProvider cloudauth.TokenProvider
-	signBytes     func(ctx context.Context, payload []byte) ([]byte, error)
-	stageTarball  TarballStager
-	now           func() time.Time
+	bucket              string
+	prefix              string
+	baseURL             *url.URL
+	iamBaseURL          string
+	urlTTL              time.Duration
+	client              *http.Client
+	tokenProvider       cloudauth.TokenProvider
+	signBytes           func(ctx context.Context, payload []byte) ([]byte, error)
+	stageTarball        TarballStager
+	stagingProxyBaseURL string
+	stagingNonceForRun  func(runID string) (string, bool)
+	now                 func() time.Time
 
 	emailMu sync.Mutex
 	saEmail string
@@ -120,23 +124,36 @@ func NewGCSStore(cfg GCSConfig) (*GCSStore, error) {
 		tokProv = cloudauth.MetadataServerTokenProvider(hc)
 	}
 
+	rawProxy := strings.TrimRight(strings.TrimSpace(cfg.StagingProxyBaseURL), "/")
+	if rawProxy != "" {
+		proxyURL, err := url.Parse(rawProxy)
+		if err != nil || (proxyURL.Scheme != "http" && proxyURL.Scheme != "https") || proxyURL.Host == "" || proxyURL.User != nil || proxyURL.RawQuery != "" || proxyURL.Fragment != "" {
+			return nil, errors.New("gcsstore StagingProxyBaseURL must be a valid HTTP(S) URL without userinfo, query, or fragment")
+		}
+		if cfg.StagingNonceForRun == nil {
+			return nil, errors.New("gcsstore StagingNonceForRun is required when StagingProxyBaseURL is set")
+		}
+	}
+
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 
 	return &GCSStore{
-		bucket:        bucket,
-		prefix:        prefix,
-		baseURL:       baseURL,
-		iamBaseURL:    rawIAM,
-		urlTTL:        ttl,
-		client:        hc,
-		tokenProvider: tokProv,
-		signBytes:     cfg.SignBytes,
-		stageTarball:  cfg.StageTarball,
-		now:           nowFn,
-		saEmail:       strings.TrimSpace(cfg.ServiceAccountEmail),
+		bucket:              bucket,
+		prefix:              prefix,
+		baseURL:             baseURL,
+		iamBaseURL:          rawIAM,
+		urlTTL:              ttl,
+		client:              hc,
+		tokenProvider:       tokProv,
+		signBytes:           cfg.SignBytes,
+		stageTarball:        cfg.StageTarball,
+		stagingProxyBaseURL: rawProxy,
+		stagingNonceForRun:  cfg.StagingNonceForRun,
+		now:                 nowFn,
+		saEmail:             strings.TrimSpace(cfg.ServiceAccountEmail),
 	}, nil
 }
 
@@ -170,33 +187,33 @@ func (s *GCSStore) MintTarballDownloadURL(ctx context.Context, runID, repoPath, 
 		}
 	}
 
-	return s.presignV4(ctx, http.MethodGet, key)
+	return s.mintSandboxStagingURL(ctx, http.MethodGet, "tarballs", runID, safeRun, safeSHA+".tar.gz", key)
 }
 
-// MintArtifactUploadURLs returns V4 signed PUT URLs for patch.diff and meta.json.
+// MintArtifactUploadURLs returns V4 signed PUT URLs (or staging proxy URLs) for patch.diff and meta.json.
 func (s *GCSStore) MintArtifactUploadURLs(ctx context.Context, runID string) (patchURL, metaURL string, err error) {
 	safeRun, err := safeSegment(runID)
 	if err != nil {
 		return "", "", err
 	}
-	patchURL, err = s.presignV4(ctx, http.MethodPut, s.objectKey("runs", safeRun, "patch.diff"))
+	patchURL, err = s.mintSandboxStagingURL(ctx, http.MethodPut, "runs", runID, safeRun, "patch.diff", s.objectKey("runs", safeRun, "patch.diff"))
 	if err != nil {
 		return "", "", err
 	}
-	metaURL, err = s.presignV4(ctx, http.MethodPut, s.objectKey("runs", safeRun, "meta.json"))
+	metaURL, err = s.mintSandboxStagingURL(ctx, http.MethodPut, "runs", runID, safeRun, "meta.json", s.objectKey("runs", safeRun, "meta.json"))
 	if err != nil {
 		return "", "", err
 	}
 	return patchURL, metaURL, nil
 }
 
-// MintCheckpointUploadURL returns a V4 signed PUT URL for wip.patch checkpoint uploads.
+// MintCheckpointUploadURL returns a V4 signed PUT URL (or staging proxy URL) for wip.patch checkpoint uploads.
 func (s *GCSStore) MintCheckpointUploadURL(ctx context.Context, runID string) (string, error) {
 	safeRun, err := safeSegment(runID)
 	if err != nil {
 		return "", err
 	}
-	return s.presignV4(ctx, http.MethodPut, s.objectKey("runs", safeRun, "wip.patch"))
+	return s.mintSandboxStagingURL(ctx, http.MethodPut, "runs", runID, safeRun, "wip.patch", s.objectKey("runs", safeRun, "wip.patch"))
 }
 
 // FetchPatch downloads the candidate patch bytes bounded to maxBytes.
@@ -539,6 +556,23 @@ func (s *GCSStore) signBlob(ctx context.Context, email string, payload []byte) (
 		return nil, fmt.Errorf("decode signedBlob base64: %w", err)
 	}
 	return sig, nil
+}
+
+func (s *GCSStore) mintSandboxStagingURL(ctx context.Context, method, kind, runID, safeRun, artifact, key string) (string, error) {
+	if s.stagingProxyBaseURL == "" {
+		return s.presignV4(ctx, method, key)
+	}
+	if s.stagingNonceForRun == nil {
+		return "", errors.New("gcsstore StagingNonceForRun is not configured")
+	}
+	nonce, ok := s.stagingNonceForRun(runID)
+	if !ok || strings.TrimSpace(nonce) == "" {
+		return "", fmt.Errorf("missing staging proxy nonce for run %q", safeRun)
+	}
+	if strings.ContainsAny(nonce, " \t\r\n/\\?#") || strings.Contains(nonce, "..") {
+		return "", fmt.Errorf("invalid staging proxy nonce for run %q", safeRun)
+	}
+	return fmt.Sprintf("%s/t/%s/%s/%s/%s", s.stagingProxyBaseURL, url.PathEscape(nonce), kind, url.PathEscape(safeRun), url.PathEscape(artifact)), nil
 }
 
 func (s *GCSStore) presignV4(ctx context.Context, method, objectKey string) (string, error) {
