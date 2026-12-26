@@ -308,15 +308,26 @@ func runEvalReadiness(args []string, stdout, stderr io.Writer) int {
 	}
 	var signals eval.RepoReadinessSignals
 	if err := json.Unmarshal(data, &signals); err != nil {
-		printf(stderr, "decode RepoReadinessSignals: %v\n", err)
+		println(stderr, "decode RepoReadinessSignals: invalid JSON payload")
+		return 1
+	}
+
+	// Fail closed on DLP violations in file-derived fields before evaluation or output.
+	if hits := dlptext.CheckText(signals.RepoPath); len(hits) > 0 {
+		printf(stderr, "readiness report blocked by DLP: %s\n", strings.Join(hits, ","))
+		return 1
+	}
+	if hits := dlptext.CheckText(string(signals.CurrentStage)); len(hits) > 0 {
+		printf(stderr, "readiness report blocked by DLP: %s\n", strings.Join(hits, ","))
 		return 1
 	}
 
 	report := eval.EvaluateRepoReadiness(signals, eval.DefaultReadinessThresholds())
-	// Fail closed on DLP violations for both markdown and json without echoing raw input.
-	if hits := dlptext.CheckText(report.RepoPath); len(hits) > 0 {
-		printf(stderr, "readiness report blocked by DLP: %s\n", strings.Join(hits, ","))
-		return 1
+	for _, r := range report.Reasons {
+		if hits := dlptext.CheckText(r.Message); len(hits) > 0 {
+			printf(stderr, "readiness report blocked by DLP: %s\n", strings.Join(hits, ","))
+			return 1
+		}
 	}
 
 	if outFmt == "json" {
@@ -409,7 +420,7 @@ func runEvalGraduation(args []string, stdout, stderr io.Writer) int {
 	}
 	var candidates []index.FailureMemory
 	if err := json.Unmarshal(data, &candidates); err != nil {
-		printf(stderr, "decode FailureMemory array: %v\n", err)
+		println(stderr, "decode FailureMemory array: invalid JSON payload")
 		return 1
 	}
 
@@ -420,6 +431,15 @@ func runEvalGraduation(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if outFmt == "json" {
+		// DLP-check fields exposed only in JSON (omitted from rendered markdown).
+		for _, c := range prop.Candidates {
+			for _, field := range []string{c.MemoryID, c.DataRegion, c.RepoScope, c.ToolName, c.NormalizedErrHash, c.LockfileMajorHash} {
+				if hits := dlptext.CheckText(field); len(hits) > 0 {
+					printf(stderr, "graduation report blocked by DLP: %s\n", strings.Join(hits, ","))
+					return 1
+				}
+			}
+		}
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(prop); err != nil {
@@ -468,7 +488,7 @@ func runEvalExemplars(args []string, stdout, stderr io.Writer) int {
 	}
 	var entries []index.GoldenExemplar
 	if err := json.Unmarshal(data, &entries); err != nil {
-		printf(stderr, "decode GoldenExemplar array: %v\n", err)
+		println(stderr, "decode GoldenExemplar array: invalid JSON payload")
 		return 1
 	}
 

@@ -365,21 +365,34 @@ func TestCLI_EvalReadiness(t *testing.T) {
 		t.Fatalf("Action = %s, want demote", report.Action)
 	}
 
-	// DLP fail-closed for BOTH markdown and json.
+	// DLP fail-closed for BOTH markdown and json (repoPath and currentStage).
 	secretToken := "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
 	dlpPath := writeSignals("dlp.json", eval.RepoReadinessSignals{
 		RepoPath:            "org/" + secretToken,
 		CurrentStage:        eval.StageShadow,
 		CodeownersCompliant: true,
 	})
-	for _, format := range []string{"markdown", "json"} {
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"eval", "readiness", "--input", dlpPath, "--format", format}, &out, &errBuf); code != 1 {
-			t.Fatalf("expected exit 1 on DLP violation (%s), got %d out=%q err=%q", format, code, out.String(), errBuf.String())
-		}
-		if strings.Contains(out.String(), secretToken) || strings.Contains(errBuf.String(), secretToken) {
-			t.Fatalf("DLP secret leaked in %s mode", format)
+	dlpStagePath := writeSignals("dlp-stage.json", eval.RepoReadinessSignals{
+		RepoPath:            "org/payments",
+		CurrentStage:        eval.AutonomyStage(secretToken),
+		CodeownersCompliant: true,
+	})
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{name: "repoPath", path: dlpPath},
+		{name: "currentStage", path: dlpStagePath},
+	} {
+		for _, format := range []string{"markdown", "json"} {
+			out.Reset()
+			errBuf.Reset()
+			if code := run([]string{"eval", "readiness", "--input", tc.path, "--format", format}, &out, &errBuf); code != 1 {
+				t.Fatalf("expected exit 1 on DLP violation (%s/%s), got %d out=%q err=%q", tc.name, format, code, out.String(), errBuf.String())
+			}
+			if strings.Contains(out.String(), secretToken) || strings.Contains(errBuf.String(), secretToken) {
+				t.Fatalf("DLP secret leaked in %s/%s mode", tc.name, format)
+			}
 		}
 	}
 
@@ -479,6 +492,45 @@ func TestCLI_EvalGraduation(t *testing.T) {
 		t.Fatalf("DLP secret leaked in graduation error")
 	}
 
+	// Malformed timestamp decode errors must not echo input secrets.
+	badTSPath := filepath.Join(tmp, "bad-ts.json")
+	if err := os.WriteFile(badTSPath, []byte(`[{"lastMatchedAt":"`+secretToken+`"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "graduation", "--input", badTSPath, "--region", "us"}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on malformed timestamp, got %d", code)
+	}
+	if strings.Contains(errBuf.String(), secretToken) {
+		t.Fatalf("secret leaked in graduation decode error: %q", errBuf.String())
+	}
+
+	// JSON-only hash field DLP check.
+	dlpHashPath := writeMemories("dlp-hash.json", []index.FailureMemory{
+		{
+			MemoryID:          "mem-hash",
+			DataRegion:        "us",
+			RepoScope:         "org/svc",
+			ToolName:          "go-test",
+			NormalizedErrHash: secretToken,
+			LockfileMajorHash: "abc1234567890def",
+			ErrorSignature:    "clean signature",
+			VerifiedFixHint:   "Clean hint.",
+			PreventedRetries:  5,
+			LastMatchedAt:     now,
+			ExpiresAt:         now.Add(24 * time.Hour),
+		},
+	})
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "graduation", "--input", dlpHashPath, "--region", "us", "--format", "json"}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on DLP hash violation in JSON mode, got %d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if strings.Contains(out.String(), secretToken) || strings.Contains(errBuf.String(), secretToken) {
+		t.Fatalf("DLP secret leaked in graduation JSON hash check")
+	}
+
 	// Write error propagation.
 	for _, format := range []string{"markdown", "json"} {
 		errBuf.Reset()
@@ -557,6 +609,20 @@ func TestCLI_EvalExemplars(t *testing.T) {
 	}
 	if strings.Contains(out.String(), secretToken) || strings.Contains(errBuf.String(), secretToken) {
 		t.Fatalf("DLP secret leaked in exemplars error")
+	}
+
+	// Malformed timestamp decode errors must not echo input secrets.
+	badExTSPath := filepath.Join(tmp, "bad-ex-ts.json")
+	if err := os.WriteFile(badExTSPath, []byte(`[{"updatedAt":"`+secretToken+`"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"eval", "exemplars", "--input", badExTSPath, "--region", "us"}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on malformed timestamp, got %d", code)
+	}
+	if strings.Contains(errBuf.String(), secretToken) {
+		t.Fatalf("secret leaked in exemplars decode error: %q", errBuf.String())
 	}
 
 	// Write error propagation.
