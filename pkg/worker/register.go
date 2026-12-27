@@ -20,6 +20,7 @@ func Register(r sdkworker.Registry, acts *activities.Activities) {
 	r.RegisterWorkflow(workflows.FactoryRunWorkflow)
 	r.RegisterWorkflow(workflows.JanitorWorkflow)
 	r.RegisterWorkflow(workflows.MissionWorkflow)
+	r.RegisterWorkflow(workflows.EscalationDigestWorkflow)
 
 	if acts != nil {
 		r.RegisterActivity(acts)
@@ -48,6 +49,13 @@ func RegisterControl(r sdkworker.Registry, acts *activities.Activities) {
 		acts.RecordTraceEvent,
 		acts.UpsertRunSnapshot,
 		acts.AppendRunEvent,
+		acts.UpsertMissionSnapshot,
+		acts.AppendMissionEvent,
+		acts.NotifyMilestone,
+		acts.CountOpenHumanReviews,
+		acts.LookupExternalDedupState,
+		acts.ReconcileShadowDecisions,
+		acts.RecordShadowDecision,
 		acts.SweepOrphanDrafts,
 		acts.SweepOrphanSandboxes,
 		acts.SweepAbandonedChanges,
@@ -63,6 +71,13 @@ func RegisterControl(r sdkworker.Registry, acts *activities.Activities) {
 		acts.TrainAfterStep,
 		acts.TrainOnPause,
 		acts.TrainOnComplete,
+		acts.EvaluateDiffCritic,
+		acts.RunEscalationDigest,
+		acts.SendImmediateEscalation,
+		acts.RecordExternalOutcomeMetric,
+		acts.RecordExternalTriageMetrics,
+		acts.LookupFailureHints,
+		acts.RecordFailureMemoryOutcome,
 	} {
 		r.RegisterActivity(fn)
 	}
@@ -87,7 +102,17 @@ func RegisterVCSEdge(r sdkworker.Registry, acts *activities.Activities) {
 		acts.CollectCIProofs,
 		acts.UpdateChangeBody,
 		acts.AtomicMerge,
+		acts.ReplaceBranchWithLease,
 		acts.ValidateRepoRegion,
+		acts.SyncChangeReasonLabels,
+		acts.AddChangeLabels,
+		acts.ApproveExternalChange,
+		acts.HydrateExternalChange,
+		acts.ListOpenExternalChanges,
+		acts.RebaseExternalChange,
+		acts.RunExternalVerifiers,
+		acts.UpsertStickyReceipt,
+		acts.WaitChangeMergeable,
 	} {
 		r.RegisterActivity(fn)
 	}

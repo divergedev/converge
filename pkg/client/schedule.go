@@ -14,10 +14,12 @@ import (
 )
 
 const (
-	defaultJanitorScheduleID        = "converge-janitor"
-	defaultJanitorInterval          = 6 * time.Hour
-	defaultExternalTriageScheduleID = "converge-external-triage"
-	defaultExternalTriageInterval   = 30 * time.Minute
+	defaultJanitorScheduleID          = "converge-janitor"
+	defaultJanitorInterval            = 6 * time.Hour
+	defaultExternalTriageScheduleID   = "converge-external-triage"
+	defaultExternalTriageInterval     = 30 * time.Minute
+	defaultEscalationDigestScheduleID = "converge-escalation-digest"
+	defaultEscalationDigestInterval   = 24 * time.Hour
 )
 
 // ScheduleClient captures the subset of Temporal SDK ScheduleClient used to register recurring sweeps.
@@ -45,6 +47,30 @@ type ExternalTriageScheduleConfig struct {
 	Interval   time.Duration
 	TaskQueue  string
 	Input      workflows.ExternalTriageInput
+}
+
+// EscalationDigestScheduleConfig configures the recurring Temporal schedule for EscalationDigestWorkflow.
+type EscalationDigestScheduleConfig struct {
+	ScheduleID string
+	Interval   time.Duration
+	TaskQueue  string
+	Input      workflows.EscalationDigestInput
+}
+
+// EnsureEscalationDigestSchedule registers a recurring Temporal schedule for EscalationDigestWorkflow and,
+// when the schedule already exists and sc implements ScheduleHandleGetter, reconciles it in place.
+func EnsureEscalationDigestSchedule(ctx context.Context, sc ScheduleClient, cfg EscalationDigestScheduleConfig) error {
+	return ensureIntervalSchedule(
+		ctx,
+		sc,
+		cfg.ScheduleID,
+		defaultEscalationDigestScheduleID,
+		cfg.Interval,
+		defaultEscalationDigestInterval,
+		cfg.TaskQueue,
+		workflows.EscalationDigestWorkflow,
+		cfg.Input,
+	)
 }
 
 // EnsureExternalTriageSchedule registers a recurring Temporal schedule for ExternalTriageWorkflow and,

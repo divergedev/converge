@@ -23,6 +23,7 @@ type AbortChangeInput struct {
 	Actor            string             `json:"actor,omitempty"`
 	LeaseWorkflowID  string             `json:"leaseWorkflowId,omitempty"`
 	LeaseWaitTimeout time.Duration      `json:"leaseWaitTimeout,omitempty"`
+	TaskQueues       TaskQueues         `json:"taskQueues,omitempty"`
 }
 
 // AbortChangeResult captures the outcome of AbortChangeWorkflow.
@@ -79,6 +80,9 @@ func AbortChangeWorkflow(ctx workflow.Context, in AbortChangeInput) (AbortChange
 			BackoffCoefficient: 2.0,
 			MaximumAttempts:    3,
 		},
+	}
+	if tq := strings.TrimSpace(in.TaskQueues.VCS); tq != "" {
+		closeOpts.TaskQueue = tq
 	}
 	shortCtx := workflow.WithActivityOptions(ctx, shortOpts)
 	closeCtx := workflow.WithActivityOptions(ctx, closeOpts)

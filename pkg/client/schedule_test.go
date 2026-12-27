@@ -206,3 +206,41 @@ func TestEnsureExternalTriageSchedule_DefaultsAndUpdate(t *testing.T) {
 		t.Fatal("expected non-already-exists error to propagate")
 	}
 }
+
+func TestEnsureEscalationDigestSchedule_DefaultsIdempotencyAndUpdate(t *testing.T) {
+	ctx := t.Context()
+	if err := EnsureEscalationDigestSchedule(ctx, nil, EscalationDigestScheduleConfig{}); err == nil {
+		t.Fatal("expected error for nil schedule client")
+	}
+	fc := &fakeScheduleClient{}
+	if err := EnsureEscalationDigestSchedule(ctx, fc, EscalationDigestScheduleConfig{
+		Input: workflows.EscalationDigestInput{DataRegion: "us", Origin: "external"},
+	}); err != nil {
+		t.Fatalf("unexpected create error: %v", err)
+	}
+	if len(fc.created) != 1 || fc.created[0].ID != defaultEscalationDigestScheduleID {
+		t.Fatalf("unexpected created schedule: %+v", fc.created)
+	}
+	if fc.created[0].Spec.Intervals[0].Every != defaultEscalationDigestInterval {
+		t.Fatalf("expected default interval %s, got %s", defaultEscalationDigestInterval, fc.created[0].Spec.Intervals[0].Every)
+	}
+	handle := &fakeScheduleHandle{}
+	fcUpd := &fakeUpdatingScheduleClient{
+		fakeScheduleClient: fakeScheduleClient{err: serviceerror.NewAlreadyExists("exists")},
+		handle:             handle,
+	}
+	if err := EnsureEscalationDigestSchedule(ctx, fcUpd, EscalationDigestScheduleConfig{
+		ScheduleID: "digest-us",
+		Interval:   12 * time.Hour,
+		TaskQueue:  "digest-q",
+		Input:      workflows.EscalationDigestInput{DataRegion: "us", Origin: "external"},
+	}); err != nil {
+		t.Fatalf("unexpected update error: %v", err)
+	}
+	if fcUpd.gotID != "digest-us" || handle.updated == nil {
+		t.Fatalf("expected Update on digest-us, gotID=%q updated=%v", fcUpd.gotID, handle.updated)
+	}
+	if err := EnsureEscalationDigestSchedule(ctx, &fakeScheduleClient{err: errors.New("rpc unavailable")}, EscalationDigestScheduleConfig{}); err == nil {
+		t.Fatal("expected error to propagate")
+	}
+}

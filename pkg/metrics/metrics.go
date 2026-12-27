@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/divergedev/converge/pkg/converge"
 )
 
 var sandboxDurationBounds = []float64{10, 30, 60, 120, 300, 600, 1200, 1800}
@@ -46,6 +48,10 @@ type Registry struct {
 	remoteRPCRequests         map[string]int64
 	pushDispatched            map[string]int64
 	extModuleRequests         map[string]int64
+	externalRuns              map[string]int64
+	externalEscalatedRepos    map[string]float64
+	externalTriageLastSuccess float64
+	digestDeliveries          map[string]int64
 }
 
 // NewRegistry creates an initialized Prometheus metrics Registry.
@@ -71,6 +77,9 @@ func NewRegistry() *Registry {
 		remoteRPCRequests:         make(map[string]int64),
 		pushDispatched:            make(map[string]int64),
 		extModuleRequests:         make(map[string]int64),
+		externalRuns:              make(map[string]int64),
+		externalEscalatedRepos:    make(map[string]float64),
+		digestDeliveries:          make(map[string]int64),
 	}
 }
 
@@ -302,6 +311,58 @@ func (r *Registry) IncExtModuleRequest(moduleID, endpoint string) {
 	r.extModuleRequests[mod+"\x00"+ep]++
 }
 
+// IncExternalRunOutcome increments converge_external_runs_total{outcome="...",reason="..."}
+// using a bounded low-cardinality normalized reason token.
+func (r *Registry) IncExternalRunOutcome(outcome, reason string) {
+	out := strings.ToUpper(strings.TrimSpace(outcome))
+	if out == "" {
+		out = "UNKNOWN"
+	}
+	norm := converge.NormalizeEscalationReason(reason)
+	if out == "MERGED" {
+		norm = "allowed"
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.externalRuns[out+"\x00"+norm]++
+}
+
+// SetExternalEscalatedRepos replaces the converge_external_escalated_repos{reason="..."} gauge snapshot.
+func (r *Registry) SetExternalEscalatedRepos(counts map[string]int) {
+	next := make(map[string]float64, len(counts))
+	for reason, cnt := range counts {
+		norm := converge.NormalizeEscalationReason(reason)
+		next[norm] += float64(cnt)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.externalEscalatedRepos = next
+}
+
+// RecordExternalTriageSuccess updates converge_external_triage_last_success_timestamp_seconds.
+func (r *Registry) RecordExternalTriageSuccess() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ts := float64(r.currentTime().UTC().Unix()); ts > r.externalTriageLastSuccess {
+		r.externalTriageLastSuccess = ts
+	}
+}
+
+// IncDigestDelivery increments converge_digest_deliveries_total{sink="...",outcome="..."}.
+func (r *Registry) IncDigestDelivery(sink, outcome string) {
+	s := strings.TrimSpace(sink)
+	if s == "" {
+		s = "unknown"
+	}
+	o := strings.ToLower(strings.TrimSpace(outcome))
+	if o == "" {
+		o = "unknown"
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.digestDeliveries[s+"\x00"+o]++
+}
+
 // Render returns deterministic Prometheus text exposition output for all recorded metrics.
 func (r *Registry) Render() string {
 	r.mu.Lock()
@@ -333,6 +394,10 @@ func (r *Registry) Render() string {
 	remoteRPCSnap := copyMap(r.remoteRPCRequests)
 	pushSnap := copyMap(r.pushDispatched)
 	extSnap := copyMap(r.extModuleRequests)
+	externalRunsSnap := copyMap(r.externalRuns)
+	externalReposSnap := copyFloatMap(r.externalEscalatedRepos)
+	externalTriageTS := r.externalTriageLastSuccess
+	digestDelivSnap := copyMap(r.digestDeliveries)
 	r.mu.Unlock()
 
 	var b strings.Builder
@@ -371,6 +436,14 @@ func (r *Registry) Render() string {
 	writeCounterTwoLabels(&b, "converge_remote_rpc_requests_total", "Intentional non-OBO Remote RPC requests partitioned by channel and method.", "channel", "method", remoteRPCSnap)
 	writeCounterSingleLabel(&b, "converge_remote_push_dispatched_total", "Zero-PII mobile push notifications dispatched partitioned by kind.", "kind", pushSnap)
 	writeCounterTwoLabels(&b, "converge_remote_ext_requests_total", "Remote module proxy requests partitioned by module_id and endpoint.", "module_id", "endpoint", extSnap)
+	writeCounterTwoLabels(&b, "converge_external_runs_total", "External change adoption outcomes partitioned by outcome and normalized reason.", "outcome", "reason", externalRunsSnap)
+	writeGaugeSingleLabel(&b, "converge_external_escalated_repos", "Distinct repositories with escalated external changes partitioned by normalized reason.", "reason", externalReposSnap)
+	b.WriteString("# HELP converge_external_triage_last_success_timestamp_seconds Unix timestamp of the last completed external triage sweep.\n")
+	b.WriteString("# TYPE converge_external_triage_last_success_timestamp_seconds gauge\n")
+	if externalTriageTS > 0 {
+		fmt.Fprintf(&b, "converge_external_triage_last_success_timestamp_seconds %s\n", strconv.FormatFloat(externalTriageTS, 'f', -1, 64))
+	}
+	writeCounterTwoLabels(&b, "converge_digest_deliveries_total", "Escalation digest deliveries partitioned by sink and outcome.", "sink", "outcome", digestDelivSnap)
 	return b.String()
 }
 

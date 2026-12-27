@@ -249,3 +249,47 @@ WHERE expires_at <= $1`,
 	}
 	return tag.RowsAffected(), nil
 }
+
+// ListFailureMemories returns unexpired failure memories in dataRegion optionally filtered by repoScope.
+func (s *PostgresStore) ListFailureMemories(ctx context.Context, dataRegion, repoScope string, limit int) ([]FailureMemory, error) {
+	dataRegion = strings.ToLower(strings.TrimSpace(dataRegion))
+	if dataRegion == "" {
+		return nil, nil
+	}
+	repoScope = strings.TrimSpace(repoScope)
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT memory_id, data_region, repo_scope, tool_name, normalized_err_hash, lockfile_major_hash,
+       error_signature, verified_fix_hint, provenance_run_ids, times_retrieved, prevented_retries,
+       graduated_to_skill, last_matched_at, expires_at
+FROM failure_memories
+WHERE data_region = $1
+  AND expires_at > $2
+  AND ($3 = '' OR LOWER(repo_scope) = LOWER($3))
+ORDER BY prevented_retries DESC, last_matched_at DESC, memory_id ASC
+LIMIT $4`,
+		dataRegion, s.now(), repoScope, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("index/postgres: list failure memories: %w", err)
+	}
+	defer rows.Close()
+
+	var out []FailureMemory
+	for rows.Next() {
+		rec, err := scanPostgresFailureMemory(rows)
+		if err != nil {
+			return nil, fmt.Errorf("index/postgres: scan failure memory: %w", err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("index/postgres: iterate failure memories: %w", err)
+	}
+	return out, nil
+}

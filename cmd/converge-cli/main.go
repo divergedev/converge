@@ -68,7 +68,7 @@ func println(w io.Writer, args ...interface{}) {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|graph|verify-audit|verify-change|judge|eval|submit|status|pause|resume|steer|promote-cell|abort|abort-change|schedule-janitor|version> [args]")
+		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|graph|verify-audit|verify-compliance-proof|verify-change|judge|eval|drift-audit|handoff-summary|handback|submit|status|pause|resume|steer|promote-cell|abort|abort-change|schedule-janitor|version> [args]")
 		return 2
 	}
 
@@ -86,12 +86,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runGraph(args[1:], stdout, stderr)
 	case "verify-audit":
 		return runVerifyAudit(args[1:], stdout, stderr)
+	case "verify-compliance-proof":
+		return runVerifyComplianceProof(args[1:], stdout, stderr)
 	case "verify-change":
 		return runVerifyChange(args[1:], stdout, stderr)
 	case "judge":
 		return runJudge(args[1:], stdout, stderr)
 	case "eval":
 		return runEval(args[1:], stdout, stderr)
+	case "drift-audit":
+		return runDriftAudit(args[1:], stdout, stderr)
+	case "handoff-summary":
+		return runHandoffSummary(args[1:], stdout, stderr)
+	case "handback":
+		return runHandback(args[1:], stdout, stderr)
 	case "submit":
 		return runSubmit(args[1:], stdout, stderr)
 	case "status":

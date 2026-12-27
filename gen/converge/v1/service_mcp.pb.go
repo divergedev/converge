@@ -56,6 +56,13 @@ type ConvergeServiceMCPHandler interface {
 	PromoteCell(ctx context.Context, req *PromoteCellRequest) (*PromoteCellResponse, error)
 	RegisterPushDevice(ctx context.Context, req *RegisterPushDeviceRequest) (*RegisterPushDeviceResponse, error)
 	UnregisterPushDevice(ctx context.Context, req *UnregisterPushDeviceRequest) (*UnregisterPushDeviceResponse, error)
+	GetEconomicsRollup(ctx context.Context, req *GetEconomicsRollupRequest) (*GetEconomicsRollupResponse, error)
+	ListFailureMemories(ctx context.Context, req *ListFailureMemoriesRequest) (*ListFailureMemoriesResponse, error)
+	ListRepoReadiness(ctx context.Context, req *ListRepoReadinessRequest) (*ListRepoReadinessResponse, error)
+	GetRunAutoMergeExplanation(ctx context.Context, req *GetRunAutoMergeExplanationRequest) (*GetRunAutoMergeExplanationResponse, error)
+	ApplyRepoAutonomyAction(ctx context.Context, req *ApplyRepoAutonomyActionRequest) (*ApplyRepoAutonomyActionResponse, error)
+	GetCompliancePosture(ctx context.Context, req *GetCompliancePostureRequest) (*GetCompliancePostureResponse, error)
+	ExportComplianceProof(ctx context.Context, req *ExportComplianceProofRequest) (*ExportComplianceProofResponse, error)
 }
 
 const ConvergeService_SubmitWorkOrderName = "ConvergeService_SubmitWorkOrder"
@@ -292,6 +299,41 @@ const ConvergeService_UnregisterPushDeviceName = "ConvergeService_UnregisterPush
 const ConvergeService_UnregisterPushDeviceDescription = ""
 
 var ConvergeService_UnregisterPushDeviceSchema = []byte("{\"type\":\"object\",\"properties\":{\"deviceId\":{\"type\":\"string\"},\"pushToken\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetEconomicsRollupName = "ConvergeService_GetEconomicsRollup"
+const ConvergeService_GetEconomicsRollupDescription = ""
+
+var ConvergeService_GetEconomicsRollupSchema = []byte("{\"type\":\"object\",\"properties\":{\"endDate\":{\"type\":\"string\"},\"origin\":{\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"startDate\":{\"type\":\"string\"},\"team\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListFailureMemoriesName = "ConvergeService_ListFailureMemories"
+const ConvergeService_ListFailureMemoriesDescription = ""
+
+var ConvergeService_ListFailureMemoriesSchema = []byte("{\"type\":\"object\",\"properties\":{\"graduationCandidatesOnly\":{\"type\":\"boolean\"},\"limit\":{\"type\":\"integer\"},\"minPreventedRetries\":{\"type\":\"integer\"},\"repoScope\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListRepoReadinessName = "ConvergeService_ListRepoReadiness"
+const ConvergeService_ListRepoReadinessDescription = ""
+
+var ConvergeService_ListRepoReadinessSchema = []byte("{\"type\":\"object\",\"properties\":{\"dataRegion\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"},\"windowDays\":{\"type\":\"integer\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetRunAutoMergeExplanationName = "ConvergeService_GetRunAutoMergeExplanation"
+const ConvergeService_GetRunAutoMergeExplanationDescription = ""
+
+var ConvergeService_GetRunAutoMergeExplanationSchema = []byte("{\"type\":\"object\",\"properties\":{\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ApplyRepoAutonomyActionName = "ConvergeService_ApplyRepoAutonomyAction"
+const ConvergeService_ApplyRepoAutonomyActionDescription = ""
+
+var ConvergeService_ApplyRepoAutonomyActionSchema = []byte("{\"type\":\"object\",\"properties\":{\"action\":{\"enum\":[\"AUTONOMY_ACTION_UNSPECIFIED\",\"AUTONOMY_ACTION_DEMOTE\",\"AUTONOMY_ACTION_PROMOTE\",\"AUTONOMY_ACTION_REQUALIFY\"],\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"targetStage\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetCompliancePostureName = "ConvergeService_GetCompliancePosture"
+const ConvergeService_GetCompliancePostureDescription = ""
+
+var ConvergeService_GetCompliancePostureSchema = []byte("{\"type\":\"object\",\"additionalProperties\":false}")
+
+const ConvergeService_ExportComplianceProofName = "ConvergeService_ExportComplianceProof"
+const ConvergeService_ExportComplianceProofDescription = ""
+
+var ConvergeService_ExportComplianceProofSchema = []byte("{\"type\":\"object\",\"properties\":{\"endDate\":{\"type\":\"string\"},\"maxRecordsPerDay\":{\"type\":\"integer\"},\"startDate\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeServiceMCPHandler, opts ...mcpruntime.Option) {
 	if tr, ok := registry.(*mcpruntime.ToolRegistry); ok {
@@ -999,6 +1041,111 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.UnregisterPushDevice(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetEconomicsRollupDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetEconomicsRollupSchema),
+		Name:        ConvergeService_GetEconomicsRollupName,
+	}, cfg.WrapHandler(ConvergeService_GetEconomicsRollupName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetEconomicsRollupRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetEconomicsRollup(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListFailureMemoriesDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListFailureMemoriesSchema),
+		Name:        ConvergeService_ListFailureMemoriesName,
+	}, cfg.WrapHandler(ConvergeService_ListFailureMemoriesName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListFailureMemoriesRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListFailureMemories(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListRepoReadinessDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListRepoReadinessSchema),
+		Name:        ConvergeService_ListRepoReadinessName,
+	}, cfg.WrapHandler(ConvergeService_ListRepoReadinessName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListRepoReadinessRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListRepoReadiness(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetRunAutoMergeExplanationDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetRunAutoMergeExplanationSchema),
+		Name:        ConvergeService_GetRunAutoMergeExplanationName,
+	}, cfg.WrapHandler(ConvergeService_GetRunAutoMergeExplanationName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetRunAutoMergeExplanationRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetRunAutoMergeExplanation(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ApplyRepoAutonomyActionDescription,
+		InputSchema: json.RawMessage(ConvergeService_ApplyRepoAutonomyActionSchema),
+		Name:        ConvergeService_ApplyRepoAutonomyActionName,
+	}, cfg.WrapHandler(ConvergeService_ApplyRepoAutonomyActionName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ApplyRepoAutonomyActionRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ApplyRepoAutonomyAction(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetCompliancePostureDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetCompliancePostureSchema),
+		Name:        ConvergeService_GetCompliancePostureName,
+	}, cfg.WrapHandler(ConvergeService_GetCompliancePostureName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetCompliancePostureRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetCompliancePosture(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ExportComplianceProofDescription,
+		InputSchema: json.RawMessage(ConvergeService_ExportComplianceProofSchema),
+		Name:        ConvergeService_ExportComplianceProofName,
+	}, cfg.WrapHandler(ConvergeService_ExportComplianceProofName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ExportComplianceProofRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ExportComplianceProof(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}

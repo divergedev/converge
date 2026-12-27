@@ -55,6 +55,16 @@ func (s *spyDualVCS) AddLabels(_ context.Context, _, _ string, _ []string) error
 	return nil
 }
 
+func (s *spyDualVCS) RemoveLabels(_ context.Context, _, _ string, _ []string) error {
+	s.calls = append(s.calls, "RemoveLabels")
+	return nil
+}
+
+func (s *spyDualVCS) UpsertIssue(_ context.Context, _, _, _, _ string, _ []string) (string, error) {
+	s.calls = append(s.calls, "UpsertIssue")
+	return "https://example.com/issues/1", nil
+}
+
 func (s *spyDualVCS) ApproveChange(_ context.Context, _, _, _ string) error {
 	s.calls = append(s.calls, "ApproveChange")
 	return nil
@@ -155,6 +165,12 @@ func TestDualIdentityProvider_SeparatesPublisherAndMergerIdentities(t *testing.T
 	if err := p.AddLabels(ctx, "repo", "1", []string{"lbl"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := p.RemoveLabels(ctx, "repo", "1", []string{"lbl"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpsertIssue(ctx, "repo", "<!-- m -->", "Digest", "body", []string{"digest"}); err != nil {
+		t.Fatal(err)
+	}
 	if ready, _, err := p.WaitMergeable(ctx, "repo", "1", "sha-1", time.Second); err != nil || !ready {
 		t.Fatalf("expected WaitMergeable=true, got ready=%v err=%v", ready, err)
 	}
@@ -174,7 +190,7 @@ func TestDualIdentityProvider_SeparatesPublisherAndMergerIdentities(t *testing.T
 	if len(mrg.calls) != 2 || mrg.calls[1] != "ApproveChange" {
 		t.Fatalf("expected ApproveChange routed strictly to merger, got %v", mrg.calls)
 	}
-	if len(pub.calls) != 12 {
-		t.Fatalf("expected 12 calls routed to publisher, got %v", pub.calls)
+	if len(pub.calls) != 14 {
+		t.Fatalf("expected 14 calls routed to publisher, got %v", pub.calls)
 	}
 }

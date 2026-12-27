@@ -63,6 +63,9 @@ type RepoTaskInput struct {
 	TaskQueues                     TaskQueues                `json:"taskQueues,omitempty"`
 	AllowHighAssuranceAutoEscalate bool                      `json:"allowHighAssuranceAutoEscalate,omitempty"`
 	EscalationRungs                []driver.EscalationRung   `json:"escalationRungs,omitempty"`
+	EnablePrePushCritic            bool                      `json:"enablePrePushCritic,omitempty"`
+	CriticModel                    string                    `json:"criticModel,omitempty"`
+	SkillRules                     []string                  `json:"skillRules,omitempty"`
 }
 
 // RepoTaskResult captures the terminal outcome of RepoTaskWorkflow.
@@ -481,6 +484,13 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 								nil,
 							)
 						}
+						if target.Status == repair.CellDeadEnd || !target.InspectorOK {
+							return temporal.NewNonRetryableApplicationError(
+								fmt.Sprintf("cell %q is not eligible for promotion", cellID),
+								UpdateErrInvalidState,
+								nil,
+							)
+						}
 					}
 				default:
 					return temporal.NewNonRetryableApplicationError(
@@ -685,6 +695,9 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	outerLoopEnabled := outerLoopVer != workflow.DefaultVersion
 	archiveV2Ver := workflow.GetVersion(ctx, "repo-task-attempt-archive-v2", workflow.DefaultVersion, 1)
 	archiveV2Enabled = archiveV2Ver != workflow.DefaultVersion
+	l2MemoryEnabled := workflow.GetVersion(ctx, "repo-task-l2-failure-memory-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion
+	var appliedHintMemoryIDs []string
+	var attemptHistoricalHints string
 	var promoteCh workflow.ReceiveChannel
 	if archiveV2Enabled {
 		promoteCh = workflow.GetSignalChannel(ctx, SignalTaskPromoteCell)
@@ -1264,7 +1277,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			}
 			if pendingPromote != nil {
 				target, ok := archive.ResolveCanonical(pendingPromote.CellID)
-				if !ok || target.Status == repair.CellStaleBase || strings.TrimSpace(target.PatchURI) == "" {
+				if !ok || target.Status == repair.CellStaleBase || target.Status == repair.CellDeadEnd || !target.InspectorOK || strings.TrimSpace(target.PatchURI) == "" {
 					continue
 				}
 				var live converge.MergeState
@@ -1699,7 +1712,31 @@ taskLoop:
 				}
 
 				sbCtx, cancelSB := workflow.WithCancel(sandboxCtx)
+				attemptHistoricalHints = ""
+				if l2MemoryEnabled && attempt > 1 && !in.CodemodOnly && strings.TrimSpace(lastDiagnostic) != "" {
+					var hintRes activities.LookupFailureHintsResult
+					hintErr := workflow.ExecuteActivity(shortCtx, actRef.LookupFailureHints, activities.LookupFailureHintsRequest{
+						DataRegion:        strings.TrimSpace(in.Order.DataRegion),
+						RepoPath:          in.RepoPath,
+						ToolName:          "ci",
+						RawDiagnostic:     lastDiagnostic,
+						LockfileMajorHash: "default",
+						MaxTokens:         index.DefaultHistoricalHintsMaxTokens,
+					}).Get(ctx, &hintRes)
+					if hintErr != nil {
+						workflow.GetLogger(ctx).Warn("l2 failure memory lookup failed", "error", hintErr)
+						appliedHintMemoryIDs = nil
+					} else if strings.TrimSpace(hintRes.HintsBlock) != "" {
+						attemptHistoricalHints = hintRes.HintsBlock
+						appliedHintMemoryIDs = hintRes.MemoryIDs
+					} else {
+						appliedHintMemoryIDs = nil
+					}
+				} else if l2MemoryEnabled {
+					appliedHintMemoryIDs = nil
+				}
 				sbCmd := buildAttemptCommandWithArchive(in, lastDiagnostic, attempt, appliedSteers, activeParentCellID, activeStrategy, archiveEnabled)
+				sbCmd = appendHistoricalHintsTail(sbCmd, attemptHistoricalHints)
 				if resumedFromCheckpoint && !in.CodemodOnly {
 					sbCmd = strings.TrimSpace(sbCmd) + "\n# Resumed from paused checkpoint:\nA validated wip.patch from your prior paused attempt is already applied in the working tree. Review git diff and continue from this state."
 				}
@@ -2026,6 +2063,122 @@ taskLoop:
 				}
 			}
 
+			if in.EnablePrePushCritic && !in.CodemodOnly && strings.TrimSpace(sbRes.PatchURI) != "" &&
+				workflow.GetVersion(ctx, "repo-task-pre-push-critic-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+				criticMaxCost := 0
+				if in.Order.BudgetCentsUSD > 0 {
+					criticMaxCost = in.Order.BudgetCentsUSD - proof.SpendCentsUSD
+					if criticMaxCost <= 0 {
+						if archiveEnabled {
+							_, _ = archive.Upsert(repair.AttemptCell{
+								Key:         dispatchCellKey,
+								DispatchSeq: dispatchSeq,
+								PatchURI:    sbRes.PatchURI,
+								PatchSHA256: sbRes.PatchSHA256,
+								InspectorOK: false,
+								Status:      repair.CellDeadEnd,
+							})
+							syncArchiveSnapshot()
+						}
+						if snap.ChangeID != "" {
+							if err := workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+								RepoPath:    in.RepoPath,
+								ChangeID:    snap.ChangeID,
+								ReviewerIDs: in.ReviewerIDs,
+							}).Get(ctx, nil); err != nil {
+								return RepoTaskResult{}, err
+							}
+						}
+						snap.State = "ESCALATED"
+						emitTrace(shortCtx, "EscalateDraft", "ESCALATED", attempt, 0)
+						res = RepoTaskResult{
+							RunID:    in.Order.RunID,
+							RepoPath: in.RepoPath,
+							Outcome:  "ESCALATED",
+							ChangeID: snap.ChangeID,
+							HeadSHA:  snap.HeadSHA,
+							Attempts: attempt,
+							Reason:   "budget_exhausted",
+							Proof:    proof,
+						}
+						return res, nil
+					}
+				}
+				criticReq := activities.EvaluateDiffCriticRequest{
+					RunID:            in.Order.RunID,
+					RepoPath:         in.RepoPath,
+					PatchURI:         sbRes.PatchURI,
+					BuilderModel:     activeModel,
+					CriticModel:      in.CriticModel,
+					WorkOrderSummary: in.Order.IntentSummary,
+					SkillRules:       in.SkillRules,
+					MaxCostCents:     criticMaxCost,
+				}
+				if activeCheckpoint != nil {
+					criticReq.ParentPatchURI = activeCheckpoint.URI
+				} else if archiveEnabled && activeParentCellID != repair.RootCellID && activeParentPatchURI != "" {
+					criticReq.ParentPatchURI = activeParentPatchURI
+				}
+				var criticRes activities.EvaluateDiffCriticResult
+				if err := workflow.ExecuteActivity(shortCtx, actRef.EvaluateDiffCritic, criticReq).Get(ctx, &criticRes); err != nil {
+					return RepoTaskResult{}, err
+				}
+				proof.SpendCentsUSD += criticRes.CostCents
+				if criticRes.Skipped {
+					workflow.GetLogger(ctx).Warn("pre-push critic skipped: no DiffCritic configured or no critic model", "runId", in.Order.RunID)
+				}
+				if !criticRes.Skipped && !criticRes.Approved {
+					if archiveEnabled {
+						_, _ = archive.Upsert(repair.AttemptCell{
+							Key:         dispatchCellKey,
+							DispatchSeq: dispatchSeq,
+							PatchURI:    sbRes.PatchURI,
+							PatchSHA256: sbRes.PatchSHA256,
+							InspectorOK: false,
+							SpendCents:  proof.SpendCentsUSD,
+							Status:      repair.CellDeadEnd,
+						})
+						syncArchiveSnapshot()
+					}
+					if strings.TrimSpace(criticRes.Feedback) != "" {
+						lastDiagnostic = criticRes.Feedback
+					} else {
+						lastDiagnostic = "Pre-push critic rejected patch with blocking findings."
+					}
+					lastFailureDigest = fmt.Sprintf("critic_rejected_%d", attempt)
+					budgetRemaining := in.Order.BudgetCentsUSD <= 0 || proof.SpendCentsUSD < in.Order.BudgetCentsUSD
+					if attempt < attemptLimit && budgetRemaining {
+						continue
+					}
+					escReason := "critic_blocking_findings"
+					if !budgetRemaining {
+						escReason = "budget_exhausted"
+					}
+					if snap.ChangeID != "" {
+						if err := workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+							RepoPath:    in.RepoPath,
+							ChangeID:    snap.ChangeID,
+							ReviewerIDs: in.ReviewerIDs,
+						}).Get(ctx, nil); err != nil {
+							return RepoTaskResult{}, err
+						}
+					}
+					snap.State = "ESCALATED"
+					emitTrace(shortCtx, "EscalateDraft", "ESCALATED", attempt, 0)
+					res = RepoTaskResult{
+						RunID:    in.Order.RunID,
+						RepoPath: in.RepoPath,
+						Outcome:  "ESCALATED",
+						ChangeID: snap.ChangeID,
+						HeadSHA:  snap.HeadSHA,
+						Attempts: attempt,
+						Reason:   escReason,
+						Proof:    proof,
+					}
+					return res, nil
+				}
+			}
+
 			var inspect activities.DiffInspectAndPushResult
 			inspectReq := activities.DiffInspectAndPushRequest{
 				RunID:               in.Order.RunID,
@@ -2212,6 +2365,16 @@ taskLoop:
 			}
 
 			if ciPassed {
+				if l2MemoryEnabled && len(appliedHintMemoryIDs) > 0 {
+					if recErr := workflow.ExecuteActivity(shortCtx, actRef.RecordFailureMemoryOutcome, activities.RecordFailureMemoryOutcomeRequest{
+						DataRegion:     strings.TrimSpace(in.Order.DataRegion),
+						MemoryIDs:      appliedHintMemoryIDs,
+						PreventedRetry: true,
+					}).Get(ctx, nil); recErr != nil {
+						workflow.GetLogger(ctx).Warn("l2 failure memory outcome record failed", "error", recErr)
+					}
+					appliedHintMemoryIDs = nil
+				}
 				if ciSourceSHA != "" {
 					proof.CISourceSHA = ciSourceSHA
 				}
@@ -2225,6 +2388,16 @@ taskLoop:
 			}
 
 			// CI failed on this attempt: circuit-break identical failure hashes, auto-escalate if policy allows, or retry.
+			if l2MemoryEnabled && len(appliedHintMemoryIDs) > 0 {
+				if recErr := workflow.ExecuteActivity(shortCtx, actRef.RecordFailureMemoryOutcome, activities.RecordFailureMemoryOutcomeRequest{
+					DataRegion:     strings.TrimSpace(in.Order.DataRegion),
+					MemoryIDs:      appliedHintMemoryIDs,
+					PreventedRetry: false,
+				}).Get(ctx, nil); recErr != nil {
+					workflow.GetLogger(ctx).Warn("l2 failure memory outcome record failed", "error", recErr)
+				}
+				appliedHintMemoryIDs = nil
+			}
 			lastDiagnostic = ciDiag
 			stuck := false
 			var outFailureFP string
@@ -2775,6 +2948,20 @@ func buildAttemptCommandWithArchive(
 		}
 	}
 	return cmd
+}
+
+// appendHistoricalHintsTail appends DLP-clean <historical_hint> blocks strictly at
+// the prompt tail so frozen attempt-1 prefixes remain cache-stable.
+func appendHistoricalHintsTail(cmd, hints string) string {
+	trimmed := strings.TrimSpace(hints)
+	if trimmed == "" {
+		return cmd
+	}
+	block := "# Historical failure hints (verified on prior runs):\n" + trimmed
+	if strings.TrimSpace(cmd) == "" {
+		return block
+	}
+	return cmd + "\n" + block
 }
 
 func buildSandboxCommand(baseCmd, fixInstructions, priorDiag string, attempt int, codemodOnly bool) string {

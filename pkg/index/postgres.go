@@ -29,6 +29,7 @@ var postgresMigrationFiles = []string{
 	"migrations/0003_external_adoption_postgres.sql",
 	"migrations/0004_push_devices_postgres.sql",
 	"migrations/0005_failure_memories_postgres.sql",
+	"migrations/0006_digest_deliveries_postgres.sql",
 }
 
 // NewPostgresStore connects a pgxpool.Pool to dsn and applies the embedded Postgres schema migrations

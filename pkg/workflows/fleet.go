@@ -47,6 +47,7 @@ type FleetRolloutInput struct {
 	Concurrency         int                       `json:"concurrency,omitempty"`
 	MaxWaveFailPercent  int                       `json:"maxWaveFailPercent,omitempty"`
 	MaxOpenHumanReviews int                       `json:"maxOpenHumanReviews,omitempty"`
+	TaskQueues          TaskQueues                `json:"taskQueues,omitempty"`
 	ChildRouter         *converge.ChildTaskRouter `json:"childRouter,omitempty"`
 }
 
@@ -330,6 +331,7 @@ func runWaveBatch(
 				Command:        in.Command,
 				Model:          in.Model,
 				SandboxPoolRef: poolRef,
+				TaskQueues:     in.TaskQueues,
 			})
 		}
 
@@ -441,6 +443,7 @@ func runWaveBatchControlled(
 				Command:        in.Command,
 				Model:          in.Model,
 				SandboxPoolRef: poolRef,
+				TaskQueues:     in.TaskQueues,
 			})
 		}
 

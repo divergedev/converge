@@ -265,3 +265,15 @@ type PushDeviceRecord struct {
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
+
+// DigestDeliveryRecord tracks the last escalated state delivered for one (DataRegion, SinkKey, RepoPath, ChangeID).
+type DigestDeliveryRecord struct {
+	DataRegion      string    `json:"dataRegion"`
+	SinkKey         string    `json:"sinkKey"`
+	RepoPath        string    `json:"repoPath"`
+	ChangeID        string    `json:"changeId"`
+	LastHeadSHA     string    `json:"lastHeadSha"`
+	LastReasonCode  string    `json:"lastReasonCode"`
+	FirstNotifiedAt time.Time `json:"firstNotifiedAt"`
+	LastNotifiedAt  time.Time `json:"lastNotifiedAt"`
+}
