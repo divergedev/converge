@@ -21,7 +21,10 @@ func TestSplitRegistrationsCoverAllActivities(t *testing.T) {
 	t.Cleanup(c.Close)
 
 	acts := &activities.Activities{}
-	registered := make(map[string]bool)
+	registered := make(map[string]string)
+	allowedShared := map[string]bool{
+		"ValidateRepoRegion": true,
+	}
 
 	for _, role := range []struct {
 		name string
@@ -35,7 +38,10 @@ func TestSplitRegistrationsCoverAllActivities(t *testing.T) {
 			rec := &recordingRegistry{}
 			role.fn(rec, acts)
 			for _, name := range rec.activities {
-				registered[name] = true
+				if prev, exists := registered[name]; exists && prev != role.name && !allowedShared[name] {
+					t.Errorf("activity %q unexpectedly registered on both %q and %q", name, prev, role.name)
+				}
+				registered[name] = role.name
 			}
 			// Real Temporal worker registry fails loudly on duplicate names.
 			w := sdkworker.New(c, "test-split-"+role.name, sdkworker.Options{})
@@ -54,7 +60,7 @@ func TestSplitRegistrationsCoverAllActivities(t *testing.T) {
 		if !m.IsExported() {
 			continue
 		}
-		if !registered[m.Name] {
+		if registered[m.Name] == "" {
 			t.Errorf("exported *activities.Activities method %q is missing from RegisterControl/RegisterVCSEdge/RegisterSandboxEdge", m.Name)
 		}
 	}
