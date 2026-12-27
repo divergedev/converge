@@ -4,7 +4,9 @@
 package eval
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/divergedev/converge/pkg/converge"
@@ -25,6 +27,45 @@ func TestExtractCitedContextPaths(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ExtractCitedContextPaths = %+v, want %+v", got, want)
+	}
+}
+
+func TestExtractCitedContextPathsRejectsBareRootsAndCaps(t *testing.T) {
+	bareTranscript := []byte(`
+.factory-context/
+.factory-context/.
+.factory-context/...
+.converge-context/.
+.skills/.
+.factory-context/skills/real/SKILL.md
+.converge-context/notes.md
+.skills/alpha/SKILL.md
+`)
+	got := ExtractCitedContextPaths(bareTranscript)
+	want := []string{
+		".converge-context/notes.md",
+		".factory-context/skills/real/SKILL.md",
+		".skills/alpha/SKILL.md",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("bare-root filter = %+v, want %+v", got, want)
+	}
+
+	custom := ExtractCitedContextPaths([]byte(`.custom/ .custom/. .custom/... .custom/doc.md`), ".custom/")
+	if !reflect.DeepEqual(custom, []string{".custom/doc.md"}) {
+		t.Fatalf("custom context dir filter = %+v, want [.custom/doc.md]", custom)
+	}
+
+	var b strings.Builder
+	for i := 79; i >= 0; i-- {
+		fmt.Fprintf(&b, ".factory-context/p%02d.md\n", i)
+	}
+	capped := ExtractCitedContextPaths([]byte(b.String()))
+	if len(capped) != maxCitedContextPaths {
+		t.Fatalf("len(capped) = %d, want %d", len(capped), maxCitedContextPaths)
+	}
+	if capped[0] != ".factory-context/p00.md" || capped[maxCitedContextPaths-1] != ".factory-context/p63.md" {
+		t.Fatalf("unexpected cap bounds: first=%q last=%q", capped[0], capped[maxCitedContextPaths-1])
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 	"strings"
 )
 
+const maxCitedContextPaths = 64
+
 var defaultCitationContextDirs = []string{
 	".factory-context",
 	".converge-context",
@@ -34,8 +36,10 @@ func ExtractCitedContextPaths(transcript []byte, contextDirs ...string) []string
 		dirs = defaultCitationContextDirs
 	}
 
+	dirSet := make(map[string]struct{}, len(dirs))
 	quotedDirs := make([]string, len(dirs))
 	for i, d := range dirs {
+		dirSet[path.Clean(d)] = struct{}{}
 		quotedDirs[i] = regexp.QuoteMeta(d)
 	}
 	pattern := `(?:` + strings.Join(quotedDirs, "|") + `)/[A-Za-z0-9._/\-]+`
@@ -59,6 +63,9 @@ func ExtractCitedContextPaths(transcript []byte, contextDirs ...string) []string
 		if norm == "." || norm == ".." || hasDotDotSegment(norm) {
 			continue
 		}
+		if _, isRoot := dirSet[norm]; isRoot {
+			continue
+		}
 		if _, dup := seen[norm]; dup {
 			continue
 		}
@@ -66,6 +73,9 @@ func ExtractCitedContextPaths(transcript []byte, contextDirs ...string) []string
 		out = append(out, norm)
 	}
 	sort.Strings(out)
+	if len(out) > maxCitedContextPaths {
+		out = out[:maxCitedContextPaths]
+	}
 	return out
 }
 
