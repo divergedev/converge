@@ -805,6 +805,7 @@ func TestCreateMission_PropagatesCustomChildWorkflowConfig(t *testing.T) {
 		AllowedOrigins:                []string{"https://studio.example.com"},
 		MissionRepoTaskWorkflowName:   "CustomRepoTaskWorkflow",
 		MissionFactoryRunWorkflowName: "CustomFactoryRunWorkflow",
+		MissionFactoryChildRouter:     &converge.ChildTaskRouter{WorkflowType: "CustomRepoTaskWorkflow", IDPrefix: "run-"},
 		MissionTaskQueues:             workflows.TaskQueues{VCS: "vcs-q", Sandbox: "sb-q"},
 	})
 	mux := http.NewServeMux()
@@ -842,6 +843,9 @@ func TestCreateMission_PropagatesCustomChildWorkflowConfig(t *testing.T) {
 	got := ctrl.started[0]
 	if got.RepoTaskWorkflowName != "CustomRepoTaskWorkflow" ||
 		got.FactoryRunWorkflowName != "CustomFactoryRunWorkflow" ||
+		got.FactoryChildRouter == nil ||
+		got.FactoryChildRouter.WorkflowType != "CustomRepoTaskWorkflow" ||
+		got.FactoryChildRouter.IDPrefix != "run-" ||
 		got.TaskQueues.VCS != "vcs-q" || got.TaskQueues.Sandbox != "sb-q" {
 		t.Fatalf("expected custom mission workflow config propagated, got %+v", got)
 	}

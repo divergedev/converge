@@ -173,6 +173,7 @@ type Config struct {
 	MissionStream                 index.MissionStreamBroker
 	MissionRepoTaskWorkflowName   string
 	MissionFactoryRunWorkflowName string
+	MissionFactoryChildRouter     *converge.ChildTaskRouter
 	MissionTaskQueues             workflows.TaskQueues
 	UseTemporalUpdates            bool
 	ReadBroker          *ingest.ReadBroker

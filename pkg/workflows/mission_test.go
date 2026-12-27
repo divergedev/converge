@@ -574,6 +574,82 @@ func TestMissionWorkflow_CustomChildRoutingAndContinueAsNew(t *testing.T) {
 		}
 	})
 
+	t.Run("FactoryChildRouter propagates into multi-repo FactoryRunWorkflow", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.OnActivity(acts.ValidateRepoRegion, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.UpsertMissionSnapshot, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.AppendMissionEvent, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.NotifyMilestone, mock.Anything, mock.Anything).Return(nil)
+
+		var gotRouter *converge.ChildTaskRouter
+		customFactory := func(_ workflow.Context, in FactoryRunInput) (FactoryRunResult, error) {
+			gotRouter = in.ChildRouter
+			return FactoryRunResult{
+				Snapshot: RolloutStateSnapshot{TotalRepos: 2, Completed: 2, Merged: 2},
+				Results: []RepoTaskResult{
+					{RepoPath: "org/a", Outcome: "MERGED"},
+					{RepoPath: "org/b", Outcome: "MERGED"},
+				},
+			}, nil
+		}
+		env.RegisterWorkflowWithOptions(customFactory, workflow.RegisterOptions{Name: "FactoryRunWorkflow"})
+
+		env.RegisterDelayedCallback(func() {
+			env.SignalWorkflow(SignalMissionMarkReady, MissionMarkReadySignal{
+				SpecVersion:   1,
+				SpecSHA256:    "spec-sha-router",
+				SpecFrozen:    true,
+				ProposerActor: "alice@example.com",
+				Order:         converge.WorkOrder{RunID: "r-router-1", TargetRepos: []string{"org/a", "org/b"}},
+				Plan: planner.ExecutionPlan{
+					EffectiveTier: converge.AutonomyTier2MultiRepo,
+					Steps: []planner.ExecutionStep{
+						{StepID: "a", RepoPath: "org/a"},
+						{StepID: "b", RepoPath: "org/b", DependsOn: []string{"a"}},
+					},
+				},
+			})
+			env.SignalWorkflow(SignalMissionApprovePlan, MissionApprovePlanSignal{
+				SpecVersion:   1,
+				SpecSHA256:    "spec-sha-router",
+				ApproverActor: "bob@example.com",
+				CallerKind:    "HUMAN",
+				CallerChannel: "WEB_INTERACTIVE",
+			})
+		}, 1*time.Second)
+		env.RegisterDelayedCallback(func() {
+			env.SignalWorkflow(SignalMissionAbort, MissionAbortSignal{
+				Reason:        "Done verifying router propagation",
+				Actor:         "bob@example.com",
+				CallerKind:    "HUMAN",
+				CallerChannel: "WEB_INTERACTIVE",
+			})
+		}, 10*time.Second)
+
+		env.ExecuteWorkflow(MissionWorkflow, MissionInput{
+			MissionID:              "m-factory-router",
+			Title:                  "Factory child router propagation",
+			Lane:                   "SPEC",
+			DataRegion:             "us",
+			Team:                   "platform",
+			TargetRepos:            []string{"org/a", "org/b"},
+			CreatedBy:              "alice@example.com",
+			FactoryRunWorkflowName: "FactoryRunWorkflow",
+			FactoryChildRouter: &converge.ChildTaskRouter{
+				WorkflowType: "CustomRepoTaskWorkflow",
+				IDPrefix:     "custom-run-",
+			},
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		if gotRouter == nil || gotRouter.WorkflowType != "CustomRepoTaskWorkflow" || gotRouter.IDPrefix != "custom-run-" {
+			t.Fatalf("expected FactoryChildRouter propagated, got %+v", gotRouter)
+		}
+	})
+
 	t.Run("ContinueAsNew preserves Carryover state across boundary", func(t *testing.T) {
 		var ts testsuite.WorkflowTestSuite
 		env := ts.NewTestWorkflowEnvironment()
