@@ -58,9 +58,10 @@ type MissionInput struct {
 	PlanningBudgetCents int32                 `json:"planningBudgetCents,omitempty"`
 	InitialSourceURIs   []string              `json:"initialSourceUris,omitempty"`
 	AutoApproveFast        bool                   `json:"autoApproveFast,omitempty"`
-	RepoTaskWorkflowName   string                 `json:"repoTaskWorkflowName,omitempty"`
-	FactoryRunWorkflowName string                 `json:"factoryRunWorkflowName,omitempty"`
-	TaskQueues             TaskQueues             `json:"taskQueues,omitempty"`
+	RepoTaskWorkflowName   string                    `json:"repoTaskWorkflowName,omitempty"`
+	FactoryRunWorkflowName string                    `json:"factoryRunWorkflowName,omitempty"`
+	FactoryChildRouter     *converge.ChildTaskRouter `json:"factoryChildRouter,omitempty"`
+	TaskQueues             TaskQueues                `json:"taskQueues,omitempty"`
 	ContinueAsNewThreshold int                    `json:"continueAsNewThreshold,omitempty"`
 	Carryover              *MissionCarryoverState `json:"carryover,omitempty"`
 }
@@ -707,6 +708,7 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 				Concurrency:   sig.Concurrency,
 				TrainMode:     sig.TrainMode,
 				TaskQueues:    in.TaskQueues,
+				ChildRouter:   in.FactoryChildRouter,
 			})
 			ac := &activeMissionChild{
 				future:     fut,

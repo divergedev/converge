@@ -305,6 +305,7 @@ func (s *Server) CreateMission(ctx context.Context, req *connect.Request[converg
 			PlanningBudgetCents:    rec.PlanningBudgetCents,
 			RepoTaskWorkflowName:   s.cfg.MissionRepoTaskWorkflowName,
 			FactoryRunWorkflowName: s.cfg.MissionFactoryRunWorkflowName,
+			FactoryChildRouter:     s.cfg.MissionFactoryChildRouter,
 			TaskQueues:             s.cfg.MissionTaskQueues,
 		})
 		if err != nil {
