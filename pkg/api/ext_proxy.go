@@ -93,7 +93,7 @@ func isAllowedOriginHeader(originHeader string, r *http.Request, allowedOrigins 
 	scheme := strings.ToLower(parsedOrigin.Scheme)
 	host := strings.ToLower(parsedOrigin.Hostname())
 	isLoopback := host == "127.0.0.1" || host == "localhost" || host == "::1"
-	if scheme != "https" && !(scheme == "http" && isLoopback) {
+	if scheme != "https" && (scheme != "http" || !isLoopback) {
 		return false
 	}
 	return strings.EqualFold(parsedOrigin.Host, r.Host)
