@@ -1,0 +1,168 @@
+name: 'Converge Verify Change'
+description: 'Run converge-cli verify-change as a zero-infra policy and proof gate on pull requests and merge requests.'
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  version:
+    description: 'Converge release tag to download (e.g. v0.38.0).'
+    required: false
+    default: 'v0.38.0'
+  provider:
+    description: 'VCS provider (github or gitlab).'
+    required: false
+    default: 'github'
+  repo:
+    description: 'Repository path (owner/repo or group/project).'
+    required: false
+    default: '${{ github.repository }}'
+  change-id:
+    description: 'Pull request number or merge request IID.'
+    required: false
+    default: '${{ github.event.pull_request.number }}'
+  policy:
+    description: 'Optional path to a JSON RepoPolicy file.'
+    required: false
+    default: ''
+  format:
+    description: 'Output format (json or markdown).'
+    required: false
+    default: 'markdown'
+  token:
+    description: 'Read-only forge API token passed via GITHUB_TOKEN or GITLAB_TOKEN.'
+    required: false
+    default: '${{ github.token }}'
+
+outputs:
+  report-path:
+    description: 'Path to the generated verify-change report file.'
+    value: '${{ steps.verify.outputs.report-path }}'
+  exit-code:
+    description: 'Exit code returned by converge-cli verify-change (0=proven, 1=blocked, 2=error).'
+    value: '${{ steps.verify.outputs.exit-code }}'
+
+runs:
+  using: 'composite'
+  steps:
+    - id: verify
+      shell: bash
+      env:
+        CONVERGE_VERSION: '${{ inputs.version }}'
+        CONVERGE_PROVIDER: '${{ inputs.provider }}'
+        CONVERGE_REPO: '${{ inputs.repo }}'
+        CONVERGE_CHANGE_ID: '${{ inputs.change-id }}'
+        CONVERGE_POLICY: '${{ inputs.policy }}'
+        CONVERGE_FORMAT: '${{ inputs.format }}'
+        CONVERGE_TOKEN: '${{ inputs.token }}'
+      run: |
+        set -euo pipefail
+
+        if [[ ! "${CONVERGE_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+          echo "Invalid version input: expected semver tag like v0.38.0" >&2
+          exit 2
+        fi
+
+        PROVIDER="$(printf '%s' "${CONVERGE_PROVIDER}" | tr '[:upper:]' '[:lower:]')"
+        if [[ "${PROVIDER}" != "github" && "${PROVIDER}" != "gitlab" ]]; then
+          echo "Invalid provider input: expected github or gitlab" >&2
+          exit 2
+        fi
+
+        FORMAT="$(printf '%s' "${CONVERGE_FORMAT}" | tr '[:upper:]' '[:lower:]')"
+        if [[ "${FORMAT}" != "json" && "${FORMAT}" != "markdown" ]]; then
+          echo "Invalid format input: expected json or markdown" >&2
+          exit 2
+        fi
+
+        if [[ -z "${CONVERGE_REPO}" || -z "${CONVERGE_CHANGE_ID}" ]]; then
+          echo "Both repo and change-id inputs are required" >&2
+          exit 2
+        fi
+
+        case "${RUNNER_OS:-}:${RUNNER_ARCH:-}" in
+          Linux:X64)
+            TARGET="linux_amd64"
+            ;;
+          Linux:ARM64)
+            TARGET="linux_arm64"
+            ;;
+          macOS:ARM64)
+            TARGET="darwin_arm64"
+            ;;
+          *)
+            echo "Unsupported runner platform: ${RUNNER_OS:-unknown}/${RUNNER_ARCH:-unknown}" >&2
+            exit 2
+            ;;
+        esac
+
+        BIN_NAME="converge-cli_${TARGET}"
+        BASE_URL="https://github.com/divergedev/converge/releases/download/${CONVERGE_VERSION}"
+        WORK_DIR="$(mktemp -d)"
+        REPORT_EXT="md"
+        if [[ "${FORMAT}" == "json" ]]; then
+          REPORT_EXT="json"
+        fi
+        REPORT_FILE="${RUNNER_TEMP:-${WORK_DIR}}/converge-verify-change.${REPORT_EXT}"
+        trap 'rm -rf "${WORK_DIR}"' EXIT
+
+        curl -fsSL --proto '=https' --tlsv1.2 -o "${WORK_DIR}/${BIN_NAME}" "${BASE_URL}/${BIN_NAME}"
+        curl -fsSL --proto '=https' --tlsv1.2 -o "${WORK_DIR}/checksums.txt" "${BASE_URL}/checksums.txt"
+
+        EXPECTED_SHA="$(awk -v name="${BIN_NAME}" '$2 == name || $2 == "*" name { print $1; exit }' "${WORK_DIR}/checksums.txt")"
+        if [[ ! "${EXPECTED_SHA}" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "Missing or invalid SHA-256 entry for ${BIN_NAME} in checksums.txt" >&2
+          exit 2
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL_SHA="$(sha256sum "${WORK_DIR}/${BIN_NAME}" | awk '{ print $1 }')"
+        elif command -v shasum >/dev/null 2>&1; then
+          ACTUAL_SHA="$(shasum -a 256 "${WORK_DIR}/${BIN_NAME}" | awk '{ print $1 }')"
+        else
+          echo "Neither sha256sum nor shasum is available to verify binary integrity" >&2
+          exit 2
+        fi
+
+        if [[ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
+          echo "SHA-256 mismatch for ${BIN_NAME}: expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}" >&2
+          exit 2
+        fi
+
+        chmod 0755 "${WORK_DIR}/${BIN_NAME}"
+
+        CMD=(
+          "${WORK_DIR}/${BIN_NAME}" verify-change
+          --provider "${PROVIDER}"
+          --repo "${CONVERGE_REPO}"
+          --format "${FORMAT}"
+        )
+        if [[ "${PROVIDER}" == "gitlab" ]]; then
+          CMD+=(--mr "${CONVERGE_CHANGE_ID}")
+          export GITLAB_TOKEN="${CONVERGE_TOKEN}"
+        else
+          CMD+=(--pr "${CONVERGE_CHANGE_ID}")
+          export GITHUB_TOKEN="${CONVERGE_TOKEN}"
+        fi
+        if [[ -n "${CONVERGE_POLICY}" ]]; then
+          CMD+=(--policy "${CONVERGE_POLICY}")
+        fi
+
+        set +e
+        "${CMD[@]}" > "${REPORT_FILE}"
+        STATUS=$?
+        set -e
+
+        if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+          {
+            echo "report-path=${REPORT_FILE}"
+            echo "exit-code=${STATUS}"
+          } >> "${GITHUB_OUTPUT}"
+        fi
+
+        if [[ "${FORMAT}" == "markdown" && -n "${GITHUB_STEP_SUMMARY:-}" && -s "${REPORT_FILE}" ]]; then
+          cat "${REPORT_FILE}" >> "${GITHUB_STEP_SUMMARY}"
+        fi
+
+        cat "${REPORT_FILE}"
+        exit "${STATUS}"
