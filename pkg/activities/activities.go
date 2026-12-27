@@ -10,12 +10,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/dlp"
+	"github.com/divergedev/converge/pkg/holdout"
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/residency"
 )
@@ -99,6 +101,38 @@ type EvaluateDiffCriticResult struct {
 	AdvisoryCount int    `json:"advisoryCount,omitempty"`
 	CriticModel   string `json:"criticModel,omitempty"`
 	CriticFamily  string `json:"criticFamily,omitempty"`
+}
+
+// HoldoutVerifier executes a SHA-256 pinned out-of-repo holdout oracle bundle
+// against a candidate patch in an isolated environment (never mounted in the
+// builder sandbox) and returns only sanitized pass/fail feedback.
+type HoldoutVerifier interface {
+	VerifyHoldout(ctx context.Context, req EvaluateHoldoutRequest) (EvaluateHoldoutResult, error)
+}
+
+// EvaluateHoldoutRequest asks an isolated verifier to execute a pinned holdout oracle
+// bundle against a candidate patch prior to push.
+type EvaluateHoldoutRequest struct {
+	RunID               string `json:"runId"`
+	RepoPath            string `json:"repoPath"`
+	BaseSHA             string `json:"baseSha,omitempty"`
+	PatchURI            string `json:"patchUri"`
+	ParentPatchURI      string `json:"parentPatchUri,omitempty"`
+	HoldoutBundleRef    string `json:"holdoutBundleRef"`
+	HoldoutBundleSHA256 string `json:"holdoutBundleSha256"`
+	MaxFeedbackBytes    int    `json:"maxFeedbackBytes,omitempty"`
+}
+
+// EvaluateHoldoutResult summarizes one isolated holdout oracle execution without leaking
+// holdout test source or secrets.
+type EvaluateHoldoutResult struct {
+	Skipped      bool   `json:"skipped,omitempty"`
+	Passed       bool   `json:"passed"`
+	Executed     int    `json:"executed,omitempty"`
+	Failed       int    `json:"failed,omitempty"`
+	Feedback     string `json:"feedback,omitempty"`
+	CostCents    int    `json:"costCents,omitempty"`
+	BundleSHA256 string `json:"bundleSha256,omitempty"`
 }
 
 // ChangeStatusResult captures the current CI + review state for a draft pull/merge request.
@@ -196,6 +230,7 @@ type Activities struct {
 	Control                  ControlFlagsProvider
 	Inspector                DiffInspector
 	DiffCritic               DiffCritic
+	HoldoutVerifier          HoldoutVerifier
 	SkillRules               converge.SkillRulesProvider
 	CheckpointValidator      CheckpointValidator
 	Poller                   ChangeStatusPoller
@@ -611,6 +646,51 @@ func (a *Activities) EvaluateDiffCritic(ctx context.Context, req EvaluateDiffCri
 	}
 	req.SkillRules = mergedRules
 	return a.DiffCritic.EvaluateDiff(ctx, req)
+}
+
+// EvaluateHoldout executes a SHA-256 pinned out-of-repo holdout oracle bundle against a
+// candidate patch before push. Fails closed on invalid/mismatched bundle digests or when
+// a pinned bundle is requested without a configured HoldoutVerifier.
+func (a *Activities) EvaluateHoldout(ctx context.Context, req EvaluateHoldoutRequest) (EvaluateHoldoutResult, error) {
+	if strings.TrimSpace(req.HoldoutBundleRef) == "" || strings.TrimSpace(req.PatchURI) == "" {
+		return EvaluateHoldoutResult{Skipped: true, Passed: true}, nil
+	}
+	if err := holdout.ValidateBundleSHA256(req.HoldoutBundleSHA256); err != nil {
+		return EvaluateHoldoutResult{}, temporal.NewNonRetryableApplicationError(err.Error(), "HoldoutBundleSHA256Invalid", err)
+	}
+	if a == nil || a.HoldoutVerifier == nil {
+		return EvaluateHoldoutResult{}, temporal.NewNonRetryableApplicationError("holdout verifier is not configured", "HoldoutVerifierUnconfigured", nil)
+	}
+	if req.MaxFeedbackBytes <= 0 || req.MaxFeedbackBytes > holdout.DefaultMaxSanitizedFeedbackBytes {
+		req.MaxFeedbackBytes = holdout.DefaultMaxSanitizedFeedbackBytes
+	}
+
+	res, err := a.HoldoutVerifier.VerifyHoldout(ctx, req)
+	if err != nil {
+		return EvaluateHoldoutResult{}, err
+	}
+	if returnedSHA := strings.TrimSpace(res.BundleSHA256); returnedSHA != "" && !strings.EqualFold(returnedSHA, strings.TrimSpace(req.HoldoutBundleSHA256)) {
+		return EvaluateHoldoutResult{}, temporal.NewNonRetryableApplicationError(holdout.ErrBundleSHA256Mismatch.Error(), "HoldoutBundleSHA256Mismatch", holdout.ErrBundleSHA256Mismatch)
+	}
+	if res.Feedback != "" {
+		if len(dlp.CheckText(res.Feedback)) > 0 {
+			res.Feedback = "holdout: FAIL feedback_redacted_by_dlp"
+		} else {
+			res.Feedback = truncateUTF8Bytes(res.Feedback, req.MaxFeedbackBytes)
+		}
+	}
+	return res, nil
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // OpenDraftChangeRequest opens or updates a silent draft pull/merge request.

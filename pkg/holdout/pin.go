@@ -48,9 +48,8 @@ func ComputeBundleSHA256(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// VerifyBundleSHA256 validates that expectedSHA256 is a strict 64-character hex SHA-256 digest
-// and matches raw in constant time. Empty, malformed, or mismatched inputs fail closed.
-func VerifyBundleSHA256(raw []byte, expectedSHA256 string) error {
+// ValidateBundleSHA256 checks that expectedSHA256 is a strict 64-character hex SHA-256 digest.
+func ValidateBundleSHA256(expectedSHA256 string) error {
 	if len(expectedSHA256) != sha256.Size*2 {
 		return ErrBundleSHA256Invalid
 	}
@@ -58,6 +57,15 @@ func VerifyBundleSHA256(raw []byte, expectedSHA256 string) error {
 		if !isHexByte(expectedSHA256[i]) {
 			return ErrBundleSHA256Invalid
 		}
+	}
+	return nil
+}
+
+// VerifyBundleSHA256 validates that expectedSHA256 is a strict 64-character hex SHA-256 digest
+// and matches raw in constant time. Empty, malformed, or mismatched inputs fail closed.
+func VerifyBundleSHA256(raw []byte, expectedSHA256 string) error {
+	if err := ValidateBundleSHA256(expectedSHA256); err != nil {
+		return err
 	}
 	actual := ComputeBundleSHA256(raw)
 	normalized := strings.ToLower(expectedSHA256)
