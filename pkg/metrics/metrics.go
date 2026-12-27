@@ -45,6 +45,9 @@ type Registry struct {
 	verifierDurationBuckets   []int64
 	verifierDurationSum       float64
 	verifierDurationCount     int64
+	remoteRPCRequests         map[string]int64
+	pushDispatched            map[string]int64
+	extModuleRequests         map[string]int64
 	externalRuns              map[string]int64
 	externalEscalatedRepos    map[string]float64
 	externalTriageLastSuccess float64
@@ -71,6 +74,9 @@ func NewRegistry() *Registry {
 		externalShadowCalibration: make(map[string]int64),
 		verifierOutcomes:          make(map[string]int64),
 		verifierDurationBuckets:   make([]int64, len(verifierDurationBounds)),
+		remoteRPCRequests:         make(map[string]int64),
+		pushDispatched:            make(map[string]int64),
+		extModuleRequests:         make(map[string]int64),
 		externalRuns:              make(map[string]int64),
 		externalEscalatedRepos:    make(map[string]float64),
 		digestDeliveries:          make(map[string]int64),
@@ -259,6 +265,52 @@ func (r *Registry) ObserveVerifierDuration(seconds float64) {
 	r.verifierDurationCount++
 }
 
+// IncRemoteRPC increments converge_remote_rpc_requests_total{channel="...",method="..."}.
+// Excludes delegated AGENT_OBO calls and health pings so WAU/PMF counts reflect intentional human traffic.
+func (r *Registry) IncRemoteRPC(channel, method string) {
+	ch := strings.TrimSpace(strings.ToLower(channel))
+	m := strings.TrimSpace(method)
+	if ch == "" || ch == "agent_obo" || m == "" || m == "/healthz" || m == "/readyz" || m == "/livez" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.remoteRPCRequests == nil {
+		r.remoteRPCRequests = make(map[string]int64)
+	}
+	r.remoteRPCRequests[ch+"\x00"+m]++
+}
+
+// IncPushDispatched increments converge_remote_push_dispatched_total{kind="..."}.
+func (r *Registry) IncPushDispatched(kind string) {
+	k := strings.TrimSpace(strings.ToLower(kind))
+	if k == "" {
+		k = "unknown"
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pushDispatched == nil {
+		r.pushDispatched = make(map[string]int64)
+	}
+	r.pushDispatched[k]++
+}
+
+// IncExtModuleRequest increments converge_remote_ext_requests_total{module_id="...",endpoint="..."}.
+// Keeps endpoint distinct (slot vs screen vs action vs manifest) so intentional pulls can be measured independently.
+func (r *Registry) IncExtModuleRequest(moduleID, endpoint string) {
+	mod := strings.TrimSpace(strings.ToLower(moduleID))
+	ep := strings.TrimSpace(strings.ToLower(endpoint))
+	if mod == "" || ep == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.extModuleRequests == nil {
+		r.extModuleRequests = make(map[string]int64)
+	}
+	r.extModuleRequests[mod+"\x00"+ep]++
+}
+
 // IncExternalRunOutcome increments converge_external_runs_total{outcome="...",reason="..."}
 // using a bounded low-cardinality normalized reason token.
 func (r *Registry) IncExternalRunOutcome(outcome, reason string) {
@@ -339,6 +391,9 @@ func (r *Registry) Render() string {
 	verBucketsSnap := append([]int64(nil), r.verifierDurationBuckets...)
 	verSumSnap := r.verifierDurationSum
 	verCountSnap := r.verifierDurationCount
+	remoteRPCSnap := copyMap(r.remoteRPCRequests)
+	pushSnap := copyMap(r.pushDispatched)
+	extSnap := copyMap(r.extModuleRequests)
 	externalRunsSnap := copyMap(r.externalRuns)
 	externalReposSnap := copyFloatMap(r.externalEscalatedRepos)
 	externalTriageTS := r.externalTriageLastSuccess
@@ -378,6 +433,9 @@ func (r *Registry) Render() string {
 	writeCounterSingleLabel(&b, "converge_external_shadow_calibration_total", "External change shadow calibration classifications.", "classification", shadowCalSnap)
 	writeCounterTwoLabels(&b, "converge_verifier_outcomes_total", "Composable proof verifier outcomes partitioned by verifier and outcome.", "verifier", "outcome", verifierOutcomeSnap)
 	writeHistogram(&b, "converge_verifier_duration_seconds", "Composable proof verifier execution duration in seconds.", verifierDurationBounds, verBucketsSnap, verSumSnap, verCountSnap)
+	writeCounterTwoLabels(&b, "converge_remote_rpc_requests_total", "Intentional non-OBO Remote RPC requests partitioned by channel and method.", "channel", "method", remoteRPCSnap)
+	writeCounterSingleLabel(&b, "converge_remote_push_dispatched_total", "Zero-PII mobile push notifications dispatched partitioned by kind.", "kind", pushSnap)
+	writeCounterTwoLabels(&b, "converge_remote_ext_requests_total", "Remote module proxy requests partitioned by module_id and endpoint.", "module_id", "endpoint", extSnap)
 	writeCounterTwoLabels(&b, "converge_external_runs_total", "External change adoption outcomes partitioned by outcome and normalized reason.", "outcome", "reason", externalRunsSnap)
 	writeGaugeSingleLabel(&b, "converge_external_escalated_repos", "Distinct repositories with escalated external changes partitioned by normalized reason.", "reason", externalReposSnap)
 	b.WriteString("# HELP converge_external_triage_last_success_timestamp_seconds Unix timestamp of the last completed external triage sweep.\n")

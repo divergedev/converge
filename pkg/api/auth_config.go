@@ -13,6 +13,9 @@ var defaultAuthDiscoveryScopes = []string{"openid", "profile", "email", "offline
 // and desktop clients bootstrapping PKCE authentication against this cell.
 type AuthDiscoveryConfig struct {
 	Issuer            string   `json:"issuer"`
+	CellID            string   `json:"cellId,omitempty"`
+	EnvironmentTier   string   `json:"environmentTier,omitempty"`
+	ResponseMode      string   `json:"responseMode,omitempty"`
 	MobileClientID    string   `json:"mobileClientId,omitempty"`
 	CLIClientID       string   `json:"cliClientId,omitempty"`
 	Scopes            []string `json:"scopes,omitempty"`

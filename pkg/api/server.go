@@ -195,8 +195,14 @@ type Config struct {
 	// DefaultBudgetCentsUSD caps model-backed orders submitted without a budget.
 	// Fleet and factory orders apply it to each repository. Zero leaves them uncapped.
 	DefaultBudgetCentsUSD int
-	DLPInspector        dlp.Inspector
-	MaxBodyBytes        int64
+	DLPInspector          dlp.Inspector
+	MaxBodyBytes          int64
+	ExtModules            map[string]ExtModuleTarget
+	ExtProxyMaxBytes      int64
+	WebSessionStore       WebSessionStore
+	WebStepUpRedirectURL  string
+	WebStepUpHMACSecret   string
+	Metrics               *metrics.Registry
 }
 
 // SubmitRequest is the JSON envelope accepted by the backwards-compatible POST /api/v1/workorders handler.
@@ -261,6 +267,10 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.Handle(path, s.withHTTPContext(handler))
 	mux.Handle("/mcp", s.MCPHTTPHandler())
 	mux.Handle("/auth/config", s.AuthConfigHandler())
+	mux.Handle("/auth/web/step-up", s.WebStepUpHandler())
+	mux.Handle("/auth/web/step-up/callback", s.WebStepUpCallbackHandler())
+	mux.Handle("/auth/web/step-up/callback.js", s.WebStepUpCallbackScriptHandler())
+	mux.Handle("/ext/", s.ExtProxyHandler())
 	mux.Handle("/ui/", http.StripPrefix("/ui", s.UIHandler()))
 	mux.Handle("/api/v1/oauth/callback", s.OAuthCallbackHandler())
 	mux.Handle("/api/v1/workorders", s.LegacyWorkOrderHandler())
@@ -350,6 +360,12 @@ func (s *Server) authenticateHTTPRequest(ctx context.Context, r *http.Request) (
 		}
 	}
 
+	if s.cfg.Metrics != nil && r != nil && r.URL != nil {
+		if route := normalizeMetricRoute(r.URL.Path); route != "" {
+			s.cfg.Metrics.IncRemoteRPC(string(p.Channel), route)
+		}
+	}
+
 	return p, nil
 }
 
@@ -374,6 +390,7 @@ func (s *Server) authenticateConnect(ctx context.Context, hdr http.Header) (auth
 	if fail != nil {
 		return auth.Principal{}, connect.NewError(fail.connectCode, fail.err)
 	}
+
 	return p, nil
 }
 
