@@ -317,6 +317,10 @@ func (b *serverMCPBridge) ExportComplianceProof(ctx context.Context, req *conver
 	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ExportComplianceProof)
 }
 
+func (b *serverMCPBridge) GetRunSandboxStatus(ctx context.Context, req *convergev1.GetRunSandboxStatusRequest) (*convergev1.GetRunSandboxStatusResponse, error) {
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetRunSandboxStatus)
+}
+
 // MCPHandler adapts Server onto the generated convergev1.ConvergeServiceMCPHandler interface.
 func (s *Server) MCPHandler(authToken string) convergev1.ConvergeServiceMCPHandler {
 	return &serverMCPBridge{srv: s, authToken: authToken}

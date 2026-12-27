@@ -63,6 +63,7 @@ type ConvergeServiceMCPHandler interface {
 	ApplyRepoAutonomyAction(ctx context.Context, req *ApplyRepoAutonomyActionRequest) (*ApplyRepoAutonomyActionResponse, error)
 	GetCompliancePosture(ctx context.Context, req *GetCompliancePostureRequest) (*GetCompliancePostureResponse, error)
 	ExportComplianceProof(ctx context.Context, req *ExportComplianceProofRequest) (*ExportComplianceProofResponse, error)
+	GetRunSandboxStatus(ctx context.Context, req *GetRunSandboxStatusRequest) (*GetRunSandboxStatusResponse, error)
 }
 
 const ConvergeService_SubmitWorkOrderName = "ConvergeService_SubmitWorkOrder"
@@ -334,6 +335,11 @@ const ConvergeService_ExportComplianceProofName = "ConvergeService_ExportComplia
 const ConvergeService_ExportComplianceProofDescription = ""
 
 var ConvergeService_ExportComplianceProofSchema = []byte("{\"type\":\"object\",\"properties\":{\"endDate\":{\"type\":\"string\"},\"maxRecordsPerDay\":{\"type\":\"integer\"},\"startDate\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetRunSandboxStatusName = "ConvergeService_GetRunSandboxStatus"
+const ConvergeService_GetRunSandboxStatusDescription = ""
+
+var ConvergeService_GetRunSandboxStatusSchema = []byte("{\"type\":\"object\",\"properties\":{\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeServiceMCPHandler, opts ...mcpruntime.Option) {
 	if tr, ok := registry.(*mcpruntime.ToolRegistry); ok {
@@ -1146,6 +1152,21 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.ExportComplianceProof(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetRunSandboxStatusDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetRunSandboxStatusSchema),
+		Name:        ConvergeService_GetRunSandboxStatusName,
+	}, cfg.WrapHandler(ConvergeService_GetRunSandboxStatusName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetRunSandboxStatusRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetRunSandboxStatus(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}

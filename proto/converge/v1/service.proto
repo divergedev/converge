@@ -123,4 +123,6 @@ service ConvergeService {
   rpc ApplyRepoAutonomyAction(ApplyRepoAutonomyActionRequest) returns (ApplyRepoAutonomyActionResponse);
   rpc GetCompliancePosture(GetCompliancePostureRequest) returns (GetCompliancePostureResponse);
   rpc ExportComplianceProof(ExportComplianceProofRequest) returns (ExportComplianceProofResponse);
+  rpc GetRunSandboxStatus(GetRunSandboxStatusRequest) returns (GetRunSandboxStatusResponse);
+  rpc StreamRunSandboxLogs(StreamRunSandboxLogsRequest) returns (stream StreamRunSandboxLogsResponse);
 }

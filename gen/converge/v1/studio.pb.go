@@ -5289,6 +5289,326 @@ func (x *ExportComplianceProofResponse) GetBundleJson() string {
 	return ""
 }
 
+type GetRunSandboxStatusRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkflowId    string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetRunSandboxStatusRequest) Reset() {
+	*x = GetRunSandboxStatusRequest{}
+	mi := &file_converge_v1_studio_proto_msgTypes[69]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRunSandboxStatusRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRunSandboxStatusRequest) ProtoMessage() {}
+
+func (x *GetRunSandboxStatusRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[69]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRunSandboxStatusRequest.ProtoReflect.Descriptor instead.
+func (*GetRunSandboxStatusRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{69}
+}
+
+func (x *GetRunSandboxStatusRequest) GetWorkflowId() string {
+	if x != nil {
+		return x.WorkflowId
+	}
+	return ""
+}
+
+type GetRunSandboxStatusResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkflowId    string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	RunId         string                 `protobuf:"bytes,2,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	SandboxName   string                 `protobuf:"bytes,3,opt,name=sandbox_name,json=sandboxName,proto3" json:"sandbox_name,omitempty"`
+	Namespace     string                 `protobuf:"bytes,4,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Phase         string                 `protobuf:"bytes,5,opt,name=phase,proto3" json:"phase,omitempty"`
+	Attempt       int32                  `protobuf:"varint,6,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	Iteration     int32                  `protobuf:"varint,7,opt,name=iteration,proto3" json:"iteration,omitempty"`
+	PoolRef       string                 `protobuf:"bytes,8,opt,name=pool_ref,json=poolRef,proto3" json:"pool_ref,omitempty"`
+	CostCentsUsd  int64                  `protobuf:"varint,9,opt,name=cost_cents_usd,json=costCentsUsd,proto3" json:"cost_cents_usd,omitempty"`
+	StartedAt     *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	Active        bool                   `protobuf:"varint,12,opt,name=active,proto3" json:"active,omitempty"`
+	Summary       string                 `protobuf:"bytes,13,opt,name=summary,proto3" json:"summary,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetRunSandboxStatusResponse) Reset() {
+	*x = GetRunSandboxStatusResponse{}
+	mi := &file_converge_v1_studio_proto_msgTypes[70]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRunSandboxStatusResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRunSandboxStatusResponse) ProtoMessage() {}
+
+func (x *GetRunSandboxStatusResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[70]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRunSandboxStatusResponse.ProtoReflect.Descriptor instead.
+func (*GetRunSandboxStatusResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{70}
+}
+
+func (x *GetRunSandboxStatusResponse) GetWorkflowId() string {
+	if x != nil {
+		return x.WorkflowId
+	}
+	return ""
+}
+
+func (x *GetRunSandboxStatusResponse) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+func (x *GetRunSandboxStatusResponse) GetSandboxName() string {
+	if x != nil {
+		return x.SandboxName
+	}
+	return ""
+}
+
+func (x *GetRunSandboxStatusResponse) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *GetRunSandboxStatusResponse) GetPhase() string {
+	if x != nil {
+		return x.Phase
+	}
+	return ""
+}
+
+func (x *GetRunSandboxStatusResponse) GetAttempt() int32 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
+func (x *GetRunSandboxStatusResponse) GetIteration() int32 {
+	if x != nil {
+		return x.Iteration
+	}
+	return 0
+}
+
+func (x *GetRunSandboxStatusResponse) GetPoolRef() string {
+	if x != nil {
+		return x.PoolRef
+	}
+	return ""
+}
+
+func (x *GetRunSandboxStatusResponse) GetCostCentsUsd() int64 {
+	if x != nil {
+		return x.CostCentsUsd
+	}
+	return 0
+}
+
+func (x *GetRunSandboxStatusResponse) GetStartedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StartedAt
+	}
+	return nil
+}
+
+func (x *GetRunSandboxStatusResponse) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+func (x *GetRunSandboxStatusResponse) GetActive() bool {
+	if x != nil {
+		return x.Active
+	}
+	return false
+}
+
+func (x *GetRunSandboxStatusResponse) GetSummary() string {
+	if x != nil {
+		return x.Summary
+	}
+	return ""
+}
+
+type StreamRunSandboxLogsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkflowId    string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	TailLines     int32                  `protobuf:"varint,2,opt,name=tail_lines,json=tailLines,proto3" json:"tail_lines,omitempty"`
+	Follow        bool                   `protobuf:"varint,3,opt,name=follow,proto3" json:"follow,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StreamRunSandboxLogsRequest) Reset() {
+	*x = StreamRunSandboxLogsRequest{}
+	mi := &file_converge_v1_studio_proto_msgTypes[71]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StreamRunSandboxLogsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StreamRunSandboxLogsRequest) ProtoMessage() {}
+
+func (x *StreamRunSandboxLogsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[71]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StreamRunSandboxLogsRequest.ProtoReflect.Descriptor instead.
+func (*StreamRunSandboxLogsRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{71}
+}
+
+func (x *StreamRunSandboxLogsRequest) GetWorkflowId() string {
+	if x != nil {
+		return x.WorkflowId
+	}
+	return ""
+}
+
+func (x *StreamRunSandboxLogsRequest) GetTailLines() int32 {
+	if x != nil {
+		return x.TailLines
+	}
+	return 0
+}
+
+func (x *StreamRunSandboxLogsRequest) GetFollow() bool {
+	if x != nil {
+		return x.Follow
+	}
+	return false
+}
+
+type StreamRunSandboxLogsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Line          string                 `protobuf:"bytes,1,opt,name=line,proto3" json:"line,omitempty"`
+	Timestamp     *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	Stream        string                 `protobuf:"bytes,3,opt,name=stream,proto3" json:"stream,omitempty"`
+	Heartbeat     bool                   `protobuf:"varint,4,opt,name=heartbeat,proto3" json:"heartbeat,omitempty"`
+	Truncated     bool                   `protobuf:"varint,5,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StreamRunSandboxLogsResponse) Reset() {
+	*x = StreamRunSandboxLogsResponse{}
+	mi := &file_converge_v1_studio_proto_msgTypes[72]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StreamRunSandboxLogsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StreamRunSandboxLogsResponse) ProtoMessage() {}
+
+func (x *StreamRunSandboxLogsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_studio_proto_msgTypes[72]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StreamRunSandboxLogsResponse.ProtoReflect.Descriptor instead.
+func (*StreamRunSandboxLogsResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_studio_proto_rawDescGZIP(), []int{72}
+}
+
+func (x *StreamRunSandboxLogsResponse) GetLine() string {
+	if x != nil {
+		return x.Line
+	}
+	return ""
+}
+
+func (x *StreamRunSandboxLogsResponse) GetTimestamp() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Timestamp
+	}
+	return nil
+}
+
+func (x *StreamRunSandboxLogsResponse) GetStream() string {
+	if x != nil {
+		return x.Stream
+	}
+	return ""
+}
+
+func (x *StreamRunSandboxLogsResponse) GetHeartbeat() bool {
+	if x != nil {
+		return x.Heartbeat
+	}
+	return false
+}
+
+func (x *StreamRunSandboxLogsResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
 var File_converge_v1_studio_proto protoreflect.FileDescriptor
 
 const file_converge_v1_studio_proto_rawDesc = "" +
@@ -5801,7 +6121,40 @@ const file_converge_v1_studio_proto_rawDesc = "" +
 	"\rbundle_sha256\x18\t \x01(\tR\fbundleSha256\x12\x1f\n" +
 	"\vbundle_json\x18\n" +
 	" \x01(\tR\n" +
-	"bundleJson*_\n" +
+	"bundleJson\"=\n" +
+	"\x1aGetRunSandboxStatusRequest\x12\x1f\n" +
+	"\vworkflow_id\x18\x01 \x01(\tR\n" +
+	"workflowId\"\xcd\x03\n" +
+	"\x1bGetRunSandboxStatusResponse\x12\x1f\n" +
+	"\vworkflow_id\x18\x01 \x01(\tR\n" +
+	"workflowId\x12\x15\n" +
+	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12!\n" +
+	"\fsandbox_name\x18\x03 \x01(\tR\vsandboxName\x12\x1c\n" +
+	"\tnamespace\x18\x04 \x01(\tR\tnamespace\x12\x14\n" +
+	"\x05phase\x18\x05 \x01(\tR\x05phase\x12\x18\n" +
+	"\aattempt\x18\x06 \x01(\x05R\aattempt\x12\x1c\n" +
+	"\titeration\x18\a \x01(\x05R\titeration\x12\x19\n" +
+	"\bpool_ref\x18\b \x01(\tR\apoolRef\x12$\n" +
+	"\x0ecost_cents_usd\x18\t \x01(\x03R\fcostCentsUsd\x129\n" +
+	"\n" +
+	"started_at\x18\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x129\n" +
+	"\n" +
+	"updated_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12\x16\n" +
+	"\x06active\x18\f \x01(\bR\x06active\x12\x18\n" +
+	"\asummary\x18\r \x01(\tR\asummary\"u\n" +
+	"\x1bStreamRunSandboxLogsRequest\x12\x1f\n" +
+	"\vworkflow_id\x18\x01 \x01(\tR\n" +
+	"workflowId\x12\x1d\n" +
+	"\n" +
+	"tail_lines\x18\x02 \x01(\x05R\ttailLines\x12\x16\n" +
+	"\x06follow\x18\x03 \x01(\bR\x06follow\"\xc0\x01\n" +
+	"\x1cStreamRunSandboxLogsResponse\x12\x12\n" +
+	"\x04line\x18\x01 \x01(\tR\x04line\x128\n" +
+	"\ttimestamp\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x16\n" +
+	"\x06stream\x18\x03 \x01(\tR\x06stream\x12\x1c\n" +
+	"\theartbeat\x18\x04 \x01(\bR\theartbeat\x12\x1c\n" +
+	"\ttruncated\x18\x05 \x01(\bR\ttruncated*_\n" +
 	"\fPushPlatform\x12\x1d\n" +
 	"\x19PUSH_PLATFORM_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11PUSH_PLATFORM_IOS\x10\x01\x12\x19\n" +
@@ -5825,7 +6178,7 @@ func file_converge_v1_studio_proto_rawDescGZIP() []byte {
 }
 
 var file_converge_v1_studio_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_converge_v1_studio_proto_msgTypes = make([]protoimpl.MessageInfo, 71)
+var file_converge_v1_studio_proto_msgTypes = make([]protoimpl.MessageInfo, 75)
 var file_converge_v1_studio_proto_goTypes = []any{
 	(PushPlatform)(0),                          // 0: converge.v1.PushPlatform
 	(AutonomyAction)(0),                        // 1: converge.v1.AutonomyAction
@@ -5898,32 +6251,36 @@ var file_converge_v1_studio_proto_goTypes = []any{
 	(*ExportComplianceProofRequest)(nil),       // 68: converge.v1.ExportComplianceProofRequest
 	(*AuditWindowSummary)(nil),                 // 69: converge.v1.AuditWindowSummary
 	(*ExportComplianceProofResponse)(nil),      // 70: converge.v1.ExportComplianceProofResponse
-	nil,                                        // 71: converge.v1.GetEconomicsRollupResponse.ByOriginEntry
-	nil,                                        // 72: converge.v1.GetEconomicsRollupResponse.ByRepoEntry
-	(*timestamppb.Timestamp)(nil),              // 73: google.protobuf.Timestamp
-	(*TaskStateSnapshot)(nil),                  // 74: converge.v1.TaskStateSnapshot
-	(*ProofBundle)(nil),                        // 75: converge.v1.ProofBundle
-	(*ControlFlags)(nil),                       // 76: converge.v1.ControlFlags
-	(*durationpb.Duration)(nil),                // 77: google.protobuf.Duration
+	(*GetRunSandboxStatusRequest)(nil),         // 71: converge.v1.GetRunSandboxStatusRequest
+	(*GetRunSandboxStatusResponse)(nil),        // 72: converge.v1.GetRunSandboxStatusResponse
+	(*StreamRunSandboxLogsRequest)(nil),        // 73: converge.v1.StreamRunSandboxLogsRequest
+	(*StreamRunSandboxLogsResponse)(nil),       // 74: converge.v1.StreamRunSandboxLogsResponse
+	nil,                                        // 75: converge.v1.GetEconomicsRollupResponse.ByOriginEntry
+	nil,                                        // 76: converge.v1.GetEconomicsRollupResponse.ByRepoEntry
+	(*timestamppb.Timestamp)(nil),              // 77: google.protobuf.Timestamp
+	(*TaskStateSnapshot)(nil),                  // 78: converge.v1.TaskStateSnapshot
+	(*ProofBundle)(nil),                        // 79: converge.v1.ProofBundle
+	(*ControlFlags)(nil),                       // 80: converge.v1.ControlFlags
+	(*durationpb.Duration)(nil),                // 81: google.protobuf.Duration
 }
 var file_converge_v1_studio_proto_depIdxs = []int32{
-	73, // 0: converge.v1.RunEvent.created_at:type_name -> google.protobuf.Timestamp
-	73, // 1: converge.v1.RunSummary.created_at:type_name -> google.protobuf.Timestamp
-	73, // 2: converge.v1.RunSummary.updated_at:type_name -> google.protobuf.Timestamp
+	77, // 0: converge.v1.RunEvent.created_at:type_name -> google.protobuf.Timestamp
+	77, // 1: converge.v1.RunSummary.created_at:type_name -> google.protobuf.Timestamp
+	77, // 2: converge.v1.RunSummary.updated_at:type_name -> google.protobuf.Timestamp
 	4,  // 3: converge.v1.RunDetail.summary:type_name -> converge.v1.RunSummary
 	2,  // 4: converge.v1.RunDetail.merge_gates:type_name -> converge.v1.MergeGateCheck
-	74, // 5: converge.v1.RunDetail.snapshot:type_name -> converge.v1.TaskStateSnapshot
-	75, // 6: converge.v1.RunDetail.proof:type_name -> converge.v1.ProofBundle
+	78, // 5: converge.v1.RunDetail.snapshot:type_name -> converge.v1.TaskStateSnapshot
+	79, // 6: converge.v1.RunDetail.proof:type_name -> converge.v1.ProofBundle
 	3,  // 7: converge.v1.RunDetail.recent_events:type_name -> converge.v1.RunEvent
 	4,  // 8: converge.v1.ActionInboxItem.run:type_name -> converge.v1.RunSummary
-	73, // 9: converge.v1.ActionInboxItem.since:type_name -> google.protobuf.Timestamp
-	73, // 10: converge.v1.LeaseInfo.acquired_at:type_name -> google.protobuf.Timestamp
-	73, // 11: converge.v1.LeaseInfo.expires_at:type_name -> google.protobuf.Timestamp
-	76, // 12: converge.v1.FactorySummary.control_flags:type_name -> converge.v1.ControlFlags
-	73, // 13: converge.v1.FactorySummary.window_start:type_name -> google.protobuf.Timestamp
-	73, // 14: converge.v1.FactorySummary.window_end:type_name -> google.protobuf.Timestamp
+	77, // 9: converge.v1.ActionInboxItem.since:type_name -> google.protobuf.Timestamp
+	77, // 10: converge.v1.LeaseInfo.acquired_at:type_name -> google.protobuf.Timestamp
+	77, // 11: converge.v1.LeaseInfo.expires_at:type_name -> google.protobuf.Timestamp
+	80, // 12: converge.v1.FactorySummary.control_flags:type_name -> converge.v1.ControlFlags
+	77, // 13: converge.v1.FactorySummary.window_start:type_name -> google.protobuf.Timestamp
+	77, // 14: converge.v1.FactorySummary.window_end:type_name -> google.protobuf.Timestamp
 	10, // 15: converge.v1.RunDiff.files:type_name -> converge.v1.DiffFile
-	73, // 16: converge.v1.RunArtifact.created_at:type_name -> google.protobuf.Timestamp
+	77, // 16: converge.v1.RunArtifact.created_at:type_name -> google.protobuf.Timestamp
 	4,  // 17: converge.v1.ListRunsResponse.runs:type_name -> converge.v1.RunSummary
 	5,  // 18: converge.v1.GetRunDetailResponse.detail:type_name -> converge.v1.RunDetail
 	6,  // 19: converge.v1.ListActionInboxResponse.items:type_name -> converge.v1.ActionInboxItem
@@ -5931,42 +6288,45 @@ var file_converge_v1_studio_proto_depIdxs = []int32{
 	8,  // 21: converge.v1.ListCatalogReposResponse.repos:type_name -> converge.v1.CatalogRepo
 	25, // 22: converge.v1.GetWorkOrderOptionsResponse.models:type_name -> converge.v1.ModelOption
 	26, // 23: converge.v1.ModelOption.efforts:type_name -> converge.v1.ModelEffortOption
-	77, // 24: converge.v1.GetFactorySummaryRequest.window:type_name -> google.protobuf.Duration
+	81, // 24: converge.v1.GetFactorySummaryRequest.window:type_name -> google.protobuf.Duration
 	9,  // 25: converge.v1.GetFactorySummaryResponse.summary:type_name -> converge.v1.FactorySummary
 	11, // 26: converge.v1.GetRunDiffResponse.diff:type_name -> converge.v1.RunDiff
 	12, // 27: converge.v1.GetRunArtifactResponse.artifact:type_name -> converge.v1.RunArtifact
 	3,  // 28: converge.v1.WatchRunEventsResponse.event:type_name -> converge.v1.RunEvent
-	76, // 29: converge.v1.SetControlFlagsResponse.flags:type_name -> converge.v1.ControlFlags
-	73, // 30: converge.v1.SetControlFlagsResponse.updated_at:type_name -> google.protobuf.Timestamp
-	73, // 31: converge.v1.ResetCanaryCircuitResponse.reset_at:type_name -> google.protobuf.Timestamp
-	73, // 32: converge.v1.RedactMissionContentResponse.redacted_at:type_name -> google.protobuf.Timestamp
+	80, // 29: converge.v1.SetControlFlagsResponse.flags:type_name -> converge.v1.ControlFlags
+	77, // 30: converge.v1.SetControlFlagsResponse.updated_at:type_name -> google.protobuf.Timestamp
+	77, // 31: converge.v1.ResetCanaryCircuitResponse.reset_at:type_name -> google.protobuf.Timestamp
+	77, // 32: converge.v1.RedactMissionContentResponse.redacted_at:type_name -> google.protobuf.Timestamp
 	0,  // 33: converge.v1.RegisterPushDeviceRequest.platform:type_name -> converge.v1.PushPlatform
-	73, // 34: converge.v1.RegisterPushDeviceResponse.updated_at:type_name -> google.protobuf.Timestamp
+	77, // 34: converge.v1.RegisterPushDeviceResponse.updated_at:type_name -> google.protobuf.Timestamp
 	50, // 35: converge.v1.GetEconomicsRollupResponse.total:type_name -> converge.v1.EconomicsSummary
-	71, // 36: converge.v1.GetEconomicsRollupResponse.by_origin:type_name -> converge.v1.GetEconomicsRollupResponse.ByOriginEntry
-	72, // 37: converge.v1.GetEconomicsRollupResponse.by_repo:type_name -> converge.v1.GetEconomicsRollupResponse.ByRepoEntry
-	73, // 38: converge.v1.FailureMemoryItem.last_matched_at:type_name -> google.protobuf.Timestamp
-	73, // 39: converge.v1.FailureMemoryItem.expires_at:type_name -> google.protobuf.Timestamp
+	75, // 36: converge.v1.GetEconomicsRollupResponse.by_origin:type_name -> converge.v1.GetEconomicsRollupResponse.ByOriginEntry
+	76, // 37: converge.v1.GetEconomicsRollupResponse.by_repo:type_name -> converge.v1.GetEconomicsRollupResponse.ByRepoEntry
+	77, // 38: converge.v1.FailureMemoryItem.last_matched_at:type_name -> google.protobuf.Timestamp
+	77, // 39: converge.v1.FailureMemoryItem.expires_at:type_name -> google.protobuf.Timestamp
 	53, // 40: converge.v1.ListFailureMemoriesResponse.memories:type_name -> converge.v1.FailureMemoryItem
 	55, // 41: converge.v1.RepoReadinessItem.reasons:type_name -> converge.v1.RepoReadinessReason
 	56, // 42: converge.v1.RepoReadinessItem.calibration:type_name -> converge.v1.RepoReadinessCalibration
-	73, // 43: converge.v1.RepoReadinessItem.demoted_at:type_name -> google.protobuf.Timestamp
+	77, // 43: converge.v1.RepoReadinessItem.demoted_at:type_name -> google.protobuf.Timestamp
 	57, // 44: converge.v1.ListRepoReadinessResponse.items:type_name -> converge.v1.RepoReadinessItem
-	73, // 45: converge.v1.ListRepoReadinessResponse.evaluated_at:type_name -> google.protobuf.Timestamp
+	77, // 45: converge.v1.ListRepoReadinessResponse.evaluated_at:type_name -> google.protobuf.Timestamp
 	60, // 46: converge.v1.GetRunAutoMergeExplanationResponse.checks:type_name -> converge.v1.AutoMergeCheckDetail
 	1,  // 47: converge.v1.ApplyRepoAutonomyActionRequest.action:type_name -> converge.v1.AutonomyAction
-	73, // 48: converge.v1.ApplyRepoAutonomyActionResponse.updated_at:type_name -> google.protobuf.Timestamp
+	77, // 48: converge.v1.ApplyRepoAutonomyActionResponse.updated_at:type_name -> google.protobuf.Timestamp
 	66, // 49: converge.v1.GetCompliancePostureResponse.controls:type_name -> converge.v1.ComplianceControlCheck
-	73, // 50: converge.v1.ExportComplianceProofResponse.generated_at:type_name -> google.protobuf.Timestamp
+	77, // 50: converge.v1.ExportComplianceProofResponse.generated_at:type_name -> google.protobuf.Timestamp
 	66, // 51: converge.v1.ExportComplianceProofResponse.controls:type_name -> converge.v1.ComplianceControlCheck
 	69, // 52: converge.v1.ExportComplianceProofResponse.audit_summary:type_name -> converge.v1.AuditWindowSummary
-	50, // 53: converge.v1.GetEconomicsRollupResponse.ByOriginEntry.value:type_name -> converge.v1.EconomicsSummary
-	50, // 54: converge.v1.GetEconomicsRollupResponse.ByRepoEntry.value:type_name -> converge.v1.EconomicsSummary
-	55, // [55:55] is the sub-list for method output_type
-	55, // [55:55] is the sub-list for method input_type
-	55, // [55:55] is the sub-list for extension type_name
-	55, // [55:55] is the sub-list for extension extendee
-	0,  // [0:55] is the sub-list for field type_name
+	77, // 53: converge.v1.GetRunSandboxStatusResponse.started_at:type_name -> google.protobuf.Timestamp
+	77, // 54: converge.v1.GetRunSandboxStatusResponse.updated_at:type_name -> google.protobuf.Timestamp
+	77, // 55: converge.v1.StreamRunSandboxLogsResponse.timestamp:type_name -> google.protobuf.Timestamp
+	50, // 56: converge.v1.GetEconomicsRollupResponse.ByOriginEntry.value:type_name -> converge.v1.EconomicsSummary
+	50, // 57: converge.v1.GetEconomicsRollupResponse.ByRepoEntry.value:type_name -> converge.v1.EconomicsSummary
+	58, // [58:58] is the sub-list for method output_type
+	58, // [58:58] is the sub-list for method input_type
+	58, // [58:58] is the sub-list for extension type_name
+	58, // [58:58] is the sub-list for extension extendee
+	0,  // [0:58] is the sub-list for field type_name
 }
 
 func init() { file_converge_v1_studio_proto_init() }
@@ -5982,7 +6342,7 @@ func file_converge_v1_studio_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_converge_v1_studio_proto_rawDesc), len(file_converge_v1_studio_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   71,
+			NumMessages:   75,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
