@@ -201,6 +201,12 @@ const (
 	// ConvergeServiceExportComplianceProofProcedure is the fully-qualified name of the
 	// ConvergeService's ExportComplianceProof RPC.
 	ConvergeServiceExportComplianceProofProcedure = "/converge.v1.ConvergeService/ExportComplianceProof"
+	// ConvergeServiceGetRunSandboxStatusProcedure is the fully-qualified name of the ConvergeService's
+	// GetRunSandboxStatus RPC.
+	ConvergeServiceGetRunSandboxStatusProcedure = "/converge.v1.ConvergeService/GetRunSandboxStatus"
+	// ConvergeServiceStreamRunSandboxLogsProcedure is the fully-qualified name of the ConvergeService's
+	// StreamRunSandboxLogs RPC.
+	ConvergeServiceStreamRunSandboxLogsProcedure = "/converge.v1.ConvergeService/StreamRunSandboxLogs"
 )
 
 // ConvergeServiceClient is a client for the converge.v1.ConvergeService service.
@@ -261,6 +267,8 @@ type ConvergeServiceClient interface {
 	ApplyRepoAutonomyAction(context.Context, *connect.Request[v1.ApplyRepoAutonomyActionRequest]) (*connect.Response[v1.ApplyRepoAutonomyActionResponse], error)
 	GetCompliancePosture(context.Context, *connect.Request[v1.GetCompliancePostureRequest]) (*connect.Response[v1.GetCompliancePostureResponse], error)
 	ExportComplianceProof(context.Context, *connect.Request[v1.ExportComplianceProofRequest]) (*connect.Response[v1.ExportComplianceProofResponse], error)
+	GetRunSandboxStatus(context.Context, *connect.Request[v1.GetRunSandboxStatusRequest]) (*connect.Response[v1.GetRunSandboxStatusResponse], error)
+	StreamRunSandboxLogs(context.Context, *connect.Request[v1.StreamRunSandboxLogsRequest]) (*connect.ServerStreamForClient[v1.StreamRunSandboxLogsResponse], error)
 }
 
 // NewConvergeServiceClient constructs a client for the converge.v1.ConvergeService service. By
@@ -610,6 +618,18 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("ExportComplianceProof")),
 			connect.WithClientOptions(opts...),
 		),
+		getRunSandboxStatus: connect.NewClient[v1.GetRunSandboxStatusRequest, v1.GetRunSandboxStatusResponse](
+			httpClient,
+			baseURL+ConvergeServiceGetRunSandboxStatusProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("GetRunSandboxStatus")),
+			connect.WithClientOptions(opts...),
+		),
+		streamRunSandboxLogs: connect.NewClient[v1.StreamRunSandboxLogsRequest, v1.StreamRunSandboxLogsResponse](
+			httpClient,
+			baseURL+ConvergeServiceStreamRunSandboxLogsProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("StreamRunSandboxLogs")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -671,6 +691,8 @@ type convergeServiceClient struct {
 	applyRepoAutonomyAction    *connect.Client[v1.ApplyRepoAutonomyActionRequest, v1.ApplyRepoAutonomyActionResponse]
 	getCompliancePosture       *connect.Client[v1.GetCompliancePostureRequest, v1.GetCompliancePostureResponse]
 	exportComplianceProof      *connect.Client[v1.ExportComplianceProofRequest, v1.ExportComplianceProofResponse]
+	getRunSandboxStatus        *connect.Client[v1.GetRunSandboxStatusRequest, v1.GetRunSandboxStatusResponse]
+	streamRunSandboxLogs       *connect.Client[v1.StreamRunSandboxLogsRequest, v1.StreamRunSandboxLogsResponse]
 }
 
 // SubmitWorkOrder calls converge.v1.ConvergeService.SubmitWorkOrder.
@@ -953,6 +975,16 @@ func (c *convergeServiceClient) ExportComplianceProof(ctx context.Context, req *
 	return c.exportComplianceProof.CallUnary(ctx, req)
 }
 
+// GetRunSandboxStatus calls converge.v1.ConvergeService.GetRunSandboxStatus.
+func (c *convergeServiceClient) GetRunSandboxStatus(ctx context.Context, req *connect.Request[v1.GetRunSandboxStatusRequest]) (*connect.Response[v1.GetRunSandboxStatusResponse], error) {
+	return c.getRunSandboxStatus.CallUnary(ctx, req)
+}
+
+// StreamRunSandboxLogs calls converge.v1.ConvergeService.StreamRunSandboxLogs.
+func (c *convergeServiceClient) StreamRunSandboxLogs(ctx context.Context, req *connect.Request[v1.StreamRunSandboxLogsRequest]) (*connect.ServerStreamForClient[v1.StreamRunSandboxLogsResponse], error) {
+	return c.streamRunSandboxLogs.CallServerStream(ctx, req)
+}
+
 // ConvergeServiceHandler is an implementation of the converge.v1.ConvergeService service.
 type ConvergeServiceHandler interface {
 	SubmitWorkOrder(context.Context, *connect.Request[v1.SubmitWorkOrderRequest]) (*connect.Response[v1.SubmitWorkOrderResponse], error)
@@ -1011,6 +1043,8 @@ type ConvergeServiceHandler interface {
 	ApplyRepoAutonomyAction(context.Context, *connect.Request[v1.ApplyRepoAutonomyActionRequest]) (*connect.Response[v1.ApplyRepoAutonomyActionResponse], error)
 	GetCompliancePosture(context.Context, *connect.Request[v1.GetCompliancePostureRequest]) (*connect.Response[v1.GetCompliancePostureResponse], error)
 	ExportComplianceProof(context.Context, *connect.Request[v1.ExportComplianceProofRequest]) (*connect.Response[v1.ExportComplianceProofResponse], error)
+	GetRunSandboxStatus(context.Context, *connect.Request[v1.GetRunSandboxStatusRequest]) (*connect.Response[v1.GetRunSandboxStatusResponse], error)
+	StreamRunSandboxLogs(context.Context, *connect.Request[v1.StreamRunSandboxLogsRequest], *connect.ServerStream[v1.StreamRunSandboxLogsResponse]) error
 }
 
 // NewConvergeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -1356,6 +1390,18 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("ExportComplianceProof")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceGetRunSandboxStatusHandler := connect.NewUnaryHandler(
+		ConvergeServiceGetRunSandboxStatusProcedure,
+		svc.GetRunSandboxStatus,
+		connect.WithSchema(convergeServiceMethods.ByName("GetRunSandboxStatus")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceStreamRunSandboxLogsHandler := connect.NewServerStreamHandler(
+		ConvergeServiceStreamRunSandboxLogsProcedure,
+		svc.StreamRunSandboxLogs,
+		connect.WithSchema(convergeServiceMethods.ByName("StreamRunSandboxLogs")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/converge.v1.ConvergeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConvergeServiceSubmitWorkOrderProcedure:
@@ -1470,6 +1516,10 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceGetCompliancePostureHandler.ServeHTTP(w, r)
 		case ConvergeServiceExportComplianceProofProcedure:
 			convergeServiceExportComplianceProofHandler.ServeHTTP(w, r)
+		case ConvergeServiceGetRunSandboxStatusProcedure:
+			convergeServiceGetRunSandboxStatusHandler.ServeHTTP(w, r)
+		case ConvergeServiceStreamRunSandboxLogsProcedure:
+			convergeServiceStreamRunSandboxLogsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1701,4 +1751,12 @@ func (UnimplementedConvergeServiceHandler) GetCompliancePosture(context.Context,
 
 func (UnimplementedConvergeServiceHandler) ExportComplianceProof(context.Context, *connect.Request[v1.ExportComplianceProofRequest]) (*connect.Response[v1.ExportComplianceProofResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ExportComplianceProof is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) GetRunSandboxStatus(context.Context, *connect.Request[v1.GetRunSandboxStatusRequest]) (*connect.Response[v1.GetRunSandboxStatusResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetRunSandboxStatus is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) StreamRunSandboxLogs(context.Context, *connect.Request[v1.StreamRunSandboxLogsRequest], *connect.ServerStream[v1.StreamRunSandboxLogsResponse]) error {
+	return connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.StreamRunSandboxLogs is not implemented"))
 }

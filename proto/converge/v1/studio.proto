@@ -560,3 +560,37 @@ message ExportComplianceProofResponse {
   string bundle_sha256 = 9;
   string bundle_json = 10;
 }
+
+message GetRunSandboxStatusRequest {
+  string workflow_id = 1;
+}
+
+message GetRunSandboxStatusResponse {
+  string workflow_id = 1;
+  string run_id = 2;
+  string sandbox_name = 3;
+  string namespace = 4;
+  string phase = 5;
+  int32 attempt = 6;
+  int32 iteration = 7;
+  string pool_ref = 8;
+  int64 cost_cents_usd = 9;
+  google.protobuf.Timestamp started_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+  bool active = 12;
+  string summary = 13;
+}
+
+message StreamRunSandboxLogsRequest {
+  string workflow_id = 1;
+  int32 tail_lines = 2;
+  bool follow = 3;
+}
+
+message StreamRunSandboxLogsResponse {
+  string line = 1;
+  google.protobuf.Timestamp timestamp = 2;
+  string stream = 3;
+  bool heartbeat = 4;
+  bool truncated = 5;
+}

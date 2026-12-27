@@ -167,6 +167,7 @@ type Config struct {
 	LeaseLister         LeaseLister
 	CatalogLister       CatalogLister
 	ReadinessProvider   ReadinessProvider
+	SandboxObserver     SandboxObserver
 	MissionController             MissionController
 	MissionIndex                  index.MissionIndex
 	MissionStream                 index.MissionStreamBroker
