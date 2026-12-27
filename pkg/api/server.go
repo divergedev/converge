@@ -1190,6 +1190,8 @@ func (s *Server) dispatchFleet(ctx context.Context, in workflows.FleetRolloutInp
 	if hits, dlpErr := s.checkDLPWorkOrder(ctx, in.Order); dlpErr != nil || len(hits) > 0 {
 		return "", "", connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dlp_violation: %s", strings.Join(hits, ",")))
 	}
+	// TaskQueues is deployment-owned; strip caller-supplied overrides so the controller sets them.
+	in.TaskQueues = workflows.TaskQueues{}
 	run, err := s.cfg.Controller.StartFleetRollout(ctx, in)
 	if err != nil {
 		return "", "", connect.NewError(connect.CodeInternal, err)
