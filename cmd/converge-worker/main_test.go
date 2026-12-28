@@ -497,3 +497,23 @@ func TestInitTokenVault_FromEnv(t *testing.T) {
 		t.Fatalf("expected v2 envelope sealed with k2, got err=%v blob=%x", err, k2Blob.EncryptedBlob)
 	}
 }
+
+func TestWorkerRun_GatewaySignerValidateOnly(t *testing.T) {
+	t.Setenv("CONVERGE_GATEWAY_SIGNER", "")
+	t.Setenv("GATEWAY_SIGNER_UPSTREAM_URL", "http://auth.internal:8080")
+	t.Setenv("GATEWAY_HMAC_SECRET", "test-hmac-secret")
+
+	if err := run(context.Background(), []string{"--gateway-signer", "--validate-only"}); err != nil {
+		t.Fatalf("expected --gateway-signer --validate-only to succeed without binding sockets, got %v", err)
+	}
+
+	t.Setenv("CONVERGE_GATEWAY_SIGNER", "true")
+	if err := run(context.Background(), []string{"--validate-only"}); err != nil {
+		t.Fatalf("expected CONVERGE_GATEWAY_SIGNER=true --validate-only to succeed, got %v", err)
+	}
+
+	t.Setenv("GATEWAY_SIGNER_UPSTREAM_URL", "")
+	if err := run(context.Background(), []string{"--gateway-signer", "--validate-only"}); err == nil {
+		t.Fatal("expected error when GATEWAY_SIGNER_UPSTREAM_URL is missing")
+	}
+}

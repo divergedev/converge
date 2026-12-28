@@ -106,6 +106,7 @@ type WorkerConfig struct {
 	JanitorInterval             time.Duration
 	JanitorMaxAge               time.Duration
 	JanitorScheduleID           string
+	GatewaySigner               bool
 	ValidateOnly                bool
 }
 
@@ -182,6 +183,7 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.DurationVar(&cfg.JanitorInterval, "janitor-interval", 0, "Optional recurring interval to auto-bootstrap JanitorWorkflow Temporal schedule (e.g. 6h)")
 	fs.DurationVar(&cfg.JanitorMaxAge, "janitor-max-age", 24*time.Hour, "Maximum artifact/CR age used by auto-bootstrapped JanitorWorkflow schedule")
 	fs.StringVar(&cfg.JanitorScheduleID, "janitor-schedule-id", "converge-janitor", "Temporal schedule ID for auto-bootstrapped JanitorWorkflow")
+	fs.BoolVar(&cfg.GatewaySigner, "gateway-signer", false, "Run standalone fail-closed HMAC gateway signing proxy for ext_authz and exit without Temporal")
 	fs.BoolVar(&cfg.ValidateOnly, "validate-only", false, "Validate configuration and exit without connecting to Temporal")
 	if err := fs.Parse(args); err != nil {
 		return WorkerConfig{}, err
@@ -301,6 +303,26 @@ func run(ctx context.Context, args []string) error {
 	cfg, err := ParseFlags(args)
 	if err != nil {
 		return err
+	}
+	if cfg.GatewaySigner || strings.EqualFold(strings.TrimSpace(os.Getenv("CONVERGE_GATEWAY_SIGNER")), "true") {
+		secret := strings.TrimSpace(cfg.GatewayHMACSecret)
+		if secret == "" {
+			secret = strings.TrimSpace(os.Getenv("GATEWAY_HMAC_SECRET"))
+		}
+		if secret == "" {
+			secret = strings.TrimSpace(os.Getenv("CONVERGE_GATEWAY_HMAC_SECRET"))
+		}
+		signerCfg := auth.GatewaySignerServerConfig{
+			ListenAddr:     os.Getenv("GATEWAY_SIGNER_LISTEN_ADDR"),
+			HealthAddr:     os.Getenv("GATEWAY_SIGNER_HEALTH_ADDR"),
+			UpstreamURL:    os.Getenv("GATEWAY_SIGNER_UPSTREAM_URL"),
+			HMACSecret:     secret,
+			HMACSecretFile: os.Getenv("GATEWAY_HMAC_SECRET_FILE"),
+		}
+		if cfg.ValidateOnly {
+			return auth.ValidateGatewaySignerServerConfig(signerCfg)
+		}
+		return auth.RunGatewaySignerServer(ctx, signerCfg)
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -428,9 +450,9 @@ func run(ctx context.Context, args []string) error {
 		Stream:        streamBroker,
 		MissionIndex:  missionIdx,
 		MissionStream: missionStream,
-		Janitor:      janitorSweeper,
-		LeaseEnsurer: cvClient,
-		Residency:    residencyCfg,
+		Janitor:       janitorSweeper,
+		LeaseEnsurer:  cvClient,
+		Residency:     residencyCfg,
 		OnAudit: func(rec activities.AuditRecord) {
 			metricsReg.IncRunOutcome(rec.Outcome)
 			if notePoster != nil {
