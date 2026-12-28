@@ -138,7 +138,7 @@ func classifyContextSource(relPath string) string {
 		return "skill"
 	case strings.HasPrefix(lower, "rules/"):
 		return "rule"
-	case strings.HasPrefix(lower, "openwiki/"):
+	case strings.HasPrefix(lower, "wiki/"):
 		return "wiki"
 	case strings.HasPrefix(lower, "graph-"):
 		return "graph"

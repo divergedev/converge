@@ -159,7 +159,7 @@ func TestBuildContextManifestAndOnManifestCallback(t *testing.T) {
 			Files: []converge.ContextFile{
 				{RelPath: "skills/testing/SKILL.md", Data: []byte("---\nname: testing\n---\n")},
 				{RelPath: "rules/style/slog.md", Data: []byte("# Use slog\n")},
-				{RelPath: "openwiki/index.md", Data: []byte("# Wiki\n")},
+				{RelPath: "wiki/index.md", Data: []byte("# Wiki\n")},
 				{RelPath: "graph-summary.md", Data: []byte("# Graph\n")},
 				{RelPath: "proto/service.proto", Data: []byte("syntax = \"proto3\";\n")},
 				{RelPath: "notes.txt", Data: []byte("misc")},
@@ -196,7 +196,7 @@ func TestBuildContextManifestAndOnManifestCallback(t *testing.T) {
 		".converge-context/README.md":               "context",
 		".converge-context/graph-summary.md":        "graph",
 		".converge-context/notes.txt":               "context",
-		".converge-context/openwiki/index.md":       "wiki",
+		".converge-context/wiki/index.md":           "wiki",
 		".converge-context/proto/service.proto":     "proto",
 		".converge-context/rules/style/slog.md":     "rule",
 		".converge-context/skills/testing/SKILL.md": "skill",

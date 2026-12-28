@@ -20,7 +20,7 @@ func TestIngestUntrustedFraming(t *testing.T) {
 			ID:             "uploads",
 			Kind:           SourceUpload,
 			AllowedTeams:   []string{"platform"},
-			AllowedTenants: []string{"hosp-a"},
+			AllowedTenants: []string{"tenant-a"},
 			AllowedRegions: []string{"us-central1"},
 			ReadOnly:       true,
 		},
@@ -34,11 +34,11 @@ func TestIngestUntrustedFraming(t *testing.T) {
 		Title:          "Dependency upgrade spec",
 		Content:        rawInjection,
 		Team:           "platform",
-		TenantID:       "hosp-a",
+		TenantID:       "tenant-a",
 		DataRegion:     "us-central1",
 		Classification: Tier1ZeroPHI,
 		Principal:      auth.Principal{ID: "alice@example.com"},
-		ReadScope:      auth.ReadScope{ReadableTeams: []string{"platform"}, ReadableTenants: []string{"hosp-a"}, AllowedRegions: []string{"us-central1"}},
+		ReadScope:      auth.ReadScope{ReadableTeams: []string{"platform"}, ReadableTenants: []string{"tenant-a"}, AllowedRegions: []string{"us-central1"}},
 	})
 	if err != nil {
 		t.Fatalf("Fetch failed: %v", err)
@@ -76,7 +76,7 @@ func TestConnectorAllowlistRejectsUnlistedOrCrossTenant(t *testing.T) {
 			Kind:           SourceAPIContract,
 			Host:           "127.0.0.1",
 			AllowedTeams:   []string{"platform"},
-			AllowedTenants: []string{"hosp-a"},
+			AllowedTenants: []string{"tenant-a"},
 			AllowedRegions: []string{"us-central1"},
 			ReadOnly:       true,
 		},
@@ -88,10 +88,10 @@ func TestConnectorAllowlistRejectsUnlistedOrCrossTenant(t *testing.T) {
 		Kind:       SourceAPIContract,
 		URL:        srv.URL + "/spec.yaml",
 		Team:       "platform",
-		TenantID:   "hosp-a",
+		TenantID:   "tenant-a",
 		DataRegion: "us-central1",
 		Principal:  auth.Principal{ID: "alice"},
-		ReadScope:  auth.ReadScope{ReadableTeams: []string{"platform"}, ReadableTenants: []string{"hosp-a"}, AllowedRegions: []string{"us-central1"}},
+		ReadScope:  auth.ReadScope{ReadableTeams: []string{"platform"}, ReadableTenants: []string{"tenant-a"}, AllowedRegions: []string{"us-central1"}},
 	}
 
 	if _, err := broker.Fetch(ctx, baseReq); err != nil {
@@ -100,9 +100,9 @@ func TestConnectorAllowlistRejectsUnlistedOrCrossTenant(t *testing.T) {
 
 	// Cross-tenant denied.
 	crossTenant := baseReq
-	crossTenant.TenantID = "hosp-b"
+	crossTenant.TenantID = "tenant-b"
 	if _, err := broker.Fetch(ctx, crossTenant); !errors.Is(err, ErrAllowlistDenied) {
-		t.Fatalf("expected ErrAllowlistDenied for hosp-b, got %v", err)
+		t.Fatalf("expected ErrAllowlistDenied for tenant-b, got %v", err)
 	}
 
 	// Wrong region denied.
@@ -128,7 +128,7 @@ func TestConnectorAllowlistRejectsUnlistedOrCrossTenant(t *testing.T) {
 
 	// Default APIContractConnector blocks localhost/private IPs via SSRF guard.
 	strictBroker := NewReadBroker([]AllowlistRule{
-		{ID: "contracts", Kind: SourceAPIContract, Host: "127.0.0.1", AllowedTeams: []string{"platform"}, AllowedTenants: []string{"hosp-a"}, AllowedRegions: []string{"us-central1"}},
+		{ID: "contracts", Kind: SourceAPIContract, Host: "127.0.0.1", AllowedTeams: []string{"platform"}, AllowedTenants: []string{"tenant-a"}, AllowedRegions: []string{"us-central1"}},
 	}, &APIContractConnector{})
 	if _, err := strictBroker.Fetch(ctx, baseReq); err == nil || !strings.Contains(err.Error(), "blocked private") {
 		t.Fatalf("expected SSRF private-IP block, got %v", err)

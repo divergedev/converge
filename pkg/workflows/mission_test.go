@@ -215,7 +215,7 @@ func TestMissionWorkflow_LifecycleGatesSteerAndConvergence(t *testing.T) {
 		Priority:      converge.PriorityP1Fleet,
 		DataRegion:    "us-central1",
 		Team:          "platform",
-		TenantID:      "hosp-a",
+		TenantID:      "tenant-a",
 		Visibility:    "team_scoped",
 		TargetRepos:   []string{"github.com/org/api"},
 		CreatedBy:     "alice@example.com",

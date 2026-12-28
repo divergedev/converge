@@ -867,7 +867,7 @@ func TestRepoTaskWorkflow_ProjectsRunIndexAndRoutesTaskQueues(t *testing.T) {
 		Order: converge.WorkOrder{
 			RunID:         "run-idx-1",
 			Team:          "platform",
-			TenantID:      "hosp-a",
+			TenantID:      "tenant-a",
 			Environment:   "prod",
 			DataRegion:    "us-central1",
 			MissionID:     "mission-9",
@@ -908,7 +908,7 @@ func TestRepoTaskWorkflow_ProjectsRunIndexAndRoutesTaskQueues(t *testing.T) {
 		t.Fatalf("expected 1 projected run for mission-9, got total=%d err=%v", page.TotalCount, err)
 	}
 	rec := page.Runs[0]
-	if rec.State != "ESCALATED" || rec.DataRegion != "us-central1" || rec.TenantID != "hosp-a" || rec.IntentSummarySHA256 == "" {
+	if rec.State != "ESCALATED" || rec.DataRegion != "us-central1" || rec.TenantID != "tenant-a" || rec.IntentSummarySHA256 == "" {
 		t.Fatalf("unexpected projected run record: %+v", rec)
 	}
 	evs, err := store.ListRunEvents(context.Background(), scope, rec.WorkflowID, 0, 50)

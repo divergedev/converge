@@ -137,20 +137,20 @@ func runStoreConformanceTests(t *testing.T, newStore func(t *testing.T) RunIndex
 
 		runs := []RunRecord{
 			{
-				WorkflowID: "wf-hosp-a", RunID: "r1", DataRegion: "us-central1",
-				Team: "platform", TenantID: "hosp-a", RepoPath: "github.com/org/a",
+				WorkflowID: "wf-tenant-a", RunID: "r1", DataRegion: "us-central1",
+				Team: "platform", TenantID: "tenant-a", RepoPath: "github.com/org/a",
 				Visibility: auth.VisibilityTeamScoped, State: "ESCALATED", WaitingOn: "eng",
 				SpendCentsUSD: 100, Attempts: 1, StateVersion: 1, UpdatedAt: now,
 			},
 			{
-				WorkflowID: "wf-hosp-b", RunID: "r2", DataRegion: "us-central1",
-				Team: "platform", TenantID: "hosp-b", RepoPath: "github.com/org/b",
+				WorkflowID: "wf-tenant-b", RunID: "r2", DataRegion: "us-central1",
+				Team: "platform", TenantID: "tenant-b", RepoPath: "github.com/org/b",
 				Visibility: auth.VisibilityOrgWide, State: "ESCALATED", WaitingOn: "eng",
 				SpendCentsUSD: 999, Attempts: 4, StateVersion: 1, UpdatedAt: now,
 			},
 			{
 				WorkflowID: "wf-eu", RunID: "r3", DataRegion: "eu-west1",
-				Team: "platform", TenantID: "hosp-a", RepoPath: "github.com/org/eu",
+				Team: "platform", TenantID: "tenant-a", RepoPath: "github.com/org/eu",
 				Visibility: auth.VisibilityOrgWide, State: "RUNNING",
 				SpendCentsUSD: 50, Attempts: 1, StateVersion: 1, UpdatedAt: now,
 			},
@@ -178,11 +178,11 @@ func runStoreConformanceTests(t *testing.T, newStore func(t *testing.T) RunIndex
 
 		hospAScope := auth.ReadScope{
 			ReadableTeams:   []string{"platform"},
-			ReadableTenants: []string{"hosp-a"},
+			ReadableTenants: []string{"tenant-a"},
 			AllowedRegions:  []string{"us-central1"},
 		}
 
-		// Should see wf-hosp-a and wf-org; MUST NOT see hosp-b, eu-west1, or restricted.
+		// Should see wf-tenant-a and wf-org; MUST NOT see tenant-b, eu-west1, or restricted.
 		page, err := store.ListRuns(ctx, hospAScope, ListRunsFilter{})
 		if err != nil {
 			t.Fatalf("ListRuns: %v", err)
@@ -190,7 +190,7 @@ func runStoreConformanceTests(t *testing.T, newStore func(t *testing.T) RunIndex
 		if page.TotalCount != 2 {
 			t.Fatalf("expected 2 scoped runs, got %d (%+v)", page.TotalCount, page.Runs)
 		}
-		for _, deniedID := range []string{"wf-hosp-b", "wf-eu", "wf-restricted"} {
+		for _, deniedID := range []string{"wf-tenant-b", "wf-eu", "wf-restricted"} {
 			if _, err := store.GetRun(ctx, hospAScope, deniedID); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("GetRun(%s) expected ErrNotFound, got %v", deniedID, err)
 			}
@@ -206,8 +206,8 @@ func runStoreConformanceTests(t *testing.T, newStore func(t *testing.T) RunIndex
 		if err != nil {
 			t.Fatalf("ListActionInbox: %v", err)
 		}
-		if len(inbox) != 1 || inbox[0].Run.WorkflowID != "wf-hosp-a" {
-			t.Fatalf("expected only wf-hosp-a in inbox, got %+v", inbox)
+		if len(inbox) != 1 || inbox[0].Run.WorkflowID != "wf-tenant-a" {
+			t.Fatalf("expected only wf-tenant-a in inbox, got %+v", inbox)
 		}
 
 		summary, err := store.GetFactorySummary(ctx, hospAScope, time.Hour)
@@ -352,7 +352,7 @@ func TestSQLiteRedactsMissionTables(t *testing.T) {
 	nowStr := formatSQLiteTime(time.Now().UTC())
 	stmts := []string{
 		`INSERT INTO missions (mission_id, data_region, team, environment, tenant_id, visibility, lane, state, tier, priority, title, target_repos, created_by, created_at, updated_at)
-		 VALUES ('m-1', 'us-central1', 'platform', 'prod', 'hosp-a', 'team_scoped', 'ticket', 'DRAFT', 'tier_1_scoped', 'p1_fleet', 'Secret HIPAA title', '["org/a"]', 'alice', '` + nowStr + `', '` + nowStr + `')`,
+		 VALUES ('m-1', 'us-central1', 'platform', 'prod', 'tenant-a', 'team_scoped', 'ticket', 'DRAFT', 'tier_1_scoped', 'p1_fleet', 'Secret HIPAA title', '["org/a"]', 'alice', '` + nowStr + `', '` + nowStr + `')`,
 		`INSERT INTO mission_sources (id, mission_id, kind, canonical_uri, external_revision, content_sha256, title, sanitized_summary, fetched_by, fetched_at)
 		 VALUES ('src-1', 'm-1', 'doc', 'https://docs.example/1', 'v1', 'sha-src', 'Source Title', 'Raw PHI summary', 'alice', '` + nowStr + `')`,
 		`INSERT INTO mission_spec_versions (mission_id, version, spec_sha256, spec_json, author_actor)
@@ -369,12 +369,12 @@ func TestSQLiteRedactsMissionTables(t *testing.T) {
 	}
 
 	// Cross-tenant redaction attempt must return ErrNotFound.
-	wrongScope := auth.ReadScope{ReadableTeams: []string{"platform"}, ReadableTenants: []string{"hosp-b"}, AllowedRegions: []string{"us-central1"}}
+	wrongScope := auth.ReadScope{ReadableTeams: []string{"platform"}, ReadableTenants: []string{"tenant-b"}, AllowedRegions: []string{"us-central1"}}
 	if _, err := s.RedactMissionContent(ctx, wrongScope, "m-1", "bob", "cross-tenant"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for wrong tenant, got %v", err)
 	}
 
-	scope := auth.ReadScope{ReadableTeams: []string{"platform"}, ReadableTenants: []string{"hosp-a"}, AllowedRegions: []string{"us-central1"}}
+	scope := auth.ReadScope{ReadableTeams: []string{"platform"}, ReadableTenants: []string{"tenant-a"}, AllowedRegions: []string{"us-central1"}}
 	res, err := s.RedactMissionContent(ctx, scope, "m-1", "alice", "cleanup")
 	if err != nil || !res.Redacted || res.RowsAffected != 5 {
 		t.Fatalf("unexpected redact result: %+v err=%v", res, err)
@@ -412,14 +412,14 @@ func TestPostgresQueryBuilders(t *testing.T) {
 	scope := auth.ReadScope{
 		GlobalRead:      false,
 		ReadableTeams:   []string{"platform"},
-		ReadableTenants: []string{"hosp-a"},
+		ReadableTenants: []string{"tenant-a"},
 		AllowedRegions:  []string{"us-central1"},
 	}
 	getSQL, getArgs := BuildPostgresGetRunQuery(scope, "wf-42")
 	if !strings.Contains(getSQL, "LOWER(data_region) IN ($1)") || !strings.Contains(getSQL, "LOWER(TRIM(tenant_id)) IN ($2)") || !strings.Contains(getSQL, "LOWER(team) IN ($5)") || !strings.Contains(getSQL, "workflow_id = $7") {
 		t.Fatalf("unexpected GetRun SQL: %s (args=%v)", getSQL, getArgs)
 	}
-	if len(getArgs) != 7 || getArgs[0] != "us-central1" || getArgs[1] != "hosp-a" || getArgs[6] != "wf-42" {
+	if len(getArgs) != 7 || getArgs[0] != "us-central1" || getArgs[1] != "tenant-a" || getArgs[6] != "wf-42" {
 		t.Fatalf("unexpected GetRun args: %#v", getArgs)
 	}
 
@@ -749,7 +749,7 @@ func TestSQLiteMissionConformance(t *testing.T) {
 func TestPostgresMissionQueryBuilderAndMissionStream(t *testing.T) {
 	scope := auth.ReadScope{
 		ReadableTeams:   []string{"platform"},
-		ReadableTenants: []string{"hosp-a"},
+		ReadableTenants: []string{"tenant-a"},
 		AllowedRegions:  []string{"us-central1"},
 	}
 	where, args, nextArg := BuildListMissionsWhere(DialectPostgres, scope, ListMissionsFilter{
@@ -1045,7 +1045,7 @@ func runIndexHardeningTests(t *testing.T, newStore func(t *testing.T) interface 
 			MissionID:        "m-red",
 			DataRegion:       "US-Central1",
 			Team:             "Platform",
-			TenantID:         "Hosp-A",
+			TenantID:         "Tenant-A",
 			Visibility:       auth.VisibilityTeamScoped,
 			Title:            "Sensitive title",
 			ContentExpiresAt: &exp,
@@ -1059,7 +1059,7 @@ func runIndexHardeningTests(t *testing.T, newStore func(t *testing.T) interface 
 			MissionID:  "m-red",
 			DataRegion: "US-Central1",
 			Team:       "Platform",
-			TenantID:   "Hosp-A",
+			TenantID:   "Tenant-A",
 			Visibility: auth.VisibilityTeamScoped,
 			Title:      "Sensitive title updated",
 			CreatedAt:  now,
@@ -1070,7 +1070,7 @@ func runIndexHardeningTests(t *testing.T, newStore func(t *testing.T) interface 
 		// Case-insensitive ReadScope must match mixed-case Team/TenantID/DataRegion.
 		ciScope := auth.ReadScope{
 			ReadableTeams:   []string{"platform"},
-			ReadableTenants: []string{"hosp-a"},
+			ReadableTenants: []string{"tenant-a"},
 			AllowedRegions:  []string{"us-central1"},
 		}
 		gotM, err := s.GetMission(ctx, ciScope, "m-red")
@@ -1087,7 +1087,7 @@ func runIndexHardeningTests(t *testing.T, newStore func(t *testing.T) interface 
 			MissionID:  "m-red",
 			DataRegion: "us-central1",
 			Team:       "platform",
-			TenantID:   "hosp-a",
+			TenantID:   "tenant-a",
 			Visibility: auth.VisibilityTeamScoped,
 			State:      "FAILED",
 			ReasonCode: "secret_reason_text",
@@ -1430,8 +1430,8 @@ func TestScopeAllowsAndSQLite_RestrictedExplicitTenantGrant(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Second)
 	for _, r := range []RunRecord{
-		{WorkflowID: "wf-tenant-a-restricted", RunID: "r1", DataRegion: "us", Team: "platform", TenantID: "hosp-a", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now},
-		{WorkflowID: "wf-tenant-b-restricted", RunID: "r2", DataRegion: "us", Team: "platform", TenantID: "hosp-b", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now},
+		{WorkflowID: "wf-tenant-a-restricted", RunID: "r1", DataRegion: "us", Team: "platform", TenantID: "tenant-a", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now},
+		{WorkflowID: "wf-tenant-b-restricted", RunID: "r2", DataRegion: "us", Team: "platform", TenantID: "tenant-b", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now},
 		{WorkflowID: "wf-notenant-restricted", RunID: "r3", DataRegion: "us", Team: "platform", TenantID: "", Visibility: auth.VisibilityRestricted, State: "RUNNING", UpdatedAt: now},
 	} {
 		if err := store.UpsertRun(ctx, r); err != nil {
@@ -1442,7 +1442,7 @@ func TestScopeAllowsAndSQLite_RestrictedExplicitTenantGrant(t *testing.T) {
 	scope := auth.ReadScope{
 		GlobalRead:      false,
 		ReadableTeams:   []string{"*"},
-		ReadableTenants: []string{"hosp-a"},
+		ReadableTenants: []string{"tenant-a"},
 		AllowedRegions:  []string{"us"},
 	}
 	page, err := store.ListRuns(ctx, scope, ListRunsFilter{})
@@ -1452,10 +1452,10 @@ func TestScopeAllowsAndSQLite_RestrictedExplicitTenantGrant(t *testing.T) {
 	if len(page.Runs) != 1 || page.Runs[0].WorkflowID != "wf-tenant-a-restricted" {
 		t.Fatalf("expected only wf-tenant-a-restricted, got %+v", page.Runs)
 	}
-	if !ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "hosp-a", Visibility: auth.VisibilityRestricted}) {
+	if !ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "tenant-a", Visibility: auth.VisibilityRestricted}) {
 		t.Fatal("expected ScopeAllows true for explicit tenant grant on restricted record")
 	}
-	if ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "hosp-b", Visibility: auth.VisibilityRestricted}) {
+	if ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "tenant-b", Visibility: auth.VisibilityRestricted}) {
 		t.Fatal("expected ScopeAllows false for ungranted tenant restricted record")
 	}
 	if ScopeAllows(scope, RunRecord{DataRegion: "us", Team: "platform", TenantID: "", Visibility: auth.VisibilityRestricted}) {
@@ -1490,20 +1490,20 @@ func TestScopeAllowsAndSQLite_RestrictedExplicitTenantGrant(t *testing.T) {
 	// NonRestrictedTenants grants access to non-restricted records in that tenant while denying restricted ones.
 	if err := store.UpsertRun(ctx, RunRecord{
 		WorkflowID: "wf-tenant-a-nonrestricted", RunID: "r5", DataRegion: "us",
-		Team: "payments", TenantID: "hosp-a", Visibility: auth.VisibilityTeamScoped, State: "RUNNING", UpdatedAt: now,
+		Team: "payments", TenantID: "tenant-a", Visibility: auth.VisibilityTeamScoped, State: "RUNNING", UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.UpsertRun(ctx, RunRecord{
 		WorkflowID: "wf-tenant-b-nonrestricted", RunID: "r6", DataRegion: "us",
-		Team: "payments", TenantID: "hosp-b", Visibility: auth.VisibilityTeamScoped, State: "RUNNING", UpdatedAt: now,
+		Team: "payments", TenantID: "tenant-b", Visibility: auth.VisibilityTeamScoped, State: "RUNNING", UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	nrScope := auth.ReadScope{
 		GlobalRead:           false,
 		ReadableTeams:        []string{"*"},
-		NonRestrictedTenants: []string{"hosp-a"},
+		NonRestrictedTenants: []string{"tenant-a"},
 		AllowedRegions:       []string{"us"},
 	}
 	nrPage, err := store.ListRuns(ctx, nrScope, ListRunsFilter{})
@@ -1513,13 +1513,13 @@ func TestScopeAllowsAndSQLite_RestrictedExplicitTenantGrant(t *testing.T) {
 	if len(nrPage.Runs) != 1 || nrPage.Runs[0].WorkflowID != "wf-tenant-a-nonrestricted" {
 		t.Fatalf("expected only wf-tenant-a-nonrestricted, got %+v", nrPage.Runs)
 	}
-	if !ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "hosp-a", Visibility: auth.VisibilityTeamScoped}) {
-		t.Fatal("expected ScopeAllows true for non-restricted hosp-a under NonRestrictedTenants")
+	if !ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "tenant-a", Visibility: auth.VisibilityTeamScoped}) {
+		t.Fatal("expected ScopeAllows true for non-restricted tenant-a under NonRestrictedTenants")
 	}
-	if ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "hosp-a", Visibility: auth.VisibilityRestricted}) {
-		t.Fatal("expected ScopeAllows false for restricted hosp-a under NonRestrictedTenants only")
+	if ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "tenant-a", Visibility: auth.VisibilityRestricted}) {
+		t.Fatal("expected ScopeAllows false for restricted tenant-a under NonRestrictedTenants only")
 	}
-	if ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "hosp-b", Visibility: auth.VisibilityTeamScoped}) {
-		t.Fatal("expected ScopeAllows false for ungranted hosp-b")
+	if ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "tenant-b", Visibility: auth.VisibilityTeamScoped}) {
+		t.Fatal("expected ScopeAllows false for ungranted tenant-b")
 	}
 }
