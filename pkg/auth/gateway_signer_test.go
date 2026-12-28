@@ -52,6 +52,9 @@ func TestGatewaySigningProxy_RoundTripAndTamperDetection(t *testing.T) {
 	if gotSig := rec.Header().Get("X-Converge-Proxy-Signature"); !strings.HasPrefix(gotSig, "sha256=") {
 		t.Fatalf("unexpected signature header: %q", gotSig)
 	}
+	if gotCC := rec.Header().Get("Cache-Control"); gotCC != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store on signed identity response, got %q", gotCC)
+	}
 
 	gwAuth, err := NewGatewayHeaderAuthenticator(GatewayHeaderConfig{
 		HMACSecret: secret,
@@ -348,5 +351,179 @@ func TestGatewaySigningProxy_ConfigValidation(t *testing.T) {
 				t.Fatalf("expected validation error for %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestGatewaySigningProxy_ConnectionNominatedHeadersNotRestored(t *testing.T) {
+	t.Parallel()
+	const secret = "test-gateway-hmac-secret-value"
+
+	var gotHeaders http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	proxy, err := NewGatewaySigningProxy(GatewaySigningProxyConfig{
+		UpstreamURL: upstream.URL,
+		HMACSecret:  secret,
+	})
+	if err != nil {
+		t.Fatalf("NewGatewaySigningProxy: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://signer.internal/auth", nil)
+	req.Header.Set("Connection", "X-Forwarded-Host, X-Auth-Request-Redirect")
+	req.Header.Set("X-Forwarded-Host", "evil.example.com")
+	req.Header.Set("X-Auth-Request-Redirect", "https://evil.example.com/steal")
+	req.Header.Set("X-Forwarded-Proto", "https")
+
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if got := gotHeaders.Get("X-Forwarded-Host"); got != "" {
+		t.Fatalf("expected Connection-nominated X-Forwarded-Host stripped, got %q", got)
+	}
+	if got := gotHeaders.Get("X-Auth-Request-Redirect"); got != "" {
+		t.Fatalf("expected Connection-nominated X-Auth-Request-Redirect stripped, got %q", got)
+	}
+	if got := gotHeaders.Get("X-Forwarded-Proto"); got != "https" {
+		t.Fatalf("expected non-nominated X-Forwarded-Proto preserved, got %q", got)
+	}
+}
+
+func TestGatewaySigningProxy_SameSizeSameMtimeRotationAndUnreadableFile(t *testing.T) {
+	t.Parallel()
+	secretPath := filepath.Join(t.TempDir(), "hmac-secret")
+	if err := os.WriteFile(secretPath, []byte("secret-aaaa\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origInfo, err := os.Stat(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origMod := origInfo.ModTime()
+
+	provider, err := NewFileSecretProvider(secretPath, 1*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewFileSecretProvider: %v", err)
+	}
+
+	now := time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Auth-Request-Email", "alice@example.com")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	proxy, err := NewGatewaySigningProxy(GatewaySigningProxyConfig{
+		UpstreamURL:    upstream.URL,
+		SecretProvider: provider,
+		Now:            func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewGatewaySigningProxy: %v", err)
+	}
+
+	// Replace with equal-length secret and identical mtime.
+	time.Sleep(5 * time.Millisecond)
+	if err := os.WriteFile(secretPath, []byte("secret-bbbb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(secretPath, origMod, origMod); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://signer.internal/auth", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 after same-size/same-mtime rotation, got %d", rec.Code)
+	}
+	gwNew, err := NewGatewayHeaderAuthenticator(GatewayHeaderConfig{
+		HMACSecret: "secret-bbbb",
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appReq := httptest.NewRequest(http.MethodGet, "https://app.example.com/", nil)
+	appReq.Header.Set("X-Auth-Request-Email", rec.Header().Get("X-Auth-Request-Email"))
+	appReq.Header.Set("X-Converge-Proxy-Timestamp", rec.Header().Get("X-Converge-Proxy-Timestamp"))
+	appReq.Header.Set("X-Converge-Proxy-Signature", rec.Header().Get("X-Converge-Proxy-Signature"))
+	if _, err := gwNew.Authenticate(context.Background(), appReq); err != nil {
+		t.Fatalf("expected rotated same-size/same-mtime secret to verify, got %v", err)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("skipping chmod 000 test as root")
+	}
+	t.Cleanup(func() { _ = os.Chmod(secretPath, 0o600) })
+	time.Sleep(5 * time.Millisecond)
+	if err := os.Chmod(secretPath, 0o000); err != nil {
+		t.Fatal(err)
+	}
+
+	recUnreadable := httptest.NewRecorder()
+	proxy.ServeHTTP(recUnreadable, httptest.NewRequest(http.MethodGet, "http://signer.internal/auth", nil))
+	if recUnreadable.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on unreadable secret file, got %d", recUnreadable.Code)
+	}
+}
+
+func TestGatewaySigningProxy_RequestTimeoutCancelsStalledBody(t *testing.T) {
+	t.Parallel()
+	done := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	}))
+	defer func() {
+		close(done)
+		upstream.Close()
+	}()
+
+	proxy, err := NewGatewaySigningProxy(GatewaySigningProxyConfig{
+		UpstreamURL:    upstream.URL,
+		HMACSecret:     "test-secret",
+		RequestTimeout: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewGatewaySigningProxy: %v", err)
+	}
+
+	start := time.Now()
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://signer.internal/slow", nil))
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("expected stalled body read to abort promptly via RequestTimeout, took %s", elapsed)
+	}
+}
+
+func TestValidateGatewaySignerServerConfig(t *testing.T) {
+	t.Parallel()
+	if err := ValidateGatewaySignerServerConfig(GatewaySignerServerConfig{
+		UpstreamURL: "http://auth.internal:8080",
+		HMACSecret:  "valid-secret",
+	}); err != nil {
+		t.Fatalf("expected valid signer config to pass, got %v", err)
+	}
+	if err := ValidateGatewaySignerServerConfig(GatewaySignerServerConfig{
+		HMACSecret: "valid-secret",
+	}); err == nil {
+		t.Fatal("expected error for missing upstream URL")
+	}
+	if err := ValidateGatewaySignerServerConfig(GatewaySignerServerConfig{
+		UpstreamURL: "http://auth.internal:8080",
+	}); err == nil {
+		t.Fatal("expected error for missing HMAC secret")
 	}
 }

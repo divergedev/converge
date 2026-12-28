@@ -312,13 +312,17 @@ func run(ctx context.Context, args []string) error {
 		if secret == "" {
 			secret = strings.TrimSpace(os.Getenv("CONVERGE_GATEWAY_HMAC_SECRET"))
 		}
-		return auth.RunGatewaySignerServer(ctx, auth.GatewaySignerServerConfig{
+		signerCfg := auth.GatewaySignerServerConfig{
 			ListenAddr:     os.Getenv("GATEWAY_SIGNER_LISTEN_ADDR"),
 			HealthAddr:     os.Getenv("GATEWAY_SIGNER_HEALTH_ADDR"),
 			UpstreamURL:    os.Getenv("GATEWAY_SIGNER_UPSTREAM_URL"),
 			HMACSecret:     secret,
 			HMACSecretFile: os.Getenv("GATEWAY_HMAC_SECRET_FILE"),
-		})
+		}
+		if cfg.ValidateOnly {
+			return auth.ValidateGatewaySignerServerConfig(signerCfg)
+		}
+		return auth.RunGatewaySignerServer(ctx, signerCfg)
 	}
 	if err := cfg.Validate(); err != nil {
 		return err

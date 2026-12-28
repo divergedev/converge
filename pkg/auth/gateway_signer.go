@@ -18,6 +18,8 @@ const (
 	defaultSignerListenAddr     = ":8080"
 	defaultSignerHealthAddr     = ":8081"
 	defaultSignerRespTimeout    = 10 * time.Second
+	defaultSignerReadTimeout    = 10 * time.Second
+	defaultSignerWriteTimeout   = 15 * time.Second
 	defaultHeaderPreferredUser  = "X-Auth-Request-Preferred-Username"
 )
 
@@ -48,7 +50,7 @@ func NewFileSecretProvider(path string, reloadInterval time.Duration) (SecretPro
 		reloadInterval = defaultSecretReloadInterval
 	}
 
-	raw, info, err := readSecretFile(cleanPath)
+	raw, err := readSecretFile(cleanPath)
 	if err != nil {
 		return nil, err
 	}
@@ -57,8 +59,6 @@ func NewFileSecretProvider(path string, reloadInterval time.Duration) (SecretPro
 		path:           cleanPath,
 		reloadInterval: reloadInterval,
 		secret:         raw,
-		modTime:        info.ModTime(),
-		size:           info.Size(),
 		lastChecked:    time.Now(),
 	}
 	return p.get, nil
@@ -70,8 +70,6 @@ type fileSecretProvider struct {
 
 	mu          sync.RWMutex
 	secret      string
-	modTime     time.Time
-	size        int64
 	lastChecked time.Time
 }
 
@@ -94,42 +92,26 @@ func (p *fileSecretProvider) get(context.Context) (string, error) {
 		return p.secret, nil
 	}
 
-	info, err := os.Stat(p.path)
-	if err != nil {
-		p.secret = ""
-		return "", fmt.Errorf("stat gateway signer secret file: %w", err)
-	}
-	if p.secret != "" && info.ModTime().Equal(p.modTime) && info.Size() == p.size {
-		p.lastChecked = now
-		return p.secret, nil
-	}
-
-	raw, newInfo, err := readSecretFile(p.path)
+	raw, err := readSecretFile(p.path)
 	if err != nil {
 		p.secret = ""
 		return "", err
 	}
 	p.secret = raw
-	p.modTime = newInfo.ModTime()
-	p.size = newInfo.Size()
 	p.lastChecked = now
 	return p.secret, nil
 }
 
-func readSecretFile(path string) (string, os.FileInfo, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", nil, fmt.Errorf("stat gateway signer secret file: %w", err)
-	}
+func readSecretFile(path string) (string, error) {
 	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured secret file path
 	if err != nil {
-		return "", nil, fmt.Errorf("read gateway signer secret file: %w", err)
+		return "", fmt.Errorf("read gateway signer secret file: %w", err)
 	}
 	secret := strings.TrimSpace(string(data))
 	if secret == "" {
-		return "", nil, errors.New("gateway signer secret file is empty")
+		return "", errors.New("gateway signer secret file is empty")
 	}
-	return secret, info, nil
+	return secret, nil
 }
 
 // GatewaySigningProxyConfig configures a reverse proxy placed in front of an
@@ -148,6 +130,7 @@ type GatewaySigningProxyConfig struct {
 	SignatureHeader string
 	TimestampHeader string
 	Transport       http.RoundTripper
+	RequestTimeout  time.Duration
 	Now             func() time.Time
 }
 
@@ -157,6 +140,7 @@ type GatewaySigningProxy struct {
 	cfg            GatewaySigningProxyConfig
 	secretProvider SecretProvider
 	proxy          *httputil.ReverseProxy
+	requestTimeout time.Duration
 	now            func() time.Time
 }
 
@@ -199,13 +183,17 @@ func NewGatewaySigningProxy(cfg GatewaySigningProxyConfig) (*GatewaySigningProxy
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	reqTimeout := cfg.RequestTimeout
+	if reqTimeout <= 0 {
+		reqTimeout = defaultSignerRespTimeout
+	}
 
 	transport := cfg.Transport
 	if transport == nil {
 		base, ok := http.DefaultTransport.(*http.Transport)
 		if ok {
 			cloned := base.Clone()
-			cloned.ResponseHeaderTimeout = defaultSignerRespTimeout
+			cloned.ResponseHeaderTimeout = reqTimeout
 			transport = cloned
 		} else {
 			transport = http.DefaultTransport
@@ -215,6 +203,7 @@ func NewGatewaySigningProxy(cfg GatewaySigningProxyConfig) (*GatewaySigningProxy
 	p := &GatewaySigningProxy{
 		cfg:            cfg,
 		secretProvider: provider,
+		requestTimeout: reqTimeout,
 		now:            cfg.Now,
 	}
 
@@ -233,19 +222,30 @@ func (p *GatewaySigningProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "gateway auth signer unavailable", http.StatusBadGateway)
 		return
 	}
-	p.proxy.ServeHTTP(w, r)
+	timeout := p.requestTimeout
+	if timeout <= 0 {
+		timeout = defaultSignerRespTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	p.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
 func (p *GatewaySigningProxy) rewriteRequest(upstream *url.URL) func(*httputil.ProxyRequest) {
 	return func(pr *httputil.ProxyRequest) {
 		pr.SetURL(upstream)
-		// Preserve proxy forwarding headers needed by upstream OIDC authorizers.
+		nominated := connectionNominatedHeaders(pr.In.Header)
+		// Preserve proxy forwarding headers needed by upstream OIDC authorizers,
+		// skipping any header nominated as hop-by-hop in the inbound Connection header.
 		for _, hdr := range []string{
 			"X-Forwarded-For",
 			"X-Forwarded-Host",
 			"X-Forwarded-Proto",
 			"X-Auth-Request-Redirect",
 		} {
+			if _, skip := nominated[strings.ToLower(hdr)]; skip {
+				continue
+			}
 			if vals := pr.In.Header.Values(hdr); len(vals) > 0 {
 				pr.Out.Header[hdr] = append([]string(nil), vals...)
 			}
@@ -253,6 +253,22 @@ func (p *GatewaySigningProxy) rewriteRequest(upstream *url.URL) func(*httputil.P
 		// Strip any client-supplied identity or signature headers before reaching upstream.
 		p.deleteSensitiveHeaders(pr.Out.Header)
 	}
+}
+
+func connectionNominatedHeaders(h http.Header) map[string]struct{} {
+	vals := h.Values("Connection")
+	if len(vals) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{})
+	for _, raw := range vals {
+		for _, tok := range strings.Split(raw, ",") {
+			if trimmed := strings.ToLower(strings.TrimSpace(tok)); trimmed != "" {
+				out[trimmed] = struct{}{}
+			}
+		}
+	}
+	return out
 }
 
 func (p *GatewaySigningProxy) modifyResponse(resp *http.Response) error {
@@ -294,6 +310,7 @@ func (p *GatewaySigningProxy) modifyResponse(resp *http.Response) error {
 	})
 	resp.Header.Set(p.cfg.TimestampHeader, ts)
 	resp.Header.Set(p.cfg.SignatureHeader, sig)
+	resp.Header.Set("Cache-Control", "no-store")
 	return nil
 }
 
@@ -346,6 +363,37 @@ type GatewaySignerServerConfig struct {
 	ReloadInterval time.Duration
 }
 
+// ValidateGatewaySignerServerConfig checks signer upstream URL and secret configuration
+// without binding any network listeners.
+func ValidateGatewaySignerServerConfig(cfg GatewaySignerServerConfig) error {
+	_, _, err := buildGatewaySignerComponents(cfg)
+	return err
+}
+
+func buildGatewaySignerComponents(cfg GatewaySignerServerConfig) (*GatewaySigningProxy, SecretProvider, error) {
+	var (
+		provider SecretProvider
+		err      error
+	)
+	if file := strings.TrimSpace(cfg.HMACSecretFile); file != "" {
+		provider, err = NewFileSecretProvider(file, cfg.ReloadInterval)
+	} else {
+		provider, err = StaticSecretProvider(cfg.HMACSecret)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	proxy, err := NewGatewaySigningProxy(GatewaySigningProxyConfig{
+		UpstreamURL:    cfg.UpstreamURL,
+		SecretProvider: provider,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return proxy, provider, nil
+}
+
 // RunGatewaySignerServer starts the signing reverse proxy on ListenAddr and dedicated
 // /healthz and /readyz probes on HealthAddr until ctx is cancelled.
 func RunGatewaySignerServer(ctx context.Context, cfg GatewaySignerServerConfig) error {
@@ -358,23 +406,7 @@ func RunGatewaySignerServer(ctx context.Context, cfg GatewaySignerServerConfig) 
 		healthAddr = defaultSignerHealthAddr
 	}
 
-	var (
-		provider SecretProvider
-		err      error
-	)
-	if file := strings.TrimSpace(cfg.HMACSecretFile); file != "" {
-		provider, err = NewFileSecretProvider(file, cfg.ReloadInterval)
-	} else {
-		provider, err = StaticSecretProvider(cfg.HMACSecret)
-	}
-	if err != nil {
-		return err
-	}
-
-	proxy, err := NewGatewaySigningProxy(GatewaySigningProxyConfig{
-		UpstreamURL:    cfg.UpstreamURL,
-		SecretProvider: provider,
-	})
+	proxy, provider, err := buildGatewaySignerComponents(cfg)
 	if err != nil {
 		return err
 	}
@@ -398,12 +430,16 @@ func RunGatewaySignerServer(ctx context.Context, cfg GatewaySignerServerConfig) 
 		Addr:              listenAddr,
 		Handler:           proxy,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       defaultSignerReadTimeout,
+		WriteTimeout:      defaultSignerWriteTimeout,
 		IdleTimeout:       60 * time.Second,
 	}
 	healthSrv := &http.Server{
 		Addr:              healthAddr,
 		Handler:           healthMux,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       defaultSignerReadTimeout,
+		WriteTimeout:      defaultSignerWriteTimeout,
 		IdleTimeout:       60 * time.Second,
 	}
 
@@ -427,11 +463,17 @@ func RunGatewaySignerServer(ctx context.Context, cfg GatewaySignerServerConfig) 
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := proxySrv.Shutdown(shutdownCtx); err != nil && runErr == nil {
-		runErr = err
+	if err := proxySrv.Shutdown(shutdownCtx); err != nil {
+		_ = proxySrv.Close()
+		if runErr == nil {
+			runErr = err
+		}
 	}
-	if err := healthSrv.Shutdown(shutdownCtx); err != nil && runErr == nil {
-		runErr = err
+	if err := healthSrv.Shutdown(shutdownCtx); err != nil {
+		_ = healthSrv.Close()
+		if runErr == nil {
+			runErr = err
+		}
 	}
 	return runErr
 }
