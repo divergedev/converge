@@ -405,3 +405,197 @@ func TestRepoTaskWorkflow_PrePushCriticMarksRejectedCellDeadEndAndBlocksPromote(
 		t.Fatalf("expected promote_cell rejected for critic-rejected cell, got err=%v", promoteErr)
 	}
 }
+
+func TestPrePushFailureDigest_DeterministicAndSorted(t *testing.T) {
+	fb1 := strings.Join([]string{
+		"<critic_feedback>",
+		"verdict: changes_requested (builder=google critic=anthropic model=claude-3-7-sonnet cost_cents=2 blocking=2 advisory=1)",
+		"blocking:",
+		"- [blocking] rule=B-RULE file=b.go:2 msg=second",
+		"- [blocking] rule=A-RULE file=a.go:1 msg=first",
+		"advisory:",
+		"- [advisory] msg=noise one",
+		"</critic_feedback>",
+	}, "\n")
+	fb2 := strings.Join([]string{
+		"<critic_feedback>",
+		"verdict: changes_requested (builder=google critic=anthropic model=claude-3-7-sonnet cost_cents=5 blocking=2 advisory=1)",
+		"blocking:",
+		"- [blocking] rule=A-RULE file=a.go:1 msg=first",
+		"- [blocking] rule=B-RULE file=b.go:2 msg=second",
+		"advisory:",
+		"- [advisory] msg=noise two",
+		"</critic_feedback>",
+	}, "\n")
+	d1, _ := prePushFailureDigest("critic", fb1)
+	d2, _ := prePushFailureDigest("critic", fb2)
+	if d1 != d2 {
+		t.Fatalf("expected identical digest for reordered blocking findings, got %q vs %q", d1, d2)
+	}
+	fb3 := strings.Replace(fb2, "B-RULE", "C-RULE", 1)
+	d3, _ := prePushFailureDigest("critic", fb3)
+	if d3 == d1 {
+		t.Fatalf("expected different digest for different blocking findings, got %q", d3)
+	}
+}
+
+func TestRepoTaskWorkflow_RepeatedCriticAndHoldoutTriggerStuckLoopDetector(t *testing.T) {
+	t.Run("critic triggers stuck loop on attempt 2 of 5", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env, acts := setupCriticTestEnv(t, &ts)
+
+		criticCalls := 0
+		env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+			ExitCode:    0,
+			PatchURI:    "gs://bucket/patch.diff",
+			PatchSHA256: "sha256-stuck",
+			MetaURI:     "gs://bucket/meta.json",
+		}, nil)
+		env.OnActivity(acts.EvaluateDiffCritic, mock.Anything, mock.Anything).Return(func(_ context.Context, _ activities.EvaluateDiffCriticRequest) (activities.EvaluateDiffCriticResult, error) {
+			criticCalls++
+			if criticCalls == 1 {
+				return activities.EvaluateDiffCriticResult{
+					Approved:      false,
+					Feedback:      "<critic_feedback>\nverdict: changes_requested (cost_cents=2)\nblocking:\n- [blocking] rule=R2 msg=two\n- [blocking] rule=R1 msg=one\n</critic_feedback>",
+					CostCents:     2,
+					BlockingCount: 2,
+				}, nil
+			}
+			return activities.EvaluateDiffCriticResult{
+				Approved:      false,
+				Feedback:      "<critic_feedback>\nverdict: changes_requested (cost_cents=4)\nblocking:\n- [blocking] rule=R1 msg=one\n- [blocking] rule=R2 msg=two\n</critic_feedback>",
+				CostCents:     4,
+				BlockingCount: 2,
+			}, nil
+		})
+
+		env.ExecuteWorkflow(RepoTaskWorkflow, RepoTaskInput{
+			Order: converge.WorkOrder{
+				RunID:             "critic-stuck-1",
+				IntentSummary:     "Repeated critic rejection",
+				MaxRepairAttempts: 5,
+			},
+			RepoPath:            "org/svc",
+			EffectiveTier:       converge.AutonomyTier1Scoped,
+			Command:             "Fix bug",
+			Model:               "gemini-2.5-flash",
+			PollInterval:        time.Second,
+			EnablePrePushCritic: true,
+			CriticModel:         "claude-3-7-sonnet",
+		})
+		if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+			t.Fatalf("completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+		}
+		var res RepoTaskResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatalf("GetWorkflowResult: %v", err)
+		}
+		if criticCalls != 2 || res.Attempts != 2 || res.Outcome != "ESCALATED" || res.Reason != "critic_blocking_findings" {
+			t.Fatalf("expected stuck loop stop at attempt 2, got criticCalls=%d attempts=%d outcome=%q reason=%q", criticCalls, res.Attempts, res.Outcome, res.Reason)
+		}
+	})
+
+	t.Run("holdout triggers stuck loop on attempt 2 of 5", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env, acts := setupCriticTestEnv(t, &ts)
+
+		holdoutCalls := 0
+		env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+			ExitCode:    0,
+			PatchURI:    "gs://bucket/patch.diff",
+			PatchSHA256: "sha256-stuck-h",
+			MetaURI:     "gs://bucket/meta.json",
+		}, nil)
+		env.OnActivity(acts.EvaluateHoldout, mock.Anything, mock.Anything).Return(func(_ context.Context, _ activities.EvaluateHoldoutRequest) (activities.EvaluateHoldoutResult, error) {
+			holdoutCalls++
+			return activities.EvaluateHoldoutResult{
+				Passed:    false,
+				Executed:  2,
+				Failed:    1,
+				Feedback:  "holdout: FAIL\n- TestSameFailure",
+				CostCents: 1,
+			}, nil
+		})
+
+		env.ExecuteWorkflow(RepoTaskWorkflow, RepoTaskInput{
+			Order: converge.WorkOrder{
+				RunID:             "holdout-stuck-1",
+				IntentSummary:     "Repeated holdout failure",
+				MaxRepairAttempts: 5,
+			},
+			RepoPath:            "org/svc",
+			EffectiveTier:       converge.AutonomyTier1Scoped,
+			Command:             "Fix authz",
+			Model:               "gemini-2.5-flash",
+			PollInterval:        time.Second,
+			HoldoutBundleRef:    "gs://bucket/holdout.tar.gz",
+			HoldoutBundleSHA256: strings.Repeat("c", 64),
+		})
+		if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+			t.Fatalf("completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+		}
+		var res RepoTaskResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatalf("GetWorkflowResult: %v", err)
+		}
+		if holdoutCalls != 2 || res.Attempts != 2 || res.Outcome != "ESCALATED" || res.Reason != "holdout_verification_failed" {
+			t.Fatalf("expected holdout stuck loop stop at attempt 2, got holdoutCalls=%d attempts=%d outcome=%q reason=%q", holdoutCalls, res.Attempts, res.Outcome, res.Reason)
+		}
+	})
+}
+
+func TestRepoTaskWorkflow_HumanWebhookDoesNotClobberMergeConfidence(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	acts := &activities.Activities{}
+	registerBaseActivities(env, acts, "main1")
+	wireLeaseGrantCallbacks(env)
+
+	// 1. AI review arrives with MergeConfidence: 5.
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head2",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "ai-reviewer",
+				MergeConfidence: 5,
+			},
+		})
+	}, 1*time.Second)
+
+	// 2. Human GitLab approved webhook arrives with MergeConfidence: 0 and PreserveConfidence: true.
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head2",
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "human-reviewer",
+				MergeConfidence: 0,
+			},
+			PreserveConfidence: true,
+		})
+	}, 2*time.Second)
+
+	// 3. CI finishes green after both signals, so EvaluateAutoMerge sees the preserved MergeConfidence: 5.
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{
+			HeadSHA:   "head2",
+			SourceSHA: "head2",
+			Passed:    true,
+		})
+	}, 3*time.Second)
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, baseTier0Order())
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res RepoTaskResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatalf("GetWorkflowResult: %v", err)
+	}
+	if res.Outcome != "MERGED" {
+		t.Fatalf("expected MERGED (MergeConfidence preserved at 5), got outcome=%q reason=%q", res.Outcome, res.Reason)
+	}
+}

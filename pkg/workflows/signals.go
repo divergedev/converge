@@ -100,6 +100,10 @@ type CIResultSignal struct {
 // ReviewVerdictSignal carries an independent judge verdict for a pull/merge request head SHA.
 type ReviewVerdictSignal struct {
 	Decision converge.ReviewDecision `json:"decision"`
+	// PreserveConfidence indicates the signal originates from a VCS approval/unapproval webhook
+	// that does not carry an AI confidence score, so receivers must preserve any existing positive
+	// MergeConfidence recorded for the same ApprovedSHA instead of clobbering it to zero.
+	PreserveConfidence bool `json:"preserveConfidence,omitempty"`
 }
 
 // HeadAdvancedSignal notifies AdoptChangeWorkflow that an external PR/MR was pushed or rebased.

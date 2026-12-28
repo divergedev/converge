@@ -336,6 +336,7 @@ func (r *Router) handleGitLab(w http.ResponseWriter, req *http.Request) {
 					ApproverActor:   p.User.Username,
 					MergeConfidence: 0,
 				},
+				PreserveConfidence: true,
 			}
 			r.dispatchSignal(w, req, wfID, workflows.SignalReviewVerdict, sig)
 		case "unapproved":
@@ -347,6 +348,7 @@ func (r *Router) handleGitLab(w http.ResponseWriter, req *http.Request) {
 					ApproverActor:   p.User.Username,
 					MergeConfidence: 0,
 				},
+				PreserveConfidence: true,
 			}
 			r.dispatchSignal(w, req, wfID, workflows.SignalReviewVerdict, sig)
 		case "close":

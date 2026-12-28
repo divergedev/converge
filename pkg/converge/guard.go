@@ -1,10 +1,11 @@
 package converge
 
 import (
-	"bytes"
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/divergedev/converge/internal/diffwalk"
 )
 
 var defaultProtectedExactPaths = map[string]bool{
@@ -120,38 +121,45 @@ func CheckDiffContent(diff []byte, rules []DiffContentRule) []DiffContentHit {
 	}
 	var currentFile string
 	var hits []DiffContentHit
-	for _, rawLine := range bytes.Split(diff, []byte{'\n'}) {
-		s := strings.TrimRight(string(rawLine), "\r")
-		if strings.HasPrefix(s, "+++ ") {
-			p := strings.TrimSpace(strings.TrimPrefix(s, "+++ "))
-			p = strings.TrimPrefix(p, "b/")
-			if p == "/dev/null" {
+	_ = diffwalk.WalkLenient(diff, func(ev diffwalk.Event) error {
+		switch ev.Kind {
+		case diffwalk.KindDiffGit:
+			currentFile = ""
+		case diffwalk.KindNewFile:
+			p := strings.TrimPrefix(ev.Path, "b/")
+			if p == "" || p == "/dev/null" {
 				currentFile = ""
 			} else {
-				currentFile = path.Clean(p)
+				clean := path.Clean(p)
+				if clean == "." || clean == "" || clean == "/dev/null" {
+					currentFile = ""
+				} else {
+					currentFile = clean
+				}
 			}
-			continue
+		case diffwalk.KindAdd:
+			if currentFile == "" {
+				return nil
+			}
+			added := strings.TrimSpace(ev.Text)
+			for _, rule := range rules {
+				if !matchesFileGlob(currentFile, rule.FileGlob) {
+					continue
+				}
+				matched := false
+				if rule.AddedLinePrefix != "" && strings.HasPrefix(added, rule.AddedLinePrefix) {
+					matched = true
+				}
+				if !matched && rule.AddedLinePattern != nil && rule.AddedLinePattern.MatchString(added) {
+					matched = true
+				}
+				if matched {
+					hits = append(hits, DiffContentHit{Rule: rule.Name, File: currentFile, Line: added})
+				}
+			}
 		}
-		if currentFile == "" || !strings.HasPrefix(s, "+") || strings.HasPrefix(s, "+++") {
-			continue
-		}
-		added := strings.TrimSpace(strings.TrimPrefix(s, "+"))
-		for _, rule := range rules {
-			if !matchesFileGlob(currentFile, rule.FileGlob) {
-				continue
-			}
-			matched := false
-			if rule.AddedLinePrefix != "" && strings.HasPrefix(added, rule.AddedLinePrefix) {
-				matched = true
-			}
-			if !matched && rule.AddedLinePattern != nil && rule.AddedLinePattern.MatchString(added) {
-				matched = true
-			}
-			if matched {
-				hits = append(hits, DiffContentHit{Rule: rule.Name, File: currentFile, Line: added})
-			}
-		}
-	}
+		return nil
+	})
 	return hits
 }
 

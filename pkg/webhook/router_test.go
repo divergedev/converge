@@ -183,6 +183,22 @@ func TestRouter_GitLabApprovedParsesAuthorUsernameAndZeroConfidence(t *testing.T
 	if rv.Decision.AuthorActor != "dep-bot" || rv.Decision.ApproverActor != "reviewer" || rv.Decision.MergeConfidence != 0 {
 		t.Fatalf("unexpected ReviewDecision: %+v", rv.Decision)
 	}
+	if !rv.PreserveConfidence {
+		t.Fatalf("expected PreserveConfidence=true for GitLab approved webhook, got %+v", rv)
+	}
+
+	unapprovedPayload := []byte(`{"object_kind":"merge_request","project":{"path_with_namespace":"org/svc"},"user":{"username":"reviewer"},"object_attributes":{"iid":9,"action":"unapproved","author_id":42,"author":{"username":"dep-bot"},"last_commit":{"id":"head-9"}}}`)
+	reqUn := httptest.NewRequest(http.MethodPost, "/webhooks/gitlab", bytes.NewReader(unapprovedPayload))
+	reqUn.Header.Set("X-Gitlab-Token", "gl-token")
+	recUn := httptest.NewRecorder()
+	r.ServeHTTP(recUn, reqUn)
+	if recUn.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for unapproved, got %d (%s)", recUn.Code, recUn.Body.String())
+	}
+	rvUn, ok := sig.signals[1].arg.(workflows.ReviewVerdictSignal)
+	if !ok || rvUn.Decision.Verdict != converge.VerdictChangesRequested || rvUn.Decision.MergeConfidence != 0 || !rvUn.PreserveConfidence {
+		t.Fatalf("unexpected unapproved signal: %+v", sig.signals[1].arg)
+	}
 }
 
 func TestMemoryWorkflowResolver_BindResolveUnbindAndRace(t *testing.T) {

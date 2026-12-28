@@ -223,7 +223,7 @@ func TestCheckUnifiedDiff(t *testing.T) {
 		t.Fatalf("expected ssn and mrn hits from inside hunk, got %+v", edgeHits[0])
 	}
 
-	// Sensitive filename with clean content must still be flagged.
+	// Sensitive filename with clean content must still be flagged and redacted.
 	nameDiff := strings.Join([]string{
 		"diff --git a/records/123-45-6789.txt b/records/123-45-6789.txt",
 		"--- /dev/null",
@@ -237,5 +237,99 @@ func TestCheckUnifiedDiff(t *testing.T) {
 	}
 	if len(nameHits) != 1 || !slices.Contains(nameHits[0].Violations, "phi_ssn_pattern") {
 		t.Fatalf("expected phi_ssn_pattern for sensitive filename, got %+v", nameHits)
+	}
+	if strings.Contains(nameHits[0].File, "123-45-6789") || !strings.HasPrefix(nameHits[0].File, "<redacted-path:") {
+		t.Fatalf("expected redacted DiffDLPHit.File without raw SSN, got %q", nameHits[0].File)
+	}
+
+	// Added line with PHI when currentFile is empty (+++ /dev/null or headerless) must still be scanned under "<unknown>".
+	emptyFileDiff := strings.Join([]string{
+		"diff --git a/clean.txt b/clean.txt",
+		"--- /dev/null",
+		"+++ /dev/null",
+		"@@ -0,0 +1,1 @@",
+		"+ssn: 123-45-6789",
+	}, "\n")
+	emptyHits, err := CheckUnifiedDiff(ctx, nil, []byte(emptyFileDiff))
+	if err != nil {
+		t.Fatalf("unexpected error on empty-file diff: %v", err)
+	}
+	if len(emptyHits) != 1 || emptyHits[0].File != "<unknown>" || !slices.Contains(emptyHits[0].Violations, "phi_ssn_pattern") {
+		t.Fatalf("expected <unknown> phi_ssn_pattern hit, got %+v", emptyHits)
+	}
+
+	// Raw header path before '\t' stripping (timestamp smuggling) must be scanned and redacted.
+	tabDiff := strings.Join([]string{
+		"diff --git a/evil.go b/evil.go",
+		"--- a/evil.go",
+		"+++ b/evil.go\t123-45-6789",
+		"@@ -0,0 +1,1 @@",
+		"+clean line",
+	}, "\n")
+	tabHits, err := CheckUnifiedDiff(ctx, nil, []byte(tabDiff))
+	if err != nil {
+		t.Fatalf("unexpected error on tab header diff: %v", err)
+	}
+	if len(tabHits) != 1 || !slices.Contains(tabHits[0].Violations, "phi_ssn_pattern") {
+		t.Fatalf("expected phi_ssn_pattern for raw header timestamp, got %+v", tabHits)
+	}
+	if strings.Contains(tabHits[0].File, "123-45-6789") || strings.Contains(tabHits[0].File, "evil.go") || !strings.HasPrefix(tabHits[0].File, "<redacted-path:") {
+		t.Fatalf("expected redacted DiffDLPHit.File, got %q", tabHits[0].File)
+	}
+
+	// Rename headers containing PHI must be scanned and redacted.
+	renameDiff := strings.Join([]string{
+		"diff --git a/patients/123-45-6789.txt b/clean.txt",
+		"similarity index 100%",
+		"rename from patients/123-45-6789.txt",
+		"rename to clean.txt",
+	}, "\n")
+	renameHits, err := CheckUnifiedDiff(ctx, nil, []byte(renameDiff))
+	if err != nil {
+		t.Fatalf("unexpected error on rename PHI diff: %v", err)
+	}
+	if len(renameHits) != 1 || !slices.Contains(renameHits[0].Violations, "phi_ssn_pattern") {
+		t.Fatalf("expected phi_ssn_pattern for rename header, got %+v", renameHits)
+	}
+	if strings.Contains(renameHits[0].File, "123-45-6789") || !strings.HasPrefix(renameHits[0].File, "<redacted-path:") {
+		t.Fatalf("expected redacted DiffDLPHit.File for rename hit, got %q", renameHits[0].File)
+	}
+
+	// Old-file "--- " path containing PHI on delete must be scanned and redacted.
+	deleteNameDiff := strings.Join([]string{
+		"diff --git a/records/123-45-6789.txt b/records/123-45-6789.txt",
+		"--- a/records/123-45-6789.txt",
+		"+++ /dev/null",
+		"@@ -1,1 +0,0 @@",
+		"-clean",
+	}, "\n")
+	delNameHits, err := CheckUnifiedDiff(ctx, nil, []byte(deleteNameDiff))
+	if err != nil {
+		t.Fatalf("unexpected error on delete PHI name diff: %v", err)
+	}
+	if len(delNameHits) != 1 || !slices.Contains(delNameHits[0].Violations, "phi_ssn_pattern") {
+		t.Fatalf("expected phi_ssn_pattern for --- header, got %+v", delNameHits)
+	}
+	if strings.Contains(delNameHits[0].File, "123-45-6789") || !strings.HasPrefix(delNameHits[0].File, "<redacted-path:") {
+		t.Fatalf("expected redacted DiffDLPHit.File for delete header hit, got %q", delNameHits[0].File)
+	}
+
+	// C-quoted octal-encoded SSN in path must be decoded, detected, and redacted.
+	quotedSSNDiff := strings.Join([]string{
+		`diff --git "a/\061\062\063-45-6789.txt" "b/\061\062\063-45-6789.txt"`,
+		`--- /dev/null`,
+		`+++ "b/\061\062\063-45-6789.txt"`,
+		`@@ -0,0 +1,1 @@`,
+		`+clean`,
+	}, "\n")
+	quotedHits, err := CheckUnifiedDiff(ctx, nil, []byte(quotedSSNDiff))
+	if err != nil {
+		t.Fatalf("unexpected error on C-quoted SSN path diff: %v", err)
+	}
+	if len(quotedHits) != 1 || !slices.Contains(quotedHits[0].Violations, "phi_ssn_pattern") {
+		t.Fatalf("expected phi_ssn_pattern for C-quoted SSN path, got %+v", quotedHits)
+	}
+	if strings.Contains(quotedHits[0].File, "123-45-6789") || !strings.HasPrefix(quotedHits[0].File, "<redacted-path:") {
+		t.Fatalf("expected redacted DiffDLPHit.File for C-quoted SSN path, got %q", quotedHits[0].File)
 	}
 }
