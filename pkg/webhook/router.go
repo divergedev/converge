@@ -224,6 +224,7 @@ func (r *Router) handleGitHub(w http.ResponseWriter, req *http.Request) {
 				AuthorActor:   p.PullRequest.User.Login,
 				ApproverActor: p.Review.User.Login,
 			},
+			PreserveConfidence: true,
 		}
 		r.dispatchSignal(w, req, wfID, workflows.SignalReviewVerdict, sig)
 

@@ -591,3 +591,72 @@ func TestAdoptChangeWorkflow_ExplicitWaitTimeoutEscalates(t *testing.T) {
 		})
 	}
 }
+
+func TestAdoptChangeWorkflow_HumanWebhookDoesNotClobberMergeConfidence(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	var actRef *activities.Activities
+	registerAdoptNoOpSideEffects(env, actRef)
+
+	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(baseAdoptPolicy(false), nil)
+	env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Return(provenExternalVerifiers(), nil)
+	env.OnActivity(actRef.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(actRef.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{}, nil)
+	env.OnActivity(actRef.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1",
+	}, nil)
+	env.OnActivity(actRef.ApproveExternalChange, mock.Anything, mock.Anything).Return(nil).Once()
+	env.OnActivity(actRef.WaitChangeMergeable, mock.Anything, mock.Anything).Return(activities.WaitChangeMergeableResult{Ready: true, Status: "mergeable"}, nil).Once()
+	env.OnActivity(actRef.EnsureRepoLease, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.AtomicMerge, mock.Anything, mock.Anything).Return(nil).Once()
+
+	wireAdoptLeaseGrantCallbacks(env)
+
+	// 1. AI review arrives with MergeConfidence: 5.
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head-1",
+				AuthorActor:     "dep-bot",
+				ApproverActor:   "ai-reviewer",
+				MergeConfidence: 5,
+			},
+		})
+	}, 1*time.Second)
+
+	// 2. Human webhook approval arrives with MergeConfidence: 0 and PreserveConfidence: true.
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head-1",
+				AuthorActor:     "dep-bot",
+				ApproverActor:   "human-reviewer",
+				MergeConfidence: 0,
+			},
+			PreserveConfidence: true,
+		})
+	}, 2*time.Second)
+
+	// 3. CI finishes green after both review signals, so EvaluateAutoMerge sees preserved MergeConfidence: 5.
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalCIResult, CIResultSignal{
+			HeadSHA:   "head-1",
+			SourceSHA: "head-1",
+			Passed:    true,
+		})
+	}, 3*time.Second)
+
+	env.ExecuteWorkflow(AdoptChangeWorkflow, baseAdoptInput())
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res AdoptChangeResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "MERGED" || res.Reason != "allowed" {
+		t.Fatalf("expected MERGED/allowed (MergeConfidence preserved at 5), got outcome=%q reason=%q", res.Outcome, res.Reason)
+	}
+}

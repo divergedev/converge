@@ -625,8 +625,15 @@ adoptLoop:
 				var sig ReviewVerdictSignal
 				c.Receive(ctx, &sig)
 				if strings.EqualFold(strings.TrimSpace(sig.Decision.ApprovedSHA), headSHA) {
+					next := sig.Decision
+					if next.MergeConfidence == 0 && sig.PreserveConfidence &&
+						reviewDecision.MergeConfidence > 0 &&
+						strings.EqualFold(strings.TrimSpace(reviewDecision.ApprovedSHA), strings.TrimSpace(next.ApprovedSHA)) {
+						next.MergeConfidence = reviewDecision.MergeConfidence
+						next.TruncatedDiff = reviewDecision.TruncatedDiff
+					}
+					reviewDecision = next
 					hasReview = true
-					reviewDecision = sig.Decision
 					emitTrace("RecordReview", "PUBLISHED", 0)
 				}
 			})
