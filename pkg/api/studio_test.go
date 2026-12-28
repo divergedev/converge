@@ -179,6 +179,7 @@ func newStudioTestServer(t *testing.T, now time.Time) (*Server, *index.MemorySto
 		t.Fatal(err)
 	}
 	staticAuth := auth.NewStaticTokenAuthenticator("svc-token")
+	staticAuth.Template = newStaticServiceTemplate([]string{"us-central1"})
 	dir := &staticStudioDirectory{
 		principals: map[string]auth.Principal{
 			"eng@example.com": {

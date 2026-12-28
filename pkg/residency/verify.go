@@ -139,7 +139,7 @@ func CheckPrincipalRegion(cfg *ResidencyConfig, p auth.Principal, now time.Time)
 
 	if p.Kind == auth.PrincipalService {
 		if len(p.AllowedRegions) == 0 {
-			return nil
+			return fmt.Errorf("%w: service principal %q missing required region claim", ErrRegionAccessDenied, p.ID)
 		}
 		if sharesAnyFold(p.AllowedRegions, allowed) || containsFold(p.AllowedRegions, "*") {
 			return nil
