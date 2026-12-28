@@ -15,6 +15,7 @@ import (
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/driver"
+	"github.com/divergedev/converge/pkg/holdout"
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/repair"
 )
@@ -66,6 +67,8 @@ type RepoTaskInput struct {
 	EnablePrePushCritic            bool                      `json:"enablePrePushCritic,omitempty"`
 	CriticModel                    string                    `json:"criticModel,omitempty"`
 	SkillRules                     []string                  `json:"skillRules,omitempty"`
+	HoldoutBundleRef               string                    `json:"holdoutBundleRef,omitempty"`
+	HoldoutBundleSHA256            string                    `json:"holdoutBundleSha256,omitempty"`
 }
 
 // RepoTaskResult captures the terminal outcome of RepoTaskWorkflow.
@@ -2179,6 +2182,121 @@ taskLoop:
 				}
 			}
 
+			var holdoutOK *bool
+			if strings.TrimSpace(in.HoldoutBundleRef) != "" && !in.CodemodOnly && strings.TrimSpace(sbRes.PatchURI) != "" &&
+				workflow.GetVersion(ctx, "repo-task-pre-push-holdout-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+				if in.Order.BudgetCentsUSD > 0 && proof.SpendCentsUSD >= in.Order.BudgetCentsUSD {
+					if archiveEnabled {
+						_, _ = archive.Upsert(repair.AttemptCell{
+							Key:         dispatchCellKey,
+							DispatchSeq: dispatchSeq,
+							PatchURI:    sbRes.PatchURI,
+							PatchSHA256: sbRes.PatchSHA256,
+							InspectorOK: false,
+							SpendCents:  proof.SpendCentsUSD,
+							Status:      repair.CellDeadEnd,
+						})
+						syncArchiveSnapshot()
+					}
+					if snap.ChangeID != "" {
+						if err := workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+							RepoPath:    in.RepoPath,
+							ChangeID:    snap.ChangeID,
+							ReviewerIDs: in.ReviewerIDs,
+						}).Get(ctx, nil); err != nil {
+							return RepoTaskResult{}, err
+						}
+					}
+					snap.State = "ESCALATED"
+					emitTrace(shortCtx, "EscalateDraft", "ESCALATED", attempt, 0)
+					res = RepoTaskResult{
+						RunID:    in.Order.RunID,
+						RepoPath: in.RepoPath,
+						Outcome:  "ESCALATED",
+						ChangeID: snap.ChangeID,
+						HeadSHA:  snap.HeadSHA,
+						Attempts: attempt,
+						Reason:   "budget_exhausted",
+						Proof:    proof,
+					}
+					return res, nil
+				}
+				holdoutReq := activities.EvaluateHoldoutRequest{
+					RunID:               in.Order.RunID,
+					RepoPath:            in.RepoPath,
+					BaseSHA:             ws.BaseSHA,
+					PatchURI:            sbRes.PatchURI,
+					HoldoutBundleRef:    in.HoldoutBundleRef,
+					HoldoutBundleSHA256: in.HoldoutBundleSHA256,
+					MaxFeedbackBytes:    holdout.DefaultMaxSanitizedFeedbackBytes,
+				}
+				if activeCheckpoint != nil {
+					holdoutReq.ParentPatchURI = activeCheckpoint.URI
+				} else if archiveEnabled && activeParentCellID != repair.RootCellID && activeParentPatchURI != "" {
+					holdoutReq.ParentPatchURI = activeParentPatchURI
+				}
+				var holdoutRes activities.EvaluateHoldoutResult
+				if err := workflow.ExecuteActivity(shortCtx, actRef.EvaluateHoldout, holdoutReq).Get(ctx, &holdoutRes); err != nil {
+					return RepoTaskResult{}, err
+				}
+				proof.SpendCentsUSD += holdoutRes.CostCents
+				if !holdoutRes.Skipped {
+					passed := holdoutRes.Passed
+					holdoutOK = &passed
+					if !holdoutRes.Passed {
+						if archiveEnabled {
+							_, _ = archive.Upsert(repair.AttemptCell{
+								Key:         dispatchCellKey,
+								DispatchSeq: dispatchSeq,
+								PatchURI:    sbRes.PatchURI,
+								PatchSHA256: sbRes.PatchSHA256,
+								InspectorOK: false,
+								HoldoutOK:   &passed,
+								SpendCents:  proof.SpendCentsUSD,
+								Status:      repair.CellDeadEnd,
+							})
+							syncArchiveSnapshot()
+						}
+						if strings.TrimSpace(holdoutRes.Feedback) != "" {
+							lastDiagnostic = holdoutRes.Feedback
+						} else {
+							lastDiagnostic = "Holdout oracle verification failed."
+						}
+						lastFailureDigest = fmt.Sprintf("holdout_failed_%d", attempt)
+						budgetRemaining := in.Order.BudgetCentsUSD <= 0 || proof.SpendCentsUSD < in.Order.BudgetCentsUSD
+						if attempt < attemptLimit && budgetRemaining {
+							continue
+						}
+						escReason := "holdout_verification_failed"
+						if !budgetRemaining {
+							escReason = "budget_exhausted"
+						}
+						if snap.ChangeID != "" {
+							if err := workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+								RepoPath:    in.RepoPath,
+								ChangeID:    snap.ChangeID,
+								ReviewerIDs: in.ReviewerIDs,
+							}).Get(ctx, nil); err != nil {
+								return RepoTaskResult{}, err
+							}
+						}
+						snap.State = "ESCALATED"
+						emitTrace(shortCtx, "EscalateDraft", "ESCALATED", attempt, 0)
+						res = RepoTaskResult{
+							RunID:    in.Order.RunID,
+							RepoPath: in.RepoPath,
+							Outcome:  "ESCALATED",
+							ChangeID: snap.ChangeID,
+							HeadSHA:  snap.HeadSHA,
+							Attempts: attempt,
+							Reason:   escReason,
+							Proof:    proof,
+						}
+						return res, nil
+					}
+				}
+			}
+
 			var inspect activities.DiffInspectAndPushResult
 			inspectReq := activities.DiffInspectAndPushRequest{
 				RunID:               in.Order.RunID,
@@ -2292,6 +2410,9 @@ taskLoop:
 				cp := *currentCell
 				cp.Status = repair.CellPublished
 				cp.PostCIStatus = "PENDING"
+				if holdoutOK != nil {
+					cp.HoldoutOK = holdoutOK
+				}
 				if _, upErr := archive.Upsert(cp); upErr == nil {
 					if saved, ok := archive.Get(cp.CellID); ok {
 						currentCell = saved
