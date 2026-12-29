@@ -99,9 +99,11 @@ func TestWorkflowProtoConversions_RoundTripAndNilSafety(t *testing.T) {
 		ExistingBranch:   "converge/run-wf-1",
 		ExpectedHeadSHA:  "abc123",
 		SandboxPoolRef:   "sandbox-go",
-		FixInstructions:  "address review feedback",
-		FixActor:         "human-reviewer",
-		NotProvenNotes:   []string{"missing e2e proof"},
+		FixInstructions:     "address review feedback",
+		FixActor:            "human-reviewer",
+		NotProvenNotes:      []string{"missing e2e proof"},
+		HoldoutBundleRef:    "gs://acme-factory-holdouts/v1/shell-bff/1.0.0/abc.pb",
+		HoldoutBundleSHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
 	var pbTaskIn convergev1.RepoTaskSpec
 	roundTripProtoJSON(t, RepoTaskInputToProto(taskIn), &pbTaskIn)

@@ -72,6 +72,15 @@ func TestAuthConfigHandler(t *testing.T) {
 	if len(got.Scopes) != 4 || got.Scopes[0] != "openid" || got.Scopes[3] != "offline_access" {
 		t.Fatalf("expected default scopes, got %+v", got.Scopes)
 	}
+	var rawMap map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawMap); err != nil {
+		t.Fatalf("decode raw /auth/config map: %v", err)
+	}
+	for _, omittedKey := range []string{"apiVersion", "features"} {
+		if _, exists := rawMap[omittedKey]; exists {
+			t.Fatalf("expected %q to be omitted when empty, got payload: %s", omittedKey, rec.Body.String())
+		}
+	}
 
 	// HEAD -> 200 with empty body.
 	headRec := httptest.NewRecorder()
@@ -85,6 +94,32 @@ func TestAuthConfigHandler(t *testing.T) {
 	mux.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/auth/config", nil))
 	if postRec.Code != http.StatusMethodNotAllowed || postRec.Header().Get("Allow") != "GET, HEAD" {
 		t.Fatalf("expected 405 Allow: GET, HEAD on POST /auth/config, got %d allow=%q", postRec.Code, postRec.Header().Get("Allow"))
+	}
+
+	// Optional apiVersion and features serialize cleanly when set.
+	capSrv := NewServer(Config{
+		AuthDiscovery: &AuthDiscoveryConfig{
+			Issuer:     "https://idp.example.com",
+			APIVersion: "1.2",
+			Features:   []string{"missions", "incidents"},
+		},
+	})
+	capMux := http.NewServeMux()
+	capSrv.Register(capMux)
+	capRec := httptest.NewRecorder()
+	capMux.ServeHTTP(capRec, httptest.NewRequest(http.MethodGet, "/auth/config", nil))
+	if capRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for GET /auth/config with capabilities, got %d", capRec.Code)
+	}
+	var capGot AuthDiscoveryConfig
+	if err := json.Unmarshal(capRec.Body.Bytes(), &capGot); err != nil {
+		t.Fatalf("decode capability /auth/config: %v", err)
+	}
+	if capGot.APIVersion != "1.2" {
+		t.Fatalf("expected apiVersion=1.2, got %q", capGot.APIVersion)
+	}
+	if len(capGot.Features) != 2 || capGot.Features[0] != "missions" || capGot.Features[1] != "incidents" {
+		t.Fatalf("unexpected features: %+v", capGot.Features)
 	}
 }
 

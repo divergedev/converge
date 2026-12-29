@@ -14,13 +14,15 @@ import (
 )
 
 const (
-	defaultSecretReloadInterval = 10 * time.Second
-	defaultSignerListenAddr     = ":8080"
-	defaultSignerHealthAddr     = ":8081"
-	defaultSignerRespTimeout    = 10 * time.Second
-	defaultSignerReadTimeout    = 10 * time.Second
-	defaultSignerWriteTimeout   = 15 * time.Second
-	defaultHeaderPreferredUser  = "X-Auth-Request-Preferred-Username"
+	defaultSecretReloadInterval   = 10 * time.Second
+	defaultSignerListenAddr       = ":8080"
+	defaultSignerHealthAddr       = ":8081"
+	defaultSignerRespTimeout      = 10 * time.Second
+	defaultSignerReadTimeout      = 10 * time.Second
+	defaultSignerWriteTimeout     = 15 * time.Second
+	defaultHeaderPreferredUser    = "X-Auth-Request-Preferred-Username"
+	defaultHeaderAMR              = "X-Auth-Request-AMR"
+	defaultSignatureVersionHeader = "X-Converge-Proxy-Signature-Version"
 )
 
 // SecretProvider returns the current HMAC signing secret, failing closed with a
@@ -274,6 +276,7 @@ func connectionNominatedHeaders(h http.Header) map[string]struct{} {
 func (p *GatewaySigningProxy) modifyResponse(resp *http.Response) error {
 	// Always clear any upstream-emitted signature headers so only this proxy signs.
 	resp.Header.Del(p.cfg.SignatureHeader)
+	resp.Header.Del(defaultSignatureVersionHeader)
 	resp.Header.Del(p.cfg.TimestampHeader)
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -327,8 +330,10 @@ func (p *GatewaySigningProxy) deleteSensitiveHeaders(h http.Header) {
 	h.Del(p.cfg.HeaderGroups)
 	h.Del(p.cfg.HeaderRegions)
 	h.Del(p.cfg.HeaderAuthTime)
+	h.Del(defaultHeaderAMR)
 	h.Del(defaultHeaderPreferredUser)
 	h.Del(p.cfg.SignatureHeader)
+	h.Del(defaultSignatureVersionHeader)
 	h.Del(p.cfg.TimestampHeader)
 }
 

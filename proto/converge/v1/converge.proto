@@ -1,6 +1,7 @@
 syntax = "proto3";
 package converge.v1;
 
+import "converge/v1/holdout.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -197,6 +198,7 @@ message RepoTaskSpec {
   string fix_instructions = 16;
   string fix_actor = 17;
   repeated string not_proven_notes = 18;
+  PinnedHoldoutRef holdout = 19;
 }
 
 message FleetRolloutSpec {

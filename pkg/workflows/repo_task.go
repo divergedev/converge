@@ -70,6 +70,9 @@ type RepoTaskInput struct {
 	SkillRules                     []string                  `json:"skillRules,omitempty"`
 	HoldoutBundleRef               string                    `json:"holdoutBundleRef,omitempty"`
 	HoldoutBundleSHA256            string                    `json:"holdoutBundleSha256,omitempty"`
+	HoldoutStage                   string                    `json:"holdoutStage,omitempty"`
+	HoldoutTargetURL               string                    `json:"holdoutTargetUrl,omitempty"`
+	HoldoutPreviewEnv              string                    `json:"holdoutPreviewEnv,omitempty"`
 }
 
 // RepoTaskResult captures the terminal outcome of RepoTaskWorkflow.
@@ -1756,7 +1759,7 @@ taskLoop:
 					Attempt:             attempt,
 					DispatchSeq:         dispatchSeq,
 					RepoPath:            in.RepoPath,
-					BaseSHA:             ws.BaseSHA,
+					BaseSHA:             proof.BaseSHA,
 					TarballURL:          ws.TarballURL,
 					UploadPatchURL:      ws.UploadPatchURL,
 					UploadMetaURL:       ws.UploadMetaURL,
@@ -2202,7 +2205,10 @@ taskLoop:
 			}
 
 			var holdoutOK *bool
-			if strings.TrimSpace(in.HoldoutBundleRef) != "" && !in.CodemodOnly && strings.TrimSpace(sbRes.PatchURI) != "" &&
+			if strings.TrimSpace(in.HoldoutBundleRef) != "" &&
+				!strings.EqualFold(strings.TrimSpace(in.HoldoutStage), "post_preview") &&
+				!in.CodemodOnly &&
+				strings.TrimSpace(sbRes.PatchURI) != "" &&
 				workflow.GetVersion(ctx, "repo-task-pre-push-holdout-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
 				if in.Order.BudgetCentsUSD > 0 && proof.SpendCentsUSD >= in.Order.BudgetCentsUSD {
 					if archiveEnabled {
@@ -2243,7 +2249,7 @@ taskLoop:
 				holdoutReq := activities.EvaluateHoldoutRequest{
 					RunID:               in.Order.RunID,
 					RepoPath:            in.RepoPath,
-					BaseSHA:             ws.BaseSHA,
+					BaseSHA:             proof.BaseSHA,
 					PatchURI:            sbRes.PatchURI,
 					HoldoutBundleRef:    in.HoldoutBundleRef,
 					HoldoutBundleSHA256: in.HoldoutBundleSHA256,
@@ -2651,6 +2657,73 @@ taskLoop:
 				HeadSHA:  snap.HeadSHA,
 			}).Get(ctx, &ciProofs); err == nil && len(ciProofs) > 0 {
 				proof.Results = append(proof.Results, ciProofs...)
+			}
+
+			if strings.TrimSpace(in.HoldoutBundleRef) != "" &&
+				strings.EqualFold(strings.TrimSpace(in.HoldoutStage), "post_preview") &&
+				!in.CodemodOnly &&
+				workflow.GetVersion(ctx, "repo-task-post-preview-holdout-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+				targetURL := strings.TrimSpace(in.HoldoutTargetURL)
+				if targetURL == "" {
+					targetURL = strings.TrimSpace(snap.PreviewURL)
+				}
+				var holdoutRes activities.EvaluateHoldoutResult
+				if err := workflow.ExecuteActivity(shortCtx, actRef.EvaluateHoldout, activities.EvaluateHoldoutRequest{
+					RunID:               in.Order.RunID,
+					RepoPath:            in.RepoPath,
+					BaseSHA:             proof.BaseSHA,
+					HoldoutBundleRef:    in.HoldoutBundleRef,
+					HoldoutBundleSHA256: in.HoldoutBundleSHA256,
+					Stage:               "post_preview",
+					TargetURL:           targetURL,
+					PreviewEnvHeader:    strings.TrimSpace(in.HoldoutPreviewEnv),
+					MaxFeedbackBytes:    holdout.DefaultMaxSanitizedFeedbackBytes,
+				}).Get(ctx, &holdoutRes); err != nil {
+					return RepoTaskResult{}, err
+				}
+				proof.SpendCentsUSD += holdoutRes.CostCents
+				if !holdoutRes.Skipped {
+					if holdoutRes.Passed {
+						proof.Results = append(proof.Results, converge.CriterionProof{
+							CriterionID: "holdout_post_preview",
+							ProofKind:   "holdout",
+							Status:      converge.ProofProven,
+							Summary:     holdoutRes.Feedback,
+						})
+					} else {
+						proof.Results = append(proof.Results, converge.CriterionProof{
+							CriterionID: "holdout_post_preview",
+							ProofKind:   "holdout",
+							Status:      converge.ProofFailed,
+							Summary:     holdoutRes.Feedback,
+						})
+						if snap.ChangeID != "" {
+							_ = workflow.ExecuteActivity(vcsCtx, actRef.UpdateChangeBody, activities.UpdateChangeBodyRequest{
+								RepoPath: in.RepoPath,
+								ChangeID: snap.ChangeID,
+								Body:     FormatProofDescription(in, proof),
+							}).Get(ctx, nil)
+							_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+								RepoPath:    in.RepoPath,
+								ChangeID:    snap.ChangeID,
+								ReviewerIDs: in.ReviewerIDs,
+							}).Get(ctx, nil)
+						}
+						snap.State = "ESCALATED"
+						emitTrace(shortCtx, "EscalateDraft", "ESCALATED", snap.Attempts, 0)
+						res = RepoTaskResult{
+							RunID:    in.Order.RunID,
+							RepoPath: in.RepoPath,
+							Outcome:  "ESCALATED",
+							ChangeID: snap.ChangeID,
+							HeadSHA:  snap.HeadSHA,
+							Attempts: snap.Attempts,
+							Reason:   "holdout_verification_failed",
+							Proof:    proof,
+						}
+						return res, nil
+					}
+				}
 			}
 
 			if snap.ChangeID != "" {

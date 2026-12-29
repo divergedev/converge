@@ -143,6 +143,8 @@ type Config struct {
 	AuthToken               string
 	Authenticator           auth.Authenticator
 	AuthDiscovery           *AuthDiscoveryConfig
+	DisableEmbeddedUI       bool
+	UIDir                   string
 	Directory               auth.DirectoryProvider
 	Authorizer              auth.Authorizer
 	Residency               *residency.Config
@@ -307,7 +309,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.Handle("/auth/web/step-up/callback", s.WebStepUpCallbackHandler())
 	mux.Handle("/auth/web/step-up/callback.js", s.WebStepUpCallbackScriptHandler())
 	mux.Handle("/ext/", s.ExtProxyHandler())
-	mux.Handle("/ui/", http.StripPrefix("/ui", s.UIHandler()))
+	if !s.cfg.DisableEmbeddedUI {
+		mux.Handle("/ui/", http.StripPrefix("/ui", s.UIHandler()))
+	}
 	mux.Handle("/api/v1/oauth/callback", s.OAuthCallbackHandler())
 	mux.Handle("/api/v1/workorders", s.LegacyWorkOrderHandler())
 	mux.Handle("/internal/v1/sandbox-progress/", s.SandboxProgressHandler())
