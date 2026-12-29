@@ -1532,6 +1532,7 @@ type RepoTaskSpec struct {
 	FixInstructions  string                 `protobuf:"bytes,16,opt,name=fix_instructions,json=fixInstructions,proto3" json:"fix_instructions,omitempty"`
 	FixActor         string                 `protobuf:"bytes,17,opt,name=fix_actor,json=fixActor,proto3" json:"fix_actor,omitempty"`
 	NotProvenNotes   []string               `protobuf:"bytes,18,rep,name=not_proven_notes,json=notProvenNotes,proto3" json:"not_proven_notes,omitempty"`
+	Holdout          *PinnedHoldoutRef      `protobuf:"bytes,19,opt,name=holdout,proto3" json:"holdout,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1688,6 +1689,13 @@ func (x *RepoTaskSpec) GetFixActor() string {
 func (x *RepoTaskSpec) GetNotProvenNotes() []string {
 	if x != nil {
 		return x.NotProvenNotes
+	}
+	return nil
+}
+
+func (x *RepoTaskSpec) GetHoldout() *PinnedHoldoutRef {
+	if x != nil {
+		return x.Holdout
 	}
 	return nil
 }
@@ -3232,7 +3240,7 @@ var File_converge_v1_converge_proto protoreflect.FileDescriptor
 
 const file_converge_v1_converge_proto_rawDesc = "" +
 	"\n" +
-	"\x1aconverge/v1/converge.proto\x12\vconverge.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xcc\x04\n" +
+	"\x1aconverge/v1/converge.proto\x12\vconverge.v1\x1a\x19converge/v1/holdout.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xcc\x04\n" +
 	"\tWorkOrder\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12.\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1a.converge.v1.WorkOrderKindR\x04kind\x12-\n" +
@@ -3380,7 +3388,7 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\rhalted_reason\x18\b \x01(\tR\fhaltedReason\x12\x16\n" +
 	"\x06paused\x18\t \x01(\bR\x06paused\x120\n" +
 	"\x14stale_upstream_repos\x18\n" +
-	" \x03(\tR\x12staleUpstreamRepos\"\xa7\x06\n" +
+	" \x03(\tR\x12staleUpstreamRepos\"\xe0\x06\n" +
 	"\fRepoTaskSpec\x12,\n" +
 	"\x05order\x18\x01 \x01(\v2\x16.converge.v1.WorkOrderR\x05order\x12\x1b\n" +
 	"\trepo_path\x18\x02 \x01(\tR\brepoPath\x12@\n" +
@@ -3400,7 +3408,8 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\x10sandbox_pool_ref\x18\x0f \x01(\tR\x0esandboxPoolRef\x12)\n" +
 	"\x10fix_instructions\x18\x10 \x01(\tR\x0ffixInstructions\x12\x1b\n" +
 	"\tfix_actor\x18\x11 \x01(\tR\bfixActor\x12(\n" +
-	"\x10not_proven_notes\x18\x12 \x03(\tR\x0enotProvenNotes\"\x9d\x02\n" +
+	"\x10not_proven_notes\x18\x12 \x03(\tR\x0enotProvenNotes\x127\n" +
+	"\aholdout\x18\x13 \x01(\v2\x1d.converge.v1.PinnedHoldoutRefR\aholdout\"\x9d\x02\n" +
 	"\x10FleetRolloutSpec\x12,\n" +
 	"\x05order\x18\x01 \x01(\v2\x16.converge.v1.WorkOrderR\x05order\x12!\n" +
 	"\fcodemod_only\x18\x02 \x01(\bR\vcodemodOnly\x12\x18\n" +
@@ -3628,7 +3637,8 @@ var file_converge_v1_converge_proto_goTypes = []any{
 	nil,                           // 35: converge.v1.AttemptCellSummary.CriteriaEntry
 	nil,                           // 36: converge.v1.TraceEvent.MetadataEntry
 	(*durationpb.Duration)(nil),   // 37: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 38: google.protobuf.Timestamp
+	(*PinnedHoldoutRef)(nil),      // 38: converge.v1.PinnedHoldoutRef
+	(*timestamppb.Timestamp)(nil), // 39: google.protobuf.Timestamp
 }
 var file_converge_v1_converge_proto_depIdxs = []int32{
 	0,  // 0: converge.v1.WorkOrder.kind:type_name -> converge.v1.WorkOrderKind
@@ -3647,27 +3657,28 @@ var file_converge_v1_converge_proto_depIdxs = []int32{
 	37, // 13: converge.v1.RepoTaskSpec.poll_interval:type_name -> google.protobuf.Duration
 	37, // 14: converge.v1.RepoTaskSpec.lease_wait_timeout:type_name -> google.protobuf.Duration
 	37, // 15: converge.v1.RepoTaskSpec.verify_timeout:type_name -> google.protobuf.Duration
-	4,  // 16: converge.v1.FleetRolloutSpec.order:type_name -> converge.v1.WorkOrder
-	4,  // 17: converge.v1.FactoryRunSpec.order:type_name -> converge.v1.WorkOrder
-	7,  // 18: converge.v1.FactoryRunSpec.plan:type_name -> converge.v1.ExecutionPlan
-	37, // 19: converge.v1.BuilderMeta.duration:type_name -> google.protobuf.Duration
-	19, // 20: converge.v1.BuilderMeta.usage:type_name -> converge.v1.UsageSummary
-	4,  // 21: converge.v1.AuditRecord.order:type_name -> converge.v1.WorkOrder
-	9,  // 22: converge.v1.AuditRecord.proof:type_name -> converge.v1.ProofBundle
-	38, // 23: converge.v1.AuditRecord.timestamp:type_name -> google.protobuf.Timestamp
-	9,  // 24: converge.v1.RepoTaskResult.proof_bundle:type_name -> converge.v1.ProofBundle
-	4,  // 25: converge.v1.AbortChangeSpec.order:type_name -> converge.v1.WorkOrder
-	37, // 26: converge.v1.AbortChangeSpec.lease_wait_timeout:type_name -> google.protobuf.Duration
-	2,  // 27: converge.v1.LeaseAcquireSignal.priority:type_name -> converge.v1.Priority
-	10, // 28: converge.v1.ReviewVerdictSignal.decision:type_name -> converge.v1.ReviewDecision
-	38, // 29: converge.v1.TraceEvent.timestamp:type_name -> google.protobuf.Timestamp
-	36, // 30: converge.v1.TraceEvent.metadata:type_name -> converge.v1.TraceEvent.MetadataEntry
-	22, // 31: converge.v1.AuditChainRecord.record:type_name -> converge.v1.AuditRecord
-	32, // [32:32] is the sub-list for method output_type
-	32, // [32:32] is the sub-list for method input_type
-	32, // [32:32] is the sub-list for extension type_name
-	32, // [32:32] is the sub-list for extension extendee
-	0,  // [0:32] is the sub-list for field type_name
+	38, // 16: converge.v1.RepoTaskSpec.holdout:type_name -> converge.v1.PinnedHoldoutRef
+	4,  // 17: converge.v1.FleetRolloutSpec.order:type_name -> converge.v1.WorkOrder
+	4,  // 18: converge.v1.FactoryRunSpec.order:type_name -> converge.v1.WorkOrder
+	7,  // 19: converge.v1.FactoryRunSpec.plan:type_name -> converge.v1.ExecutionPlan
+	37, // 20: converge.v1.BuilderMeta.duration:type_name -> google.protobuf.Duration
+	19, // 21: converge.v1.BuilderMeta.usage:type_name -> converge.v1.UsageSummary
+	4,  // 22: converge.v1.AuditRecord.order:type_name -> converge.v1.WorkOrder
+	9,  // 23: converge.v1.AuditRecord.proof:type_name -> converge.v1.ProofBundle
+	39, // 24: converge.v1.AuditRecord.timestamp:type_name -> google.protobuf.Timestamp
+	9,  // 25: converge.v1.RepoTaskResult.proof_bundle:type_name -> converge.v1.ProofBundle
+	4,  // 26: converge.v1.AbortChangeSpec.order:type_name -> converge.v1.WorkOrder
+	37, // 27: converge.v1.AbortChangeSpec.lease_wait_timeout:type_name -> google.protobuf.Duration
+	2,  // 28: converge.v1.LeaseAcquireSignal.priority:type_name -> converge.v1.Priority
+	10, // 29: converge.v1.ReviewVerdictSignal.decision:type_name -> converge.v1.ReviewDecision
+	39, // 30: converge.v1.TraceEvent.timestamp:type_name -> google.protobuf.Timestamp
+	36, // 31: converge.v1.TraceEvent.metadata:type_name -> converge.v1.TraceEvent.MetadataEntry
+	22, // 32: converge.v1.AuditChainRecord.record:type_name -> converge.v1.AuditRecord
+	33, // [33:33] is the sub-list for method output_type
+	33, // [33:33] is the sub-list for method input_type
+	33, // [33:33] is the sub-list for extension type_name
+	33, // [33:33] is the sub-list for extension extendee
+	0,  // [0:33] is the sub-list for field type_name
 }
 
 func init() { file_converge_v1_converge_proto_init() }
@@ -3675,6 +3686,7 @@ func file_converge_v1_converge_proto_init() {
 	if File_converge_v1_converge_proto != nil {
 		return
 	}
+	file_converge_v1_holdout_proto_init()
 	file_converge_v1_converge_proto_msgTypes[8].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

@@ -64,6 +64,11 @@ type MissionInput struct {
 	TaskQueues             TaskQueues                `json:"taskQueues,omitempty"`
 	ContinueAsNewThreshold int                    `json:"continueAsNewThreshold,omitempty"`
 	Carryover              *MissionCarryoverState `json:"carryover,omitempty"`
+	HoldoutBundleRef       string                 `json:"holdoutBundleRef,omitempty"`
+	HoldoutBundleSHA256    string                 `json:"holdoutBundleSha256,omitempty"`
+	HoldoutStage           string                 `json:"holdoutStage,omitempty"`
+	HoldoutTargetURL       string                 `json:"holdoutTargetUrl,omitempty"`
+	HoldoutPreviewEnv      string                 `json:"holdoutPreviewEnv,omitempty"`
 }
 
 // MissionCarryoverState holds compact mission workflow state preserved across ContinueAsNew boundaries.
@@ -82,6 +87,13 @@ func resolveChildWorkflow(name string, defaultFn any) any {
 		return trimmed
 	}
 	return defaultFn
+}
+
+func firstNonEmpty(a, b string) string {
+	if trimmed := strings.TrimSpace(a); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimSpace(b)
 }
 
 // MissionAttachSourceSignal records a validated external context attachment on the mission.
@@ -121,8 +133,13 @@ type MissionApprovePlanSignal struct {
 	CodemodOnly   bool   `json:"codemodOnly"`
 	Command       string `json:"command,omitempty"`
 	Model         string `json:"model,omitempty"`
-	Concurrency   int    `json:"concurrency,omitempty"`
-	TrainMode     string `json:"trainMode,omitempty"`
+	Concurrency         int    `json:"concurrency,omitempty"`
+	TrainMode           string `json:"trainMode,omitempty"`
+	HoldoutBundleRef    string `json:"holdoutBundleRef,omitempty"`
+	HoldoutBundleSHA256 string `json:"holdoutBundleSha256,omitempty"`
+	HoldoutStage        string `json:"holdoutStage,omitempty"`
+	HoldoutTargetURL    string `json:"holdoutTargetUrl,omitempty"`
+	HoldoutPreviewEnv   string `json:"holdoutPreviewEnv,omitempty"`
 }
 
 // MissionRevisePlanSignal unfreezes the spec and returns the mission to CLARIFYING.
@@ -647,14 +664,24 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 				WorkflowID:        childID,
 				ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 			})
+			holdoutRef := firstNonEmpty(sig.HoldoutBundleRef, in.HoldoutBundleRef)
+			holdoutSHA := firstNonEmpty(sig.HoldoutBundleSHA256, in.HoldoutBundleSHA256)
+			holdoutStage := firstNonEmpty(sig.HoldoutStage, in.HoldoutStage)
+			holdoutTargetURL := firstNonEmpty(sig.HoldoutTargetURL, in.HoldoutTargetURL)
+			holdoutPreviewEnv := firstNonEmpty(sig.HoldoutPreviewEnv, in.HoldoutPreviewEnv)
 			fut := workflow.ExecuteChildWorkflow(cCtx, resolveChildWorkflow(in.RepoTaskWorkflowName, RepoTaskWorkflow), RepoTaskInput{
-				Order:         order,
-				RepoPath:      repo,
-				EffectiveTier: currentPlan.EffectiveTier,
-				CodemodOnly:   sig.CodemodOnly,
-				Command:       sig.Command,
-				Model:         sig.Model,
-				TaskQueues:    in.TaskQueues,
+				Order:               order,
+				RepoPath:            repo,
+				EffectiveTier:       currentPlan.EffectiveTier,
+				CodemodOnly:         sig.CodemodOnly,
+				Command:             sig.Command,
+				Model:               sig.Model,
+				TaskQueues:          in.TaskQueues,
+				HoldoutBundleRef:    holdoutRef,
+				HoldoutBundleSHA256: holdoutSHA,
+				HoldoutStage:        holdoutStage,
+				HoldoutTargetURL:    holdoutTargetURL,
+				HoldoutPreviewEnv:   holdoutPreviewEnv,
 			})
 			ac := &activeMissionChild{
 				future:     fut,

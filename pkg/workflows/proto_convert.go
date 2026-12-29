@@ -25,6 +25,13 @@ func fromDurationPB(d *durationpb.Duration) time.Duration {
 
 // RepoTaskInputToProto converts a workflows.RepoTaskInput into a *convergev1.RepoTaskSpec.
 func RepoTaskInputToProto(in RepoTaskInput) *convergev1.RepoTaskSpec {
+	var holdoutRef *convergev1.PinnedHoldoutRef
+	if in.HoldoutBundleRef != "" || in.HoldoutBundleSHA256 != "" {
+		holdoutRef = &convergev1.PinnedHoldoutRef{
+			BundleRef:    in.HoldoutBundleRef,
+			BundleSha256: in.HoldoutBundleSHA256,
+		}
+	}
 	return &convergev1.RepoTaskSpec{
 		Order:            converge.WorkOrderToProto(in.Order),
 		RepoPath:         in.RepoPath,
@@ -44,6 +51,7 @@ func RepoTaskInputToProto(in RepoTaskInput) *convergev1.RepoTaskSpec {
 		FixInstructions:  in.FixInstructions,
 		FixActor:         in.FixActor,
 		NotProvenNotes:   slices.Clone(in.NotProvenNotes),
+		Holdout:          holdoutRef,
 	}
 }
 
@@ -53,24 +61,26 @@ func RepoTaskInputFromProto(p *convergev1.RepoTaskSpec) RepoTaskInput {
 		return RepoTaskInput{}
 	}
 	return RepoTaskInput{
-		Order:            converge.WorkOrderFromProto(p.GetOrder()),
-		RepoPath:         p.GetRepoPath(),
-		EffectiveTier:    converge.AutonomyTierFromProto(p.GetEffectiveTier()),
-		CodemodOnly:      p.GetCodemodOnly(),
-		Command:          p.GetCommand(),
-		Model:            p.GetModel(),
-		ReviewerIDs:      slices.Clone(p.GetReviewerIds()),
-		LeaseWorkflowID:  p.GetLeaseWorkflowId(),
-		PollInterval:     fromDurationPB(p.GetPollInterval()),
-		LeaseWaitTimeout: fromDurationPB(p.GetLeaseWaitTimeout()),
-		VerifyTimeout:    fromDurationPB(p.GetVerifyTimeout()),
-		ExistingChangeID: p.GetExistingChangeId(),
-		ExistingBranch:   p.GetExistingBranch(),
-		ExpectedHeadSHA:  p.GetExpectedHeadSha(),
-		SandboxPoolRef:   p.GetSandboxPoolRef(),
-		FixInstructions:  p.GetFixInstructions(),
-		FixActor:         p.GetFixActor(),
-		NotProvenNotes:   slices.Clone(p.GetNotProvenNotes()),
+		Order:               converge.WorkOrderFromProto(p.GetOrder()),
+		RepoPath:            p.GetRepoPath(),
+		EffectiveTier:       converge.AutonomyTierFromProto(p.GetEffectiveTier()),
+		CodemodOnly:         p.GetCodemodOnly(),
+		Command:             p.GetCommand(),
+		Model:               p.GetModel(),
+		ReviewerIDs:         slices.Clone(p.GetReviewerIds()),
+		LeaseWorkflowID:     p.GetLeaseWorkflowId(),
+		PollInterval:        fromDurationPB(p.GetPollInterval()),
+		LeaseWaitTimeout:    fromDurationPB(p.GetLeaseWaitTimeout()),
+		VerifyTimeout:       fromDurationPB(p.GetVerifyTimeout()),
+		ExistingChangeID:    p.GetExistingChangeId(),
+		ExistingBranch:      p.GetExistingBranch(),
+		ExpectedHeadSHA:     p.GetExpectedHeadSha(),
+		SandboxPoolRef:      p.GetSandboxPoolRef(),
+		FixInstructions:     p.GetFixInstructions(),
+		FixActor:            p.GetFixActor(),
+		NotProvenNotes:      slices.Clone(p.GetNotProvenNotes()),
+		HoldoutBundleRef:    p.GetHoldout().GetBundleRef(),
+		HoldoutBundleSHA256: p.GetHoldout().GetBundleSha256(),
 	}
 }
 

@@ -282,3 +282,176 @@ func TestRepoTaskWorkflow_PrePushHoldoutDisabledEmitsNoActivity(t *testing.T) {
 		t.Fatalf("completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
 	}
 }
+
+func TestRepoTaskWorkflow_PostPreviewHoldoutPassAndFail(t *testing.T) {
+	runCase := func(t *testing.T, holdoutPassed bool) (RepoTaskResult, int) {
+		t.Helper()
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.RegisterWorkflow(RepoTaskWorkflow)
+		env.RegisterActivity(acts)
+		env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+		env.OnActivity(acts.EnsureRepoLease, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+			RepoPath:          "acme/platform/shell-bff",
+			AllowAutoMerge:    true,
+			AllowLLMAutoMerge: true,
+			MinConfidence:     4,
+		}, nil)
+		env.OnActivity(acts.RecordTraceEvent, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.UpsertRunSnapshot, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.AppendRunEvent, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.NotifyMilestone, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+			MainBaseSHA:    "base111",
+			BaseSHA:        "base111",
+			TarballURL:     "https://storage.example/tar.gz",
+			UploadPatchURL: "https://storage.example/patch.put",
+			UploadMetaURL:  "https://storage.example/meta.put",
+		}, nil)
+		env.OnActivity(acts.CreateTaskBudget, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.DeleteTaskBudget, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.RefreshTaskBudget, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.ValidateCheckpoint, mock.Anything, mock.Anything).Return(activities.ValidateCheckpointResult{Valid: false}, nil)
+		env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+			ExitCode:    0,
+			PatchURI:    "gs://bucket/patch.diff",
+			PatchSHA256: "sha256-ok",
+			MetaURI:     "gs://bucket/meta.json",
+		}, nil)
+		env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(activities.DiffInspectAndPushResult{
+			HeadSHA:           "head444",
+			ChangedFilesCount: 1,
+		}, nil)
+		env.OnSignalExternalWorkflow(
+			mock.Anything, mock.Anything, mock.Anything, SignalAcquireLease, mock.Anything,
+		).Return(func(_, _, _, _ string, _ interface{}) error {
+			env.SignalWorkflow(SignalLeaseGranted, LeaseGrant{Epoch: 1})
+			return nil
+		})
+		env.OnSignalExternalWorkflow(
+			mock.Anything, mock.Anything, mock.Anything, SignalReleaseLease, mock.Anything,
+		).Return(nil)
+		env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{ChangeID: "92"}, nil)
+		env.OnActivity(acts.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{
+			CIFinished:        true,
+			CIGreen:           true,
+			HasReviewDecision: true,
+			LiveMergeState: converge.MergeState{
+				ChangeHeadSHA:   "head444",
+				CISourceSHA:     "head444",
+				LiveMainHeadSHA: "base111",
+			},
+			Review: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     "head444",
+				AuthorActor:     "bot",
+				ApproverActor:   "reviewer-1",
+				MergeConfidence: 5,
+			},
+		}, nil)
+		env.OnActivity(acts.CollectCIProofs, mock.Anything, mock.Anything).Return([]converge.CriterionProof{{
+			CriterionID: "ci-unit",
+			ProofKind:   "ci",
+			Status:      converge.ProofProven,
+		}}, nil)
+		env.OnActivity(acts.UpdateChangeBody, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.MarkChangeReady, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+			ChangeHeadSHA:   "head444",
+			CISourceSHA:     "head444",
+			LiveMainHeadSHA: "base111",
+		}, nil).Maybe()
+		env.OnActivity(acts.AtomicMerge, mock.Anything, mock.Anything).Return(nil).Maybe()
+
+		holdoutSHA := strings.Repeat("d", 64)
+		holdoutCalls := 0
+		env.OnActivity(acts.EvaluateHoldout, mock.Anything, mock.Anything).Return(func(_ context.Context, req activities.EvaluateHoldoutRequest) (activities.EvaluateHoldoutResult, error) {
+			holdoutCalls++
+			if req.Stage != "post_preview" || req.TargetURL != "https://previews.example.com" || req.PreviewEnvHeader != "factory-pg-92" {
+				t.Fatalf("unexpected post_preview holdout request: %+v", req)
+			}
+			fb := "holdout: PASS executed=6 passed=6 failed=0"
+			failed := 0
+			if !holdoutPassed {
+				fb = "holdout: FAIL executed=6 passed=5 failed=1\n- id=sbff.06_preview_health_unauth_denied result=fail category=status_mismatch status=200 expected=401"
+				failed = 1
+			}
+			return activities.EvaluateHoldoutResult{
+				Passed:       holdoutPassed,
+				Executed:     6,
+				Failed:       failed,
+				Feedback:     fb,
+				CostCents:    1,
+				BundleSHA256: holdoutSHA,
+			}, nil
+		})
+
+		env.ExecuteWorkflow(RepoTaskWorkflow, RepoTaskInput{
+			Order: converge.WorkOrder{
+				RunID:             "post-preview-1",
+				IntentSummary:     "Boundary check",
+				MaxRepairAttempts: 1,
+				AllowAutoMerge:    true,
+			},
+			RepoPath:            "acme/platform/shell-bff",
+			EffectiveTier:       converge.AutonomyTier0Automated,
+			Command:             "Update handler",
+			Model:               "gemini-2.5-flash",
+			PollInterval:        time.Second,
+			HoldoutBundleRef:    "gs://acme-factory-holdouts/v1/shell-bff/1.0.0/" + holdoutSHA + ".pb",
+			HoldoutBundleSHA256: holdoutSHA,
+			HoldoutStage:        "post_preview",
+			HoldoutTargetURL:    "https://previews.example.com",
+			HoldoutPreviewEnv:   "factory-pg-92",
+		})
+		if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+			t.Fatalf("completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+		}
+		var out RepoTaskResult
+		if err := env.GetWorkflowResult(&out); err != nil {
+			t.Fatalf("GetWorkflowResult: %v", err)
+		}
+		return out, holdoutCalls
+	}
+
+	t.Run("pass_proceeds_to_merge", func(t *testing.T) {
+		res, calls := runCase(t, true)
+		if calls != 1 {
+			t.Fatalf("expected exactly 1 post_preview holdout call, got %d", calls)
+		}
+		if res.Outcome != "MERGED" {
+			t.Fatalf("expected MERGED, got %+v", res)
+		}
+		found := false
+		for _, p := range res.Proof.Results {
+			if p.CriterionID == "holdout_post_preview" && p.Status == converge.ProofProven {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected holdout_post_preview PROVEN proof, got %+v", res.Proof.Results)
+		}
+	})
+
+	t.Run("fail_blocks_automerge_and_escalates", func(t *testing.T) {
+		res, calls := runCase(t, false)
+		if calls != 1 {
+			t.Fatalf("expected exactly 1 post_preview holdout call, got %d", calls)
+		}
+		if res.Outcome != "ESCALATED" || res.Reason != "holdout_verification_failed" {
+			t.Fatalf("expected ESCALATED/holdout_verification_failed, got %+v", res)
+		}
+		found := false
+		for _, p := range res.Proof.Results {
+			if p.CriterionID == "holdout_post_preview" && p.Status == converge.ProofFailed {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected holdout_post_preview FAILED proof, got %+v", res.Proof.Results)
+		}
+	})
+}

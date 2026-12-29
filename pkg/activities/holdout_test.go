@@ -150,4 +150,42 @@ func TestEvaluateHoldout_RedactsDLPFeedbackCapsSizeAndVerifiesBundleDigest(t *te
 	if !errors.As(err, &appErr) || !appErr.NonRetryable() || appErr.Type() != "HoldoutBundleSHA256Mismatch" {
 		t.Fatalf("expected non-retryable HoldoutBundleSHA256Mismatch, got %v", err)
 	}
+
+	// Empty returned BundleSHA256 must also fail closed when !Skipped.
+	verifier.res = EvaluateHoldoutResult{
+		Passed:       true,
+		BundleSHA256: "",
+	}
+	_, err = acts.EvaluateHoldout(t.Context(), EvaluateHoldoutRequest{
+		RunID:               "r-1",
+		RepoPath:            "org/svc",
+		PatchURI:            "gs://bucket/patch.diff",
+		HoldoutBundleRef:    "gs://bucket/holdout.pb",
+		HoldoutBundleSHA256: validSHA,
+	})
+	if !errors.As(err, &appErr) || !appErr.NonRetryable() || appErr.Type() != "HoldoutBundleSHA256Mismatch" {
+		t.Fatalf("expected non-retryable HoldoutBundleSHA256Mismatch on empty digest, got %v", err)
+	}
+
+	// Post-preview stage runs without PatchURI and forwards TargetURL + PreviewEnvHeader.
+	verifier.res = EvaluateHoldoutResult{
+		Passed:       true,
+		Executed:     1,
+		BundleSHA256: validSHA,
+	}
+	res, err = acts.EvaluateHoldout(t.Context(), EvaluateHoldoutRequest{
+		RunID:               "r-2",
+		RepoPath:            "acme/platform/shell-bff",
+		HoldoutBundleRef:    "gs://bucket/holdout.pb",
+		HoldoutBundleSHA256: validSHA,
+		Stage:               "post_preview",
+		TargetURL:           "https://previews.example.com",
+		PreviewEnvHeader:    "factory-pg-r2",
+	})
+	if err != nil || !res.Passed || res.Skipped {
+		t.Fatalf("expected post_preview holdout pass, got res=%+v err=%v", res, err)
+	}
+	if verifier.lastReq.TargetURL != "https://previews.example.com" || verifier.lastReq.PreviewEnvHeader != "factory-pg-r2" {
+		t.Fatalf("unexpected forwarded target fields: %+v", verifier.lastReq)
+	}
 }

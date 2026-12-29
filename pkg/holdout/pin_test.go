@@ -159,6 +159,27 @@ func TestSanitizeResultForBuilder_DLPScrubbingFailClosed(t *testing.T) {
 	if failClosedOut != redactedPlaceholder {
 		t.Fatalf("expected fixed redacted placeholder on inspector error, got %q", failClosedOut)
 	}
+
+	// Secret spanning the 64-byte scenario-ID truncation boundary must be caught BEFORE truncation.
+	splitSecret := strings.Repeat("a", 58) + "SPLIT_SECRET_TOKEN_999"
+	splitRes := Result{
+		Passed:   false,
+		Executed: 1,
+		Failed:   1,
+		Outcomes: []ScenarioOutcome{
+			{ID: splitSecret, Passed: false, StatusCode: 500, Reason: "status 500 != expected 200"},
+		},
+	}
+	splitInspector := failingInspectorFunc(func(_ context.Context, text string) ([]string, error) {
+		if strings.Contains(text, "SPLIT_SECRET_TOKEN_999") {
+			return []string{"CUSTOM_SPLIT_SECRET"}, nil
+		}
+		return nil, nil
+	})
+	splitOut := SanitizeResultForBuilderWithDLP(t.Context(), splitInspector, splitRes, 1024)
+	if !strings.Contains(splitOut, redactedIDToken) || strings.Contains(splitOut, "SPLIT_SECRET") {
+		t.Fatalf("expected split-boundary secret ID to be redacted pre-truncation, got %q", splitOut)
+	}
 }
 
 type failingInspectorFunc func(ctx context.Context, text string) ([]string, error)

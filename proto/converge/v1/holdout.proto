@@ -1,0 +1,93 @@
+syntax = "proto3";
+package converge.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/divergedev/converge/gen/converge/v1;convergev1";
+
+message SignedHoldoutEnvelope {
+  uint32 schema_version = 1;
+  string payload_type = 2;
+  bytes payload = 3;
+  repeated EnvelopeSignature signatures = 4;
+}
+
+message EnvelopeSignature {
+  string key_id = 1;
+  string algorithm = 2;
+  bytes sig = 3;
+}
+
+enum TargetMode {
+  TARGET_MODE_UNSPECIFIED = 0;
+  TARGET_MODE_STATIC_URL = 1;
+  TARGET_MODE_DYNAMIC_PREVIEW = 2;
+}
+
+enum HttpMethod {
+  HTTP_METHOD_UNSPECIFIED = 0;
+  HTTP_METHOD_GET = 1;
+  HTTP_METHOD_POST = 2;
+  HTTP_METHOD_PUT = 3;
+  HTTP_METHOD_PATCH = 4;
+  HTTP_METHOD_DELETE = 5;
+  HTTP_METHOD_HEAD = 6;
+}
+
+enum AuthProfile {
+  AUTH_PROFILE_UNSPECIFIED = 0;
+  AUTH_PROFILE_NONE = 1;
+  AUTH_PROFILE_CREDENTIAL_BROKER = 2;
+}
+
+message HoldoutHeader {
+  string name = 1;
+  string value = 2;
+}
+
+message HoldoutAssertion {
+  oneof kind {
+    uint32 expect_status = 1;
+    string require_substring = 2;
+    string forbid_substring = 3;
+  }
+}
+
+message HoldoutProvenance {
+  string gitlab_project_id = 1;
+  string gitlab_project_path = 2;
+  string commit_sha = 3;
+  string ref = 4;
+  string mr_iid = 5;
+  google.protobuf.Timestamp built_at = 6;
+}
+
+message HoldoutScenario {
+  string id = 1;
+  string repo_pattern = 2;
+  HttpMethod method = 3;
+  string path = 4;
+  repeated HoldoutHeader headers = 5;
+  bytes body = 6;
+  google.protobuf.Duration max_latency = 7;
+  AuthProfile auth_profile = 8;
+  repeated HoldoutAssertion assertions = 9;
+}
+
+message HoldoutBundle {
+  uint32 schema_version = 1;
+  string suite = 2;
+  string semver = 3;
+  TargetMode target_mode = 4;
+  string target_url = 5;
+  repeated HoldoutScenario scenarios = 6;
+  HoldoutProvenance provenance = 7;
+}
+
+message PinnedHoldoutRef {
+  string bundle_ref = 1;
+  string bundle_sha256 = 2;
+  string suite = 3;
+  string semver = 4;
+}
