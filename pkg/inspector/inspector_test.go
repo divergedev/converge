@@ -865,3 +865,43 @@ func TestLocalGitBranchPusher_RejectsOmittedModeSymlinkEdit(t *testing.T) {
 		t.Fatalf("expected branch fix/symlink not to be pushed, got %q", refs)
 	}
 }
+
+type conflictPusher struct{}
+
+func (conflictPusher) ApplyAndPush(context.Context, ApplyAndPushRequest) (string, error) {
+	return "", &HumanPushConflictError{
+		Branch:      "converge/r-cas",
+		ExpectedSHA: "abc123",
+		Cause:       errors.New("stale info"),
+	}
+}
+
+func TestInspectAndPush_HumanPushConflictIsNonRetryable(t *testing.T) {
+	patch := []byte("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+	sum := sha256.Sum256(patch)
+	insp := &PatchInspector{
+		Fetcher: stubFetcher{data: patch},
+		Pusher:  conflictPusher{},
+	}
+	_, err := insp.InspectAndPush(context.Background(), activities.DiffInspectAndPushRequest{
+		RunID:               "r-cas",
+		RepoPath:            "org/repo",
+		BaseSHA:             "base-1",
+		ExpectedHeadSHA:     "abc123",
+		WorkingBranch:       "converge/r-cas",
+		CommitTitle:         "update",
+		PatchURI:            "mem://cas",
+		ExpectedPatchSHA256: hex.EncodeToString(sum[:]),
+		ReplaceBranch:       true,
+	})
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != "HumanPushConflict" || !appErr.NonRetryable() {
+		t.Fatalf("expected non-retryable HumanPushConflict ApplicationError, got %v", err)
+	}
+	if !isPushCASMismatch(errors.New("rejected: [rejected] fix -> fix (stale info)")) {
+		t.Fatal("expected stale info detected as push CAS mismatch")
+	}
+	if isPushCASMismatch(errors.New("connection reset by peer")) {
+		t.Fatal("expected network error not classified as push CAS mismatch")
+	}
+}

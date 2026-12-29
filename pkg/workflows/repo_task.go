@@ -150,6 +150,30 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	vcsCloseCtx := workflow.WithActivityOptions(ctx, vcsCloseOpts)
 	sandboxCtx := workflow.WithActivityOptions(ctx, sandboxOpts)
 	sandboxShortCtx := workflow.WithActivityOptions(ctx, sandboxShortOpts)
+	criticOpts := workflow.ActivityOptions{
+		StartToCloseTimeout:    90 * time.Second,
+		HeartbeatTimeout:       30 * time.Second,
+		ScheduleToCloseTimeout: 6 * time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval:    2 * time.Second,
+			BackoffCoefficient: 2.0,
+			MaximumInterval:    30 * time.Second,
+			MaximumAttempts:    3,
+		},
+	}
+	criticCtx := workflow.WithActivityOptions(ctx, criticOpts)
+	holdoutOpts := workflow.ActivityOptions{
+		StartToCloseTimeout:    3 * time.Minute,
+		HeartbeatTimeout:       30 * time.Second,
+		ScheduleToCloseTimeout: 8 * time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval:    5 * time.Second,
+			BackoffCoefficient: 2.0,
+			MaximumInterval:    30 * time.Second,
+			MaximumAttempts:    2,
+		},
+	}
+	holdoutCtx := workflow.WithActivityOptions(ctx, holdoutOpts)
 
 	if strings.TrimSpace(in.ExistingChangeID) != "" && strings.TrimSpace(in.ExistingBranch) == "" {
 		return RepoTaskResult{}, temporal.NewNonRetryableApplicationError("ExistingBranch is required when ExistingChangeID is set", "ERR_INPUT", nil)
@@ -516,11 +540,17 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	var (
 		budgetCreated        bool
 		heldLeaseEpoch       uint64
+		heldLeaseAcquireID   string
+		heldLeaseWaiterSeq   uint64
+		leaseWaiterSeq       uint64
 		heldLease            bool
 		stateVersion         int64
 		lastGraphSHA256      string
 		lastGraphGeneratedAt time.Time
 		lastGraphStale       bool
+		lastVerdictSeq       int64
+		seenIdempotencyKeys  = make(map[string]struct{})
+		seenFailureDigests   = make(map[string]struct{})
 	)
 
 	useRunIndexProjection := false
@@ -579,7 +609,10 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			return
 		}
 		info := workflow.GetInfo(ctx)
-		_ = workflow.ExecuteActivity(projCtx, actRef.UpsertRunSnapshot, buildRunRecord(state, action, outcomeReason, attempt)).Get(projCtx, nil)
+		if err := workflow.ExecuteActivity(projCtx, actRef.UpsertRunSnapshot, buildRunRecord(state, action, outcomeReason, attempt)).Get(projCtx, nil); err != nil {
+			workflow.GetLogger(ctx).Warn("UpsertRunSnapshot failed",
+				"workflow_id", info.WorkflowExecution.ID, "state", state, "action", action, "error", err)
+		}
 		payload, _ := json.Marshal(map[string]any{
 			"action":   action,
 			"state":    state,
@@ -615,9 +648,13 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		_ = workflow.SignalExternalWorkflow(releaseCtx, leaseWFID, "", SignalReleaseLease, LeaseReleaseSignal{
 			RequesterWorkflowID: wfID,
 			Epoch:               heldLeaseEpoch,
+			AcquireID:           heldLeaseAcquireID,
+			WaiterSeq:           heldLeaseWaiterSeq,
 		}).Get(releaseCtx, nil)
 		heldLease = false
 		heldLeaseEpoch = 0
+		heldLeaseAcquireID = ""
+		heldLeaseWaiterSeq = 0
 	}
 
 	defer func() {
@@ -628,6 +665,8 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			_ = workflow.SignalExternalWorkflow(disconnCtx, leaseWFID, "", SignalReleaseLease, LeaseReleaseSignal{
 				RequesterWorkflowID: wfID,
 				Epoch:               heldLeaseEpoch,
+				AcquireID:           heldLeaseAcquireID,
+				WaiterSeq:           heldLeaseWaiterSeq,
 			}).Get(disconnCtx, nil)
 			heldLease = false
 		}
@@ -983,10 +1022,15 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			return 0, "", err
 		}
 		wfID := workflow.GetInfo(ctx).WorkflowExecution.ID
+		leaseWaiterSeq++
+		waiterSeq := leaseWaiterSeq
+		acquireID := fmt.Sprintf("%s:%d", in.Order.RunID, waiterSeq)
 		if err := workflow.SignalExternalWorkflow(ctx, leaseWFID, "", SignalAcquireLease, LeaseAcquireSignal{
 			RequesterWorkflowID: wfID,
 			Priority:            in.Order.Priority,
 			Purpose:             purpose,
+			AcquireID:           acquireID,
+			WaiterSeq:           waiterSeq,
 		}).Get(ctx, nil); err != nil {
 			return 0, "", err
 		}
@@ -1029,13 +1073,31 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			sel.Select(ctx)
 		}
 		if aborted {
+			disconnCtx, cancel := workflow.NewDisconnectedContext(ctx)
+			_ = workflow.SignalExternalWorkflow(disconnCtx, leaseWFID, "", SignalReleaseLease, LeaseReleaseSignal{
+				RequesterWorkflowID: wfID,
+				Epoch:               0,
+				AcquireID:           acquireID,
+				WaiterSeq:           waiterSeq,
+			}).Get(disconnCtx, nil)
+			cancel()
 			return 0, abortReason, temporal.NewCanceledError(abortReason)
 		}
 		if timedOut {
+			disconnCtx, cancel := workflow.NewDisconnectedContext(ctx)
+			_ = workflow.SignalExternalWorkflow(disconnCtx, leaseWFID, "", SignalReleaseLease, LeaseReleaseSignal{
+				RequesterWorkflowID: wfID,
+				Epoch:               0,
+				AcquireID:           acquireID,
+				WaiterSeq:           waiterSeq,
+			}).Get(disconnCtx, nil)
+			cancel()
 			return 0, "lease_acquire_timeout", fmt.Errorf("timed out waiting for repo write lease")
 		}
 		heldLease = true
 		heldLeaseEpoch = grant.Epoch
+		heldLeaseAcquireID = acquireID
+		heldLeaseWaiterSeq = waiterSeq
 		return grant.Epoch, "", nil
 	}
 
@@ -1171,20 +1233,44 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					var sig ReviewVerdictSignal
 					c.Receive(ctx, &sig)
 					cancelPoll()
-					if sig.Decision.ApprovedSHA == "" || sig.Decision.ApprovedSHA == snap.HeadSHA {
-						next := sig.Decision
-						if next.ApprovedSHA == "" {
-							next.ApprovedSHA = snap.HeadSHA
-						}
-						if next.MergeConfidence == 0 && sig.PreserveConfidence &&
-							reviewDecision.MergeConfidence > 0 &&
-							strings.EqualFold(strings.TrimSpace(reviewDecision.ApprovedSHA), strings.TrimSpace(next.ApprovedSHA)) {
-							next.MergeConfidence = reviewDecision.MergeConfidence
-							next.TruncatedDiff = reviewDecision.TruncatedDiff
-						}
-						reviewDecision = next
-						hasReview = true
+					next := sig.Decision
+					approvedSHA := strings.TrimSpace(next.ApprovedSHA)
+					// Fail closed: reject empty ApprovedSHA wildcard.
+					if approvedSHA == "" || !strings.EqualFold(approvedSHA, snap.HeadSHA) {
+						return
 					}
+					idemKey := strings.TrimSpace(sig.IdempotencyKey)
+					if idemKey == "" {
+						idemKey = strings.TrimSpace(next.IdempotencyKey)
+					}
+					if idemKey != "" {
+						if _, dup := seenIdempotencyKeys[idemKey]; dup {
+							return
+						}
+					}
+					seq := sig.VerdictSeq
+					if seq == 0 {
+						seq = next.VerdictSeq
+					}
+					if seq > 0 && seq <= lastVerdictSeq {
+						return
+					}
+					if next.MergeConfidence == 0 && sig.PreserveConfidence &&
+						reviewDecision.MergeConfidence > 0 &&
+						strings.EqualFold(strings.TrimSpace(reviewDecision.ApprovedSHA), approvedSHA) {
+						next.MergeConfidence = reviewDecision.MergeConfidence
+						next.TruncatedDiff = reviewDecision.TruncatedDiff
+					}
+					if seq > 0 {
+						next.VerdictSeq = seq
+						lastVerdictSeq = seq
+					}
+					if idemKey != "" {
+						next.IdempotencyKey = idemKey
+						seenIdempotencyKeys[idemKey] = struct{}{}
+					}
+					reviewDecision = next
+					hasReview = true
 				})
 				handleAbort := func(c workflow.ReceiveChannel, _ bool) {
 					var sig AbortSignal
@@ -1253,7 +1339,9 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 								ciSourceSHA = snap.HeadSHA
 							}
 						}
-						if polled.HasReviewDecision {
+						if polled.HasReviewDecision &&
+							strings.TrimSpace(polled.Review.ApprovedSHA) != "" &&
+							strings.EqualFold(strings.TrimSpace(polled.Review.ApprovedSHA), snap.HeadSHA) {
 							reviewDecision = polled.Review
 							hasReview = true
 						}
@@ -2134,8 +2222,19 @@ taskLoop:
 					criticReq.ParentPatchURI = activeParentPatchURI
 				}
 				var criticRes activities.EvaluateDiffCriticResult
-				if err := workflow.ExecuteActivity(shortCtx, actRef.EvaluateDiffCritic, criticReq).Get(ctx, &criticRes); err != nil {
-					return RepoTaskResult{}, err
+				if err := workflow.ExecuteActivity(criticCtx, actRef.EvaluateDiffCritic, criticReq).Get(ctx, &criticRes); err != nil {
+					var timeoutErr *temporal.TimeoutError
+					var appErr *temporal.ApplicationError
+					if errors.As(err, &timeoutErr) || errors.As(err, &appErr) {
+						workflow.GetLogger(ctx).Warn("pre-push critic terminated with error; degrading to skipped",
+							"runId", in.Order.RunID, "error", err)
+						criticRes = activities.EvaluateDiffCriticResult{
+							Skipped:    true,
+							SkipReason: fmt.Sprintf("critic_terminal_error:%s", err.Error()),
+						}
+					} else {
+						return RepoTaskResult{}, err
+					}
 				}
 				proof.SpendCentsUSD += criticRes.CostCents
 				if criticRes.Skipped {
@@ -2177,6 +2276,12 @@ taskLoop:
 							Job:        "critic",
 							Diagnostic: strings.Join(blockingItems, "\n"),
 						})
+						if digest != "" {
+							if _, seen := seenFailureDigests[digest]; seen {
+								stuck = true
+							}
+							seenFailureDigests[digest] = struct{}{}
+						}
 						lastFailureDigest = digest
 						if attempt < attemptLimit && budgetRemaining && !stuck {
 							continue
@@ -2268,7 +2373,7 @@ taskLoop:
 					holdoutReq.ParentPatchURI = activeParentPatchURI
 				}
 				var holdoutRes activities.EvaluateHoldoutResult
-				if err := workflow.ExecuteActivity(shortCtx, actRef.EvaluateHoldout, holdoutReq).Get(ctx, &holdoutRes); err != nil {
+				if err := workflow.ExecuteActivity(holdoutCtx, actRef.EvaluateHoldout, holdoutReq).Get(ctx, &holdoutRes); err != nil {
 					return RepoTaskResult{}, err
 				}
 				proof.SpendCentsUSD += holdoutRes.CostCents
@@ -2308,6 +2413,12 @@ taskLoop:
 								Job:        "holdout",
 								Diagnostic: strings.Join(holdoutItems, "\n"),
 							})
+							if digest != "" {
+								if _, seen := seenFailureDigests[digest]; seen {
+									stuck = true
+								}
+								seenFailureDigests[digest] = struct{}{}
+							}
 							lastFailureDigest = digest
 							if attempt < attemptLimit && budgetRemaining && !stuck {
 								continue
@@ -2594,6 +2705,12 @@ taskLoop:
 				}
 				syncArchiveSnapshot()
 			}
+			if outFailureFP != "" {
+				if _, seen := seenFailureDigests[outFailureFP]; seen {
+					stuck = true
+				}
+				seenFailureDigests[outFailureFP] = struct{}{}
+			}
 			if stuck || (failDigest != "" && failDigest == lastFailureDigest) {
 				if outerLoopEnabled &&
 					policy.AutoEscalateOnStuck &&
@@ -2607,7 +2724,7 @@ taskLoop:
 							activeModel = nextRung.Model
 							activeRungID = nextRung.ID
 							lastFailureDigest = ""
-							stuckDet = repair.NewStuckLoopDetector(2)
+							// Keep stuckDet and seenFailureDigests monotonic across model escalations to prevent oscillation.
 							emitTrace(shortCtx, "AutoEscalateStuckLoop", snap.State, attempt, 0)
 							continue
 						}

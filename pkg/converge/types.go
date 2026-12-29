@@ -42,6 +42,20 @@ const (
 	VerdictNone             ReviewVerdict = "NONE"
 	VerdictApproved         ReviewVerdict = "APPROVED"
 	VerdictChangesRequested ReviewVerdict = "CHANGES_REQUESTED"
+	VerdictNeedsHuman       ReviewVerdict = "NEEDS_HUMAN"
+	VerdictIncomplete       ReviewVerdict = "INCOMPLETE"
+)
+
+// VerificationHint is the closed enum of additional verification actions an
+// independent reviewer may request on a change.
+type VerificationHint string
+
+const (
+	VerificationHintNone            VerificationHint = ""
+	VerificationHintNoneExplicit    VerificationHint = "none"
+	VerificationHintUnitTest        VerificationHint = "unit_test"
+	VerificationHintIntegrationTest VerificationHint = "integration_test"
+	VerificationHintManualReview    VerificationHint = "manual_review"
 )
 
 // ChangeOrigin identifies whether a change request was created by Converge or adopted externally.
@@ -316,16 +330,20 @@ type ProofBundle struct {
 	Results               []CriterionProof
 	SpendCentsUSD         int
 	DataRegion            string
+	ExternalLLMRepaired   bool
 }
 
 // ReviewDecision captures the independent judge outcome for a change request head.
 type ReviewDecision struct {
-	Verdict         ReviewVerdict
-	ApprovedSHA     string
-	AuthorActor     string
-	ApproverActor   string
-	MergeConfidence int
-	TruncatedDiff   bool
+	Verdict          ReviewVerdict
+	ApprovedSHA      string
+	AuthorActor      string
+	ApproverActor    string
+	MergeConfidence  int
+	TruncatedDiff    bool
+	VerificationHint VerificationHint
+	VerdictSeq       int64
+	IdempotencyKey   string
 }
 
 // MergeState reflects a live VCS API read performed immediately before atomic merge.
@@ -371,6 +389,9 @@ func EvaluateAutoMerge(in AutoMergeInput) MergeDecision {
 		return MergeDecision{Reason: "min_confidence_unconfigured"}
 	}
 	if in.Proof.Origin == OriginExternal {
+		if in.Proof.ExternalLLMRepaired {
+			return MergeDecision{Reason: "external_llm_repaired_requires_human_review"}
+		}
 		if !in.Policy.AllowExternalAutoMerge {
 			return MergeDecision{Reason: "external_auto_merge_disabled"}
 		}
@@ -496,7 +517,8 @@ func NormalizeAutoMergeDenialReason(reason string) (string, bool) {
 		"disallowed_external_author",
 		"missing_required_criterion",
 		"prerequisite_mr_pending",
-		"version_downgrade_detected":
+		"version_downgrade_detected",
+		"external_llm_repaired_requires_human_review":
 		return r, true
 	}
 	switch {

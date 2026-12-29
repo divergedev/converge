@@ -158,14 +158,17 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 	changedFiles := append([]string(nil), in.ChangedFiles...)
 
 	var (
-		stateVersion   int64
-		ciPassed       bool
-		ciFailed       bool
-		ciSourceSHA    string
-		ciDiagnostic   string
-		hasReview      bool
-		reviewDecision converge.ReviewDecision
-		rebases        int
+		stateVersion        int64
+		ciPassed            bool
+		ciFailed            bool
+		ciSourceSHA         string
+		ciDiagnostic        string
+		hasReview           bool
+		reviewDecision      converge.ReviewDecision
+		lastVerdictSeq      int64
+		seenIdempotencyKeys = make(map[string]struct{})
+		leaseWaiterSeq      uint64
+		rebases             int
 	)
 
 	headAdvCh := workflow.GetSignalChannel(ctx, SignalHeadAdvanced)
@@ -188,7 +191,7 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 
 	upsertIndex := func(state, outcome, reason string, reeval *time.Time) {
 		stateVersion++
-		_ = workflow.ExecuteActivity(shortCtx, actRef.UpsertRunSnapshot, index.RunRecord{
+		if err := workflow.ExecuteActivity(shortCtx, actRef.UpsertRunSnapshot, index.RunRecord{
 			WorkflowID:           wfID,
 			RunID:                runID,
 			MissionID:            in.Order.MissionID,
@@ -215,7 +218,10 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 			ReevaluateAfter:      reeval,
 			StateVersion:         stateVersion,
 			UpdatedAt:            workflow.Now(ctx).UTC(),
-		}).Get(shortCtx, nil)
+		}).Get(shortCtx, nil); err != nil {
+			workflow.GetLogger(ctx).Warn("UpsertRunSnapshot failed",
+				"workflow_id", wfID, "state", state, "outcome", outcome, "error", err)
+		}
 	}
 
 	archiveAudit := func(outcome, reason string, proof converge.ProofBundle) {
@@ -257,25 +263,87 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 		reviewDecision = converge.ReviewDecision{}
 	}
 
+	applyReviewSignal := func(sig ReviewVerdictSignal) (applied bool) {
+		next := sig.Decision
+		seq := sig.VerdictSeq
+		if seq == 0 {
+			seq = next.VerdictSeq
+		}
+		idemKey := strings.TrimSpace(sig.IdempotencyKey)
+		if idemKey == "" {
+			idemKey = strings.TrimSpace(next.IdempotencyKey)
+		}
+		if idemKey != "" {
+			if _, dup := seenIdempotencyKeys[idemKey]; dup {
+				return false
+			}
+		}
+		if !strings.EqualFold(strings.TrimSpace(next.ApprovedSHA), headSHA) || strings.TrimSpace(next.ApprovedSHA) == "" {
+			return false
+		}
+		if seq > 0 && seq <= lastVerdictSeq {
+			return false
+		}
+		if next.MergeConfidence == 0 && sig.PreserveConfidence &&
+			reviewDecision.MergeConfidence > 0 &&
+			strings.EqualFold(strings.TrimSpace(reviewDecision.ApprovedSHA), strings.TrimSpace(next.ApprovedSHA)) {
+			next.MergeConfidence = reviewDecision.MergeConfidence
+			next.TruncatedDiff = reviewDecision.TruncatedDiff
+		}
+		if seq > 0 {
+			next.VerdictSeq = seq
+			lastVerdictSeq = seq
+		}
+		if idemKey != "" {
+			next.IdempotencyKey = idemKey
+			seenIdempotencyKeys[idemKey] = struct{}{}
+		}
+		reviewDecision = next
+		hasReview = true
+		return true
+	}
+
 	drainControlSignalsBeforeMerge := func() (action string, reason string) {
-		if !in.LiveControlEnabled {
-			return "", ""
-		}
-		var sigAbort AbortSignal
-		if abortCh.ReceiveAsync(&sigAbort) {
-			r := strings.TrimSpace(sigAbort.Reason)
-			if r == "" {
-				r = "operator_abort"
+		if in.LiveControlEnabled {
+			var sigAbort AbortSignal
+			if abortCh.ReceiveAsync(&sigAbort) {
+				r := strings.TrimSpace(sigAbort.Reason)
+				if r == "" {
+					r = "operator_abort"
+				}
+				return "abort", r
 			}
-			return "abort", r
-		}
-		var sigPause PauseSignal
-		if pauseCh.ReceiveAsync(&sigPause) {
-			r := strings.TrimSpace(sigPause.Reason)
-			if r == "" {
-				r = "operator_pause"
+			var sigPause PauseSignal
+			if pauseCh.ReceiveAsync(&sigPause) {
+				r := strings.TrimSpace(sigPause.Reason)
+				if r == "" {
+					r = "operator_pause"
+				}
+				return "pause", r
 			}
-			return "pause", r
+		}
+		for {
+			var sigHead HeadAdvancedSignal
+			if !headAdvCh.ReceiveAsync(&sigHead) {
+				break
+			}
+			if newH := strings.TrimSpace(sigHead.NewHeadSHA); newH != "" && !strings.EqualFold(newH, headSHA) {
+				invalidateForNewHead(newH, sigHead.NewBaseSHA)
+				return "head_advanced", "head_advanced_before_merge"
+			}
+		}
+		var lateRejection string
+		for {
+			var sigRev ReviewVerdictSignal
+			if !reviewCh.ReceiveAsync(&sigRev) {
+				break
+			}
+			if applyReviewSignal(sigRev) && reviewDecision.Verdict != converge.VerdictApproved {
+				lateRejection = fmt.Sprintf("late_review_verdict:%s", reviewDecision.Verdict)
+			}
+		}
+		if lateRejection != "" {
+			return "review_rejected", lateRejection
 		}
 		return "", ""
 	}
@@ -320,41 +388,79 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 	}
 
 	leaseWFID := LeaseWorkflowID(in.RepoPath)
+	releaseLeaseAttempt := func(epoch uint64, acquireID string, waiterSeq uint64) {
+		disconnCtx, cancel := workflow.NewDisconnectedContext(ctx)
+		defer cancel()
+		_ = workflow.SignalExternalWorkflow(disconnCtx, leaseWFID, "", SignalReleaseLease, LeaseReleaseSignal{
+			RequesterWorkflowID: wfID,
+			Epoch:               epoch,
+			AcquireID:           acquireID,
+			WaiterSeq:           waiterSeq,
+		}).Get(disconnCtx, nil)
+	}
 	acquireLease := func(purpose string) (uint64, error) {
-		_ = workflow.ExecuteActivity(shortCtx, actRef.EnsureRepoLease, activities.EnsureRepoLeaseRequest{
+		if err := workflow.ExecuteActivity(shortCtx, actRef.EnsureRepoLease, activities.EnsureRepoLeaseRequest{
 			RepoPath:        in.RepoPath,
 			LeaseWorkflowID: leaseWFID,
-		}).Get(shortCtx, nil)
+		}).Get(shortCtx, nil); err != nil {
+			return 0, err
+		}
+		leaseWaiterSeq++
+		waiterSeq := leaseWaiterSeq
+		acquireID := fmt.Sprintf("%s:%d", runID, waiterSeq)
 		if err := workflow.SignalExternalWorkflow(ctx, leaseWFID, "", SignalAcquireLease, LeaseAcquireSignal{
 			RequesterWorkflowID: wfID,
 			Priority:            in.Order.Priority,
 			Purpose:             purpose,
+			AcquireID:           acquireID,
+			WaiterSeq:           waiterSeq,
 		}).Get(ctx, nil); err != nil {
 			return 0, err
 		}
 		grantCh := workflow.GetSignalChannel(ctx, SignalLeaseGranted)
-		var grant LeaseGrant
-		sel := workflow.NewSelector(ctx)
-		var aborted bool
-		sel.AddReceive(grantCh, func(c workflow.ReceiveChannel, _ bool) {
-			c.Receive(ctx, &grant)
-		})
-		sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
-			var sig AbortSignal
-			c.Receive(ctx, &sig)
-			aborted = true
-		})
-		sel.Select(ctx)
+		timerCtx, cancelTimer := workflow.WithCancel(ctx)
+		defer cancelTimer()
+		timer := workflow.NewTimer(timerCtx, 2*time.Minute)
+		var (
+			grant    LeaseGrant
+			gotGrant bool
+			aborted  bool
+			timedOut bool
+		)
+		for !gotGrant && !aborted && !timedOut {
+			sel := workflow.NewSelector(ctx)
+			sel.AddReceive(grantCh, func(c workflow.ReceiveChannel, _ bool) {
+				c.Receive(ctx, &grant)
+				gotGrant = true
+			})
+			sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
+				var sig AbortSignal
+				c.Receive(ctx, &sig)
+				aborted = true
+			})
+			sel.AddFuture(timer, func(f workflow.Future) {
+				if f.Get(ctx, nil) == nil {
+					timedOut = true
+				}
+			})
+			sel.AddReceive(ctx.Done(), func(c workflow.ReceiveChannel, _ bool) {
+				c.Receive(ctx, nil)
+				aborted = true
+			})
+			sel.Select(ctx)
+		}
 		if aborted {
+			releaseLeaseAttempt(0, acquireID, waiterSeq)
 			return 0, fmt.Errorf("operator_abort")
+		}
+		if timedOut {
+			releaseLeaseAttempt(0, acquireID, waiterSeq)
+			return 0, fmt.Errorf("lease_acquire_timeout")
 		}
 		return grant.Epoch, nil
 	}
 	releaseLease := func(epoch uint64) {
-		_ = workflow.SignalExternalWorkflow(ctx, leaseWFID, "", SignalReleaseLease, LeaseReleaseSignal{
-			RequesterWorkflowID: wfID,
-			Epoch:               epoch,
-		}).Get(ctx, nil)
+		releaseLeaseAttempt(epoch, "", 0)
 	}
 
 	// 1. Validate residency & resolve policy.
@@ -624,16 +730,7 @@ adoptLoop:
 			sel.AddReceive(reviewCh, func(c workflow.ReceiveChannel, _ bool) {
 				var sig ReviewVerdictSignal
 				c.Receive(ctx, &sig)
-				if strings.EqualFold(strings.TrimSpace(sig.Decision.ApprovedSHA), headSHA) {
-					next := sig.Decision
-					if next.MergeConfidence == 0 && sig.PreserveConfidence &&
-						reviewDecision.MergeConfidence > 0 &&
-						strings.EqualFold(strings.TrimSpace(reviewDecision.ApprovedSHA), strings.TrimSpace(next.ApprovedSHA)) {
-						next.MergeConfidence = reviewDecision.MergeConfidence
-						next.TruncatedDiff = reviewDecision.TruncatedDiff
-					}
-					reviewDecision = next
-					hasReview = true
+				if applyReviewSignal(sig) {
 					emitTrace("RecordReview", "PUBLISHED", 0)
 				}
 			})
@@ -872,6 +969,27 @@ adoptLoop:
 				}
 				continue adoptLoop
 			}
+			if act == "head_advanced" {
+				continue adoptLoop
+			}
+			if act == "review_rejected" {
+				emitTrace("EscalateDraft", "ESCALATED", 0)
+				postReceipt("ESCALATED", why, proof.Results)
+				upsertIndex("ESCALATED", "ESCALATED", why, verRes.ReevaluateAfter)
+				archiveAudit("ESCALATED", why, proof)
+				finalizeExternalOutcome("ESCALATED", why)
+				return AdoptChangeResult{
+					RunID:           runID,
+					RepoPath:        in.RepoPath,
+					ChangeID:        in.ChangeID,
+					Outcome:         "ESCALATED",
+					HeadSHA:         headSHA,
+					Reason:          why,
+					Rebases:         rebases,
+					ReevaluateAfter: verRes.ReevaluateAfter,
+					Proof:           proof,
+				}, nil
+			}
 		}
 
 		decision := converge.EvaluateAutoMerge(converge.AutoMergeInput{
@@ -1070,6 +1188,13 @@ adoptLoop:
 					Rebases:  rebases,
 					Proof:    proof,
 				}, nil
+			}
+			if act == "head_advanced" {
+				emitTrace("AbortStaleMerge", "PUBLISHED", epoch)
+				continue adoptLoop
+			}
+			if act == "review_rejected" {
+				emitTrace("LateReviewRejectionBeforeMerge", "MERGING", epoch)
 			}
 			emitTrace("AbortStaleMerge", "ESCALATED", epoch)
 			postReceipt("ESCALATED", why, proof.Results)

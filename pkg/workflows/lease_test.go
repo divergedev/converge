@@ -155,3 +155,64 @@ func TestRepoWriteLeaseWorkflow_TTLExpiresAndContinuesAsNew(t *testing.T) {
 		t.Fatalf("expected second grant epoch 2, got %+v", granted)
 	}
 }
+
+func TestRepoWriteLeaseWorkflow_IgnoresStaleReleaseByAcquireIDAndWaiterSeq(t *testing.T) {
+	var s testsuite.WorkflowTestSuite
+	env := s.NewTestWorkflowEnvironment()
+
+	var grants []string
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, mock.Anything, SignalLeaseGranted, mock.Anything).
+		Run(func(args mock.Arguments) {
+			grants = append(grants, args.String(1))
+		}).Return(nil)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalAcquireLease, LeaseAcquireSignal{
+			RequesterWorkflowID: "wf-a",
+			Priority:            converge.PriorityP1Fleet,
+			Purpose:             "MERGING",
+			AcquireID:           "acq-2",
+			WaiterSeq:           2,
+		})
+	}, 1*time.Second)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalAcquireLease, LeaseAcquireSignal{
+			RequesterWorkflowID: "wf-b",
+			Priority:            converge.PriorityP1Fleet,
+			Purpose:             "MERGING",
+			AcquireID:           "acq-b1",
+			WaiterSeq:           1,
+		})
+	}, 2*time.Second)
+	// Stale release from older attempt acq-1/seq-1 must NOT drop wf-a's active lease.
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalReleaseLease, LeaseReleaseSignal{
+			RequesterWorkflowID: "wf-a",
+			Epoch:               1,
+			AcquireID:           "acq-1",
+			WaiterSeq:           1,
+		})
+	}, 3*time.Second)
+	// Matching release from acq-2/seq-2 DOES drop wf-a and grants wf-b.
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalReleaseLease, LeaseReleaseSignal{
+			RequesterWorkflowID: "wf-a",
+			Epoch:               1,
+			AcquireID:           "acq-2",
+			WaiterSeq:           2,
+		})
+	}, 4*time.Second)
+
+	env.ExecuteWorkflow(RepoWriteLeaseWorkflow, RepoWriteLeaseInput{
+		RepoPath:           "org/repo",
+		LeaseTTL:           5 * time.Minute,
+		MaxEventsBeforeCAN: 4,
+	})
+
+	if !env.IsWorkflowCompleted() {
+		t.Fatal("expected workflow to complete via ContinueAsNew")
+	}
+	if len(grants) != 2 || grants[0] != "wf-a" || grants[1] != "wf-b" {
+		t.Fatalf("expected grants [wf-a wf-b], got %v", grants)
+	}
+}

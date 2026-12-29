@@ -64,12 +64,16 @@ type LeaseAcquireSignal struct {
 	RequesterWorkflowID string            `json:"requesterWorkflowId"`
 	Priority            converge.Priority `json:"priority"`
 	Purpose             string            `json:"purpose"` // "PUBLISHING" | "MERGING"
+	AcquireID           string            `json:"acquireId,omitempty"`
+	WaiterSeq           uint64            `json:"waiterSeq,omitempty"`
 }
 
 // LeaseReleaseSignal relinquishes a granted lease for a matching Epoch.
 type LeaseReleaseSignal struct {
 	RequesterWorkflowID string `json:"requesterWorkflowId"`
 	Epoch               uint64 `json:"epoch"`
+	AcquireID           string `json:"acquireId,omitempty"`
+	WaiterSeq           uint64 `json:"waiterSeq,omitempty"`
 }
 
 // LeaseGrant notifies the requester workflow that it now holds the repo write lease.
@@ -103,7 +107,9 @@ type ReviewVerdictSignal struct {
 	// PreserveConfidence indicates the signal originates from a VCS approval/unapproval webhook
 	// that does not carry an AI confidence score, so receivers must preserve any existing positive
 	// MergeConfidence recorded for the same ApprovedSHA instead of clobbering it to zero.
-	PreserveConfidence bool `json:"preserveConfidence,omitempty"`
+	PreserveConfidence bool   `json:"preserveConfidence,omitempty"`
+	VerdictSeq         int64  `json:"verdictSeq,omitempty"`
+	IdempotencyKey     string `json:"idempotencyKey,omitempty"`
 }
 
 // HeadAdvancedSignal notifies AdoptChangeWorkflow that an external PR/MR was pushed or rebased.

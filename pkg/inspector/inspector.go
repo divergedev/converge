@@ -718,6 +718,9 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 		headSHA, err = p.Pusher.ApplyAndPush(ctx, pushReq)
 	}
 	if err != nil {
+		if errors.Is(err, ErrHumanPushConflict) {
+			return res, temporal.NewNonRetryableApplicationError(err.Error(), "HumanPushConflict", err)
+		}
 		return res, err
 	}
 	if len(cumulativePatch) > 0 {
@@ -825,6 +828,13 @@ func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPus
 	}
 	pushArgs = append(pushArgs, "origin", refSpec)
 	if err := runGitWithProtocol(ctx, tmpDir, nil, authorName, authorEmail, l.HTTPAuthHeader, allowFileProtocol, pushArgs...); err != nil {
+		if req.ReplaceBranch && isPushCASMismatch(err) {
+			return "", nil, &HumanPushConflictError{
+				Branch:      normBranch,
+				ExpectedSHA: strings.TrimSpace(req.ExpectedHeadSHA),
+				Cause:       err,
+			}
+		}
 		return "", nil, fmt.Errorf("git push %s: %w", refSpec, err)
 	}
 
@@ -840,6 +850,37 @@ func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPus
 		}
 	}
 	return strings.TrimSpace(out), cumulative, nil
+}
+
+// ErrHumanPushConflict is returned when a lease-protected branch push fails
+// because a human or external automation advanced the branch concurrently.
+var ErrHumanPushConflict = errors.New("human push conflict: remote branch head diverged from expected SHA")
+
+// HumanPushConflictError wraps a branch CAS mismatch so workflow callers can
+// fail fast without retrying against a human-modified branch.
+type HumanPushConflictError struct {
+	Branch      string
+	ExpectedSHA string
+	Cause       error
+}
+
+func (e *HumanPushConflictError) Error() string {
+	return fmt.Sprintf("human push conflict on branch %s (expected %s): %v", e.Branch, e.ExpectedSHA, e.Cause)
+}
+
+func (e *HumanPushConflictError) Unwrap() error {
+	return ErrHumanPushConflict
+}
+
+func isPushCASMismatch(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "stale info") ||
+		strings.Contains(msg, "non-fast-forward") ||
+		strings.Contains(msg, "fetch first") ||
+		strings.Contains(msg, "failed to push some refs")
 }
 
 func validateDiffModeHeader(line string) error {

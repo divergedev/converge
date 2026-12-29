@@ -847,7 +847,8 @@ func TestRepoTaskWorkflow_ProjectsRunIndexAndRoutesTaskQueues(t *testing.T) {
 		CIGreen:           true,
 		HasReviewDecision: true,
 		Review: converge.ReviewDecision{
-			Verdict: converge.VerdictApproved,
+			Verdict:     converge.VerdictApproved,
+			ApprovedSHA: "head-1",
 		},
 	}, nil).Maybe()
 	env.OnActivity(acts.MarkChangeReady, mock.Anything, mock.Anything).Return(nil).Maybe()
