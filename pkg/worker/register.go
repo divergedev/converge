@@ -73,6 +73,8 @@ func RegisterControl(r sdkworker.Registry, acts *activities.Activities) {
 		acts.TrainOnComplete,
 		acts.EvaluateDiffCritic,
 		acts.EvaluateHoldout,
+		acts.EnsurePreview,
+		acts.DeletePreview,
 		acts.RunEscalationDigest,
 		acts.SendImmediateEscalation,
 		acts.RecordExternalOutcomeMetric,

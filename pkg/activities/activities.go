@@ -111,6 +111,30 @@ type HoldoutVerifier interface {
 	VerifyHoldout(ctx context.Context, req EvaluateHoldoutRequest) (EvaluateHoldoutResult, error)
 }
 
+// PreviewProvisioner manages ephemeral preview environments for post-preview holdout
+// verification and tears them down once verification finishes.
+type PreviewProvisioner interface {
+	EnsurePreview(ctx context.Context, req EnsurePreviewRequest) (EnsurePreviewResult, error)
+	DeletePreview(ctx context.Context, name string) error
+}
+
+// EnsurePreviewRequest describes the candidate change for ephemeral preview provisioning.
+type EnsurePreviewRequest struct {
+	RunID     string `json:"runId"`
+	RepoPath  string `json:"repoPath"`
+	Branch    string `json:"branch"`
+	CommitSHA string `json:"commitSha,omitempty"`
+	ChangeID  string `json:"changeId,omitempty"`
+}
+
+// EnsurePreviewResult identifies a provisioned preview environment and its routing header.
+type EnsurePreviewResult struct {
+	Skipped          bool   `json:"skipped,omitempty"`
+	Name             string `json:"name,omitempty"`
+	TargetURL        string `json:"targetUrl,omitempty"`
+	PreviewEnvHeader string `json:"previewEnvHeader,omitempty"`
+}
+
 // EvaluateHoldoutRequest asks an isolated verifier to execute a pinned holdout oracle
 // bundle against a candidate patch prior to push or against a deployed preview environment.
 type EvaluateHoldoutRequest struct {
@@ -235,6 +259,7 @@ type Activities struct {
 	Inspector                DiffInspector
 	DiffCritic               DiffCritic
 	HoldoutVerifier          HoldoutVerifier
+	PreviewProvisioner       PreviewProvisioner
 	SkillRules               converge.SkillRulesProvider
 	CheckpointValidator      CheckpointValidator
 	Poller                   ChangeStatusPoller
@@ -689,6 +714,24 @@ func (a *Activities) EvaluateHoldout(ctx context.Context, req EvaluateHoldoutReq
 		}
 	}
 	return res, nil
+}
+
+// EnsurePreview provisions an ephemeral preview environment for post-preview holdout
+// verification when a PreviewProvisioner is configured; otherwise returns Skipped.
+func (a *Activities) EnsurePreview(ctx context.Context, req EnsurePreviewRequest) (EnsurePreviewResult, error) {
+	if a == nil || a.PreviewProvisioner == nil {
+		return EnsurePreviewResult{Skipped: true}, nil
+	}
+	return a.PreviewProvisioner.EnsurePreview(ctx, req)
+}
+
+// DeletePreview tears down an ephemeral preview environment provisioned by EnsurePreview.
+func (a *Activities) DeletePreview(ctx context.Context, name string) error {
+	trimmed := strings.TrimSpace(name)
+	if a == nil || a.PreviewProvisioner == nil || trimmed == "" {
+		return nil
+	}
+	return a.PreviewProvisioner.DeletePreview(ctx, trimmed)
 }
 
 func truncateUTF8Bytes(s string, maxBytes int) string {
