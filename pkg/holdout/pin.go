@@ -83,6 +83,13 @@ func SanitizeResultForBuilder(res Result, maxBytes int) string {
 	return sanitizeResultForBuilder(context.Background(), nil, res, maxBytes)
 }
 
+// SanitizeResultForBuilderWithDLP formats a holdout Result for builder feedback using extra
+// DLP inspection BEFORE scenario-ID (64B) and output (maxBytes) truncation so secrets split
+// across truncation boundaries are still caught and redacted fail-closed.
+func SanitizeResultForBuilderWithDLP(ctx context.Context, extra dlp.Inspector, res Result, maxBytes int) string {
+	return sanitizeResultForBuilder(ctx, extra, res, maxBytes)
+}
+
 func sanitizeResultForBuilder(ctx context.Context, extra dlp.Inspector, res Result, maxBytes int) string {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxSanitizedFeedbackBytes

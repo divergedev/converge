@@ -111,15 +111,18 @@ type HoldoutVerifier interface {
 }
 
 // EvaluateHoldoutRequest asks an isolated verifier to execute a pinned holdout oracle
-// bundle against a candidate patch prior to push.
+// bundle against a candidate patch prior to push or against a deployed preview environment.
 type EvaluateHoldoutRequest struct {
 	RunID               string `json:"runId"`
 	RepoPath            string `json:"repoPath"`
 	BaseSHA             string `json:"baseSha,omitempty"`
-	PatchURI            string `json:"patchUri"`
+	PatchURI            string `json:"patchUri,omitempty"`
 	ParentPatchURI      string `json:"parentPatchUri,omitempty"`
 	HoldoutBundleRef    string `json:"holdoutBundleRef"`
 	HoldoutBundleSHA256 string `json:"holdoutBundleSha256"`
+	Stage               string `json:"stage,omitempty"`
+	TargetURL           string `json:"targetUrl,omitempty"`
+	PreviewEnvHeader    string `json:"previewEnvHeader,omitempty"`
 	MaxFeedbackBytes    int    `json:"maxFeedbackBytes,omitempty"`
 }
 
@@ -649,10 +652,12 @@ func (a *Activities) EvaluateDiffCritic(ctx context.Context, req EvaluateDiffCri
 }
 
 // EvaluateHoldout executes a SHA-256 pinned out-of-repo holdout oracle bundle against a
-// candidate patch before push. Fails closed on invalid/mismatched bundle digests or when
-// a pinned bundle is requested without a configured HoldoutVerifier.
+// candidate patch before push or against a deployed preview environment. Fails closed on
+// invalid/empty/mismatched bundle digests or when a pinned bundle is requested without a
+// configured HoldoutVerifier.
 func (a *Activities) EvaluateHoldout(ctx context.Context, req EvaluateHoldoutRequest) (EvaluateHoldoutResult, error) {
-	if strings.TrimSpace(req.HoldoutBundleRef) == "" || strings.TrimSpace(req.PatchURI) == "" {
+	isPostPreview := strings.EqualFold(strings.TrimSpace(req.Stage), "post_preview")
+	if strings.TrimSpace(req.HoldoutBundleRef) == "" || (!isPostPreview && strings.TrimSpace(req.PatchURI) == "") {
 		return EvaluateHoldoutResult{Skipped: true, Passed: true}, nil
 	}
 	if err := holdout.ValidateBundleSHA256(req.HoldoutBundleSHA256); err != nil {
@@ -669,8 +674,11 @@ func (a *Activities) EvaluateHoldout(ctx context.Context, req EvaluateHoldoutReq
 	if err != nil {
 		return EvaluateHoldoutResult{}, err
 	}
-	if returnedSHA := strings.TrimSpace(res.BundleSHA256); returnedSHA != "" && !strings.EqualFold(returnedSHA, strings.TrimSpace(req.HoldoutBundleSHA256)) {
-		return EvaluateHoldoutResult{}, temporal.NewNonRetryableApplicationError(holdout.ErrBundleSHA256Mismatch.Error(), "HoldoutBundleSHA256Mismatch", holdout.ErrBundleSHA256Mismatch)
+	if !res.Skipped {
+		returnedSHA := strings.TrimSpace(res.BundleSHA256)
+		if returnedSHA == "" || !strings.EqualFold(returnedSHA, strings.TrimSpace(req.HoldoutBundleSHA256)) {
+			return EvaluateHoldoutResult{}, temporal.NewNonRetryableApplicationError(holdout.ErrBundleSHA256Mismatch.Error(), "HoldoutBundleSHA256Mismatch", holdout.ErrBundleSHA256Mismatch)
+		}
 	}
 	if res.Feedback != "" {
 		if len(dlp.CheckText(res.Feedback)) > 0 {
