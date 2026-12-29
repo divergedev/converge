@@ -2681,8 +2681,43 @@ taskLoop:
 				if targetURL == "" {
 					targetURL = strings.TrimSpace(snap.PreviewURL)
 				}
+				previewEnv := strings.TrimSpace(in.HoldoutPreviewEnv)
+				provisionedPreviewName := ""
+				if previewEnv == "" &&
+					workflow.GetVersion(ctx, "repo-task-preview-provision-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+					provCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+						StartToCloseTimeout: 3 * time.Minute,
+						RetryPolicy: &temporal.RetryPolicy{
+							InitialInterval:    5 * time.Second,
+							BackoffCoefficient: 2.0,
+							MaximumAttempts:    2,
+						},
+					})
+					var provRes activities.EnsurePreviewResult
+					if err := workflow.ExecuteActivity(provCtx, actRef.EnsurePreview, activities.EnsurePreviewRequest{
+						RunID:     in.Order.RunID,
+						RepoPath:  in.RepoPath,
+						Branch:    workingBranch,
+						CommitSHA: snap.HeadSHA,
+						ChangeID:  snap.ChangeID,
+					}).Get(ctx, &provRes); err != nil {
+						return RepoTaskResult{}, err
+					}
+					if !provRes.Skipped {
+						provisionedPreviewName = strings.TrimSpace(provRes.Name)
+						if strings.TrimSpace(provRes.PreviewEnvHeader) != "" {
+							previewEnv = strings.TrimSpace(provRes.PreviewEnvHeader)
+						}
+						if targetURL == "" && strings.TrimSpace(provRes.TargetURL) != "" {
+							targetURL = strings.TrimSpace(provRes.TargetURL)
+						}
+						if strings.TrimSpace(snap.PreviewURL) == "" && targetURL != "" {
+							snap.PreviewURL = targetURL
+						}
+					}
+				}
 				var holdoutRes activities.EvaluateHoldoutResult
-				if err := workflow.ExecuteActivity(shortCtx, actRef.EvaluateHoldout, activities.EvaluateHoldoutRequest{
+				holdoutErr := workflow.ExecuteActivity(shortCtx, actRef.EvaluateHoldout, activities.EvaluateHoldoutRequest{
 					RunID:               in.Order.RunID,
 					RepoPath:            in.RepoPath,
 					BaseSHA:             proof.BaseSHA,
@@ -2690,10 +2725,15 @@ taskLoop:
 					HoldoutBundleSHA256: in.HoldoutBundleSHA256,
 					Stage:               "post_preview",
 					TargetURL:           targetURL,
-					PreviewEnvHeader:    strings.TrimSpace(in.HoldoutPreviewEnv),
+					PreviewEnvHeader:    previewEnv,
 					MaxFeedbackBytes:    holdout.DefaultMaxSanitizedFeedbackBytes,
-				}).Get(ctx, &holdoutRes); err != nil {
-					return RepoTaskResult{}, err
+				}).Get(ctx, &holdoutRes)
+				if provisionedPreviewName != "" {
+					cleanCtx, _ := workflow.NewDisconnectedContext(shortCtx)
+					_ = workflow.ExecuteActivity(cleanCtx, actRef.DeletePreview, provisionedPreviewName).Get(cleanCtx, nil)
+				}
+				if holdoutErr != nil {
+					return RepoTaskResult{}, holdoutErr
 				}
 				proof.SpendCentsUSD += holdoutRes.CostCents
 				if !holdoutRes.Skipped {

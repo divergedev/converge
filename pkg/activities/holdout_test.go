@@ -189,3 +189,58 @@ func TestEvaluateHoldout_RedactsDLPFeedbackCapsSizeAndVerifiesBundleDigest(t *te
 		t.Fatalf("unexpected forwarded target fields: %+v", verifier.lastReq)
 	}
 }
+
+type fakePreviewProvisioner struct {
+	lastEnsure EnsurePreviewRequest
+	ensureRes  EnsurePreviewResult
+	deleted    []string
+}
+
+func (f *fakePreviewProvisioner) EnsurePreview(_ context.Context, req EnsurePreviewRequest) (EnsurePreviewResult, error) {
+	f.lastEnsure = req
+	return f.ensureRes, nil
+}
+
+func (f *fakePreviewProvisioner) DeletePreview(_ context.Context, name string) error {
+	f.deleted = append(f.deleted, name)
+	return nil
+}
+
+func TestPreviewProvisionerActivities(t *testing.T) {
+	var empty Activities
+	skipped, err := empty.EnsurePreview(t.Context(), EnsurePreviewRequest{RunID: "r-1", RepoPath: "acme/shell-bff"})
+	if err != nil || !skipped.Skipped {
+		t.Fatalf("expected skipped when unconfigured, got res=%+v err=%v", skipped, err)
+	}
+	if err := empty.DeletePreview(t.Context(), "pg-1"); err != nil {
+		t.Fatalf("expected nil error on unconfigured DeletePreview, got %v", err)
+	}
+
+	prov := &fakePreviewProvisioner{
+		ensureRes: EnsurePreviewResult{
+			Name:             "factory-pg-r1",
+			TargetURL:        "https://previews.example.com",
+			PreviewEnvHeader: "factory-pg-r1",
+		},
+	}
+	acts := &Activities{PreviewProvisioner: prov}
+	res, err := acts.EnsurePreview(t.Context(), EnsurePreviewRequest{
+		RunID:     "r-1",
+		RepoPath:  "acme/shell-bff",
+		Branch:    "factory/r-1",
+		CommitSHA: "abc123",
+		ChangeID:  "42",
+	})
+	if err != nil || res.Skipped || res.Name != "factory-pg-r1" || res.PreviewEnvHeader != "factory-pg-r1" {
+		t.Fatalf("unexpected EnsurePreview result: res=%+v err=%v", res, err)
+	}
+	if prov.lastEnsure.ChangeID != "42" || prov.lastEnsure.CommitSHA != "abc123" {
+		t.Fatalf("unexpected EnsurePreviewRequest: %+v", prov.lastEnsure)
+	}
+	if err := acts.DeletePreview(t.Context(), " factory-pg-r1 "); err != nil {
+		t.Fatalf("DeletePreview: %v", err)
+	}
+	if len(prov.deleted) != 1 || prov.deleted[0] != "factory-pg-r1" {
+		t.Fatalf("expected [factory-pg-r1] deleted, got %v", prov.deleted)
+	}
+}
