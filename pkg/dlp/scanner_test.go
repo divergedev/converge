@@ -164,7 +164,7 @@ func TestCheckUnifiedDiff(t *testing.T) {
 		"diff --git a/fixture.txt b/fixture.txt",
 		"--- a/fixture.txt",
 		"+++ b/fixture.txt",
-		"@@ -1,2 +1,1 @@",
+		"@@ -1,1 +1,1 @@",
 		"-ssn 123-45-6789",
 		"+removed legacy test value",
 	}, "\n")

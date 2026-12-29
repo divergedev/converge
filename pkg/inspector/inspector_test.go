@@ -755,6 +755,19 @@ func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
 		t.Fatalf("expected ExtractChangedFilesStrict error and nil files on truncated hunk, got files=%v err=%v", files, err)
 	}
 
+	// EOF-truncated hunk with unconsumed counts must also fail closed.
+	eofTruncatedDiff := strings.Join([]string{
+		"diff --git a/README.md b/README.md",
+		"--- a/README.md",
+		"+++ b/README.md",
+		"@@ -1,2 +1,2 @@",
+		"-old",
+		"+new",
+	}, "\n")
+	if files, err := ExtractChangedFilesStrict([]byte(eofTruncatedDiff)); err == nil || len(files) != 0 {
+		t.Fatalf("expected ExtractChangedFilesStrict error and nil files on EOF-truncated hunk, got files=%v err=%v", files, err)
+	}
+
 	// Sanitized gitEnv must not leak unrelated ambient env vars.
 	t.Setenv("CONVERGE_TEST_AMBIENT_SECRET", "should-not-leak")
 	env := gitEnv("bot", "bot@example.invalid", "")
