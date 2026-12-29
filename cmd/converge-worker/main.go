@@ -109,6 +109,7 @@ type WorkerConfig struct {
 	JanitorMaxAge               time.Duration
 	JanitorScheduleID           string
 	GatewaySigner               bool
+	WebBFF                      bool
 	ValidateOnly                bool
 }
 
@@ -188,6 +189,7 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.DurationVar(&cfg.JanitorMaxAge, "janitor-max-age", 24*time.Hour, "Maximum artifact/CR age used by auto-bootstrapped JanitorWorkflow schedule")
 	fs.StringVar(&cfg.JanitorScheduleID, "janitor-schedule-id", "converge-janitor", "Temporal schedule ID for auto-bootstrapped JanitorWorkflow")
 	fs.BoolVar(&cfg.GatewaySigner, "gateway-signer", false, "Run standalone fail-closed HMAC gateway signing proxy for ext_authz and exit without Temporal")
+	fs.BoolVar(&cfg.WebBFF, "web-bff", false, "Run standalone Valkey-backed OIDC Web BFF reverse proxy and exit without Temporal")
 	fs.BoolVar(&cfg.ValidateOnly, "validate-only", false, "Validate configuration and exit without connecting to Temporal")
 	if err := fs.Parse(args); err != nil {
 		return WorkerConfig{}, err
@@ -327,6 +329,16 @@ func run(ctx context.Context, args []string) error {
 			return auth.ValidateGatewaySignerServerConfig(signerCfg)
 		}
 		return auth.RunGatewaySignerServer(ctx, signerCfg)
+	}
+	if cfg.WebBFF || strings.EqualFold(strings.TrimSpace(os.Getenv("CONVERGE_WEB_BFF")), "true") {
+		bffCfg, bffErr := loadWebBFFServerConfigFromEnv(cfg.GatewayHMACSecret)
+		if bffErr != nil {
+			return bffErr
+		}
+		if cfg.ValidateOnly {
+			return auth.ValidateWebBFFServerConfig(bffCfg)
+		}
+		return auth.RunWebBFFServer(ctx, bffCfg)
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -1238,6 +1250,141 @@ func resolveGitHTTPAuthHeader(vcsProvider, explicitHeader, gitlabToken, githubTo
 		}
 	}
 	return ""
+}
+
+func firstEnv(names ...string) string {
+	for _, name := range names {
+		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func parseEnvDuration(name string) (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s %q: %w", name, raw, err)
+	}
+	return d, nil
+}
+
+func parseEnvInt(name string) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s %q: %w", name, raw, err)
+	}
+	return n, nil
+}
+
+func parseEnvBool(name string) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("invalid %s %q: %w", name, raw, err)
+	}
+	return b, nil
+}
+
+func parseScopesEnv(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n'
+	})
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if trimmed := strings.TrimSpace(f); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func loadWebBFFServerConfigFromEnv(flagHMACSecret string) (auth.WebBFFServerConfig, error) {
+	sessionMaxTTL, err := parseEnvDuration("WEB_BFF_SESSION_MAX_TTL")
+	if err != nil {
+		return auth.WebBFFServerConfig{}, err
+	}
+	sessionIdleTTL, err := parseEnvDuration("WEB_BFF_SESSION_IDLE_TTL")
+	if err != nil {
+		return auth.WebBFFServerConfig{}, err
+	}
+	valkeyDialTimeout, err := parseEnvDuration("VALKEY_DIAL_TIMEOUT")
+	if err != nil {
+		return auth.WebBFFServerConfig{}, err
+	}
+	valkeyIOTimeout, err := parseEnvDuration("VALKEY_IO_TIMEOUT")
+	if err != nil {
+		return auth.WebBFFServerConfig{}, err
+	}
+	valkeyMaxIdle, err := parseEnvInt("VALKEY_MAX_IDLE_CONNS")
+	if err != nil {
+		return auth.WebBFFServerConfig{}, err
+	}
+	valkeyTLS, err := parseEnvBool("VALKEY_TLS_ENABLED")
+	if err != nil {
+		return auth.WebBFFServerConfig{}, err
+	}
+
+	hmacSecret := strings.TrimSpace(flagHMACSecret)
+	if hmacSecret == "" {
+		hmacSecret = firstEnv("GATEWAY_HMAC_SECRET", "CONVERGE_GATEWAY_HMAC_SECRET")
+	}
+
+	return auth.WebBFFServerConfig{
+		ListenAddr:               firstEnv("WEB_BFF_LISTEN_ADDR"),
+		HealthAddr:               firstEnv("WEB_BFF_HEALTH_ADDR"),
+		PublicOrigin:             firstEnv("WEB_BFF_PUBLIC_ORIGIN"),
+		Issuer:                   firstEnv("WEB_BFF_OIDC_ISSUER", "WEB_BFF_ISSUER"),
+		AuthorizationURL:         firstEnv("WEB_BFF_OIDC_AUTHORIZATION_URL", "WEB_BFF_AUTHORIZATION_URL"),
+		TokenURL:                 firstEnv("WEB_BFF_OIDC_TOKEN_URL", "WEB_BFF_TOKEN_URL"),
+		UserInfoURL:              firstEnv("WEB_BFF_OIDC_USERINFO_URL", "WEB_BFF_USERINFO_URL"),
+		JWKSURL:                  firstEnv("WEB_BFF_OIDC_JWKS_URL", "WEB_BFF_JWKS_URL"),
+		ClientID:                 firstEnv("WEB_BFF_OIDC_CLIENT_ID", "WEB_BFF_CLIENT_ID"),
+		ClientSecret:             firstEnv("WEB_BFF_OIDC_CLIENT_SECRET", "WEB_BFF_CLIENT_SECRET"),
+		ClientSecretFile:         firstEnv("WEB_BFF_OIDC_CLIENT_SECRET_FILE", "WEB_BFF_CLIENT_SECRET_FILE"),
+		Scopes:                   parseScopesEnv(firstEnv("WEB_BFF_OIDC_SCOPES", "WEB_BFF_SCOPES")),
+		PasskeyACRValues:         firstEnv("WEB_BFF_PASSKEY_ACR_VALUES"),
+		RolesClaim:               firstEnv("WEB_BFF_ROLES_CLAIM"),
+		RegionsClaim:             firstEnv("WEB_BFF_REGIONS_CLAIM"),
+		DefaultRegions:           parseCSV(firstEnv("WEB_BFF_DEFAULT_REGIONS")),
+		SessionMaxTTL:            sessionMaxTTL,
+		SessionIdleTTL:           sessionIdleTTL,
+		UIUpstreamURL:            firstEnv("WEB_BFF_UI_UPSTREAM_URL"),
+		APIUpstreamURL:           firstEnv("WEB_BFF_API_UPSTREAM_URL"),
+		HMACSecret:               hmacSecret,
+		HMACSecretFile:           firstEnv("GATEWAY_HMAC_SECRET_FILE"),
+		TokenEncKey:              firstEnv("WEB_BFF_TOKEN_ENC_KEY"),
+		TokenEncKeyFile:          firstEnv("WEB_BFF_TOKEN_ENC_KEY_FILE"),
+		ExtraStripHeaderPrefixes: parseCSV(firstEnv("WEB_BFF_STRIP_HEADER_PREFIXES")),
+		Valkey: auth.ValkeyConfig{
+			Addr:              firstEnv("VALKEY_ADDR"),
+			Username:          firstEnv("VALKEY_USERNAME"),
+			Password:          os.Getenv("VALKEY_PASSWORD"),
+			PasswordFile:      firstEnv("VALKEY_PASSWORD_FILE"),
+			TLSEnabled:        valkeyTLS,
+			TLSCAFile:         firstEnv("VALKEY_TLS_CA_FILE"),
+			TLSClientCertFile: firstEnv("VALKEY_TLS_CLIENT_CERT_FILE"),
+			TLSClientKeyFile:  firstEnv("VALKEY_TLS_CLIENT_KEY_FILE"),
+			TLSServerName:     firstEnv("VALKEY_TLS_SERVER_NAME"),
+			DialTimeout:       valkeyDialTimeout,
+			IOTimeout:         valkeyIOTimeout,
+			MaxIdleConns:      valkeyMaxIdle,
+		},
+	}, nil
 }
 
 func main() {
