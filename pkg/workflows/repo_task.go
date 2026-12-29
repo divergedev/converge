@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -1171,10 +1172,17 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					c.Receive(ctx, &sig)
 					cancelPoll()
 					if sig.Decision.ApprovedSHA == "" || sig.Decision.ApprovedSHA == snap.HeadSHA {
-						reviewDecision = sig.Decision
-						if reviewDecision.ApprovedSHA == "" {
-							reviewDecision.ApprovedSHA = snap.HeadSHA
+						next := sig.Decision
+						if next.ApprovedSHA == "" {
+							next.ApprovedSHA = snap.HeadSHA
 						}
+						if next.MergeConfidence == 0 && sig.PreserveConfidence &&
+							reviewDecision.MergeConfidence > 0 &&
+							strings.EqualFold(strings.TrimSpace(reviewDecision.ApprovedSHA), strings.TrimSpace(next.ApprovedSHA)) {
+							next.MergeConfidence = reviewDecision.MergeConfidence
+							next.TruncatedDiff = reviewDecision.TruncatedDiff
+						}
+						reviewDecision = next
 						hasReview = true
 					}
 				})
@@ -2131,7 +2139,11 @@ taskLoop:
 				}
 				proof.SpendCentsUSD += criticRes.CostCents
 				if criticRes.Skipped {
-					workflow.GetLogger(ctx).Warn("pre-push critic skipped: no DiffCritic configured or no critic model", "runId", in.Order.RunID)
+					if reason := strings.TrimSpace(criticRes.SkipReason); reason != "" {
+						workflow.GetLogger(ctx).Warn("pre-push critic skipped", "runId", in.Order.RunID, "reason", reason)
+					} else {
+						workflow.GetLogger(ctx).Warn("pre-push critic skipped: no DiffCritic configured or no critic model", "runId", in.Order.RunID)
+					}
 				}
 				if !criticRes.Skipped && !criticRes.Approved {
 					if archiveEnabled {
@@ -2151,9 +2163,16 @@ taskLoop:
 					} else {
 						lastDiagnostic = "Pre-push critic rejected patch with blocking findings."
 					}
-					lastFailureDigest = fmt.Sprintf("critic_rejected_%d", attempt)
+					digest, blockingItems := prePushFailureDigest("critic", lastDiagnostic)
+					_, stuck := stuckDet.Record(repair.FailurePacket{
+						RunID:      in.Order.RunID,
+						Attempt:    attempt,
+						Job:        "critic",
+						Diagnostic: strings.Join(blockingItems, "\n"),
+					})
+					lastFailureDigest = digest
 					budgetRemaining := in.Order.BudgetCentsUSD <= 0 || proof.SpendCentsUSD < in.Order.BudgetCentsUSD
-					if attempt < attemptLimit && budgetRemaining {
+					if attempt < attemptLimit && budgetRemaining && !stuck {
 						continue
 					}
 					escReason := "critic_blocking_findings"
@@ -2268,9 +2287,16 @@ taskLoop:
 						} else {
 							lastDiagnostic = "Holdout oracle verification failed."
 						}
-						lastFailureDigest = fmt.Sprintf("holdout_failed_%d", attempt)
+						digest, holdoutItems := prePushFailureDigest("holdout", lastDiagnostic)
+						_, stuck := stuckDet.Record(repair.FailurePacket{
+							RunID:      in.Order.RunID,
+							Attempt:    attempt,
+							Job:        "holdout",
+							Diagnostic: strings.Join(holdoutItems, "\n"),
+						})
+						lastFailureDigest = digest
 						budgetRemaining := in.Order.BudgetCentsUSD <= 0 || proof.SpendCentsUSD < in.Order.BudgetCentsUSD
-						if attempt < attemptLimit && budgetRemaining {
+						if attempt < attemptLimit && budgetRemaining && !stuck {
 							continue
 						}
 						escReason := "holdout_verification_failed"
@@ -3349,4 +3375,48 @@ func isValidGitHexSHA(raw string) bool {
 		}
 	}
 	return true
+}
+
+// prePushFailureDigest extracts blocking findings/lines from critic or holdout feedback,
+// normalizes ephemeral tokens, sorts deterministically, and returns an attempt-independent
+// digest alongside the normalized lines for StuckLoopDetector.
+func prePushFailureDigest(kind, feedback string) (string, []string) {
+	lines := strings.Split(feedback, "\n")
+	var items []string
+	inBlocking := false
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "<critic_feedback>") || strings.HasPrefix(line, "</critic_feedback>") {
+			continue
+		}
+		lower := strings.ToLower(line)
+		if lower == "blocking:" {
+			inBlocking = true
+			continue
+		}
+		if lower == "advisory:" {
+			inBlocking = false
+			continue
+		}
+		if strings.HasPrefix(lower, "verdict:") {
+			continue
+		}
+		if kind == "critic" {
+			if inBlocking || strings.Contains(lower, "[blocking]") {
+				items = append(items, repair.NormalizeDiagnostic(line))
+			}
+			continue
+		}
+		items = append(items, repair.NormalizeDiagnostic(line))
+	}
+	if len(items) == 0 {
+		if norm := repair.NormalizeDiagnostic(feedback); norm != "" {
+			items = append(items, norm)
+		} else {
+			items = append(items, kind+"_rejected")
+		}
+	}
+	sort.Strings(items)
+	sum := sha256.Sum256([]byte(kind + "\n" + strings.Join(items, "\n")))
+	return fmt.Sprintf("%s_%s", kind, hex.EncodeToString(sum[:8])), items
 }

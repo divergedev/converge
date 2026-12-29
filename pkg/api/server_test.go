@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -1336,5 +1337,87 @@ func TestGetCallerIdentity_DiagnosticEnclaveURL(t *testing.T) {
 				t.Fatalf("diagnostic_enclave_url = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestServer_UnscopedServicePrincipalDeniedInSovereignCell(t *testing.T) {
+	ctx := t.Context()
+	srv := NewServer(Config{
+		Authenticator: auth.NewStaticTokenAuthenticator("unscoped-svc-token"),
+		Controller:    &spyController{},
+		Residency: &residency.Config{
+			Mode:       residency.ModeSovereignCell,
+			CellRegion: "us-central1",
+			Auth: residency.AuthResidencyConfig{
+				AllowedPrincipalRegions:     []string{"us-central1"},
+				RequirePrincipalRegionClaim: false,
+			},
+		},
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	// Legacy HTTP endpoint must return 403 with region access denied message.
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/workorders", bytes.NewBufferString(`{"kind":"task"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpReq.Header.Set("Authorization", "Bearer unscoped-svc-token")
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpResp, err := ts.Client().Do(httpReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = httpResp.Body.Close() }()
+	var errBody map[string]any
+	if err := json.NewDecoder(httpResp.Body).Decode(&errBody); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if httpResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("legacy workorders status = %d, want %d (body=%v)", httpResp.StatusCode, http.StatusForbidden, errBody)
+	}
+	if errMsg, _ := errBody["error"].(string); !bytes.Contains([]byte(errMsg), []byte(residency.ErrRegionAccessDenied.Error())) {
+		t.Fatalf("legacy workorders error = %v, want substring %q", errBody, residency.ErrRegionAccessDenied.Error())
+	}
+
+	// ConnectRPC endpoint must return CodePermissionDenied with ErrRegionAccessDenied.
+	client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+	rpcReq := connect.NewRequest(&convergev1.GetCallerIdentityRequest{})
+	rpcReq.Header().Set("Authorization", "Bearer unscoped-svc-token")
+	if _, err := client.GetCallerIdentity(ctx, rpcReq); err == nil {
+		t.Fatal("expected GetCallerIdentity error for unscoped service principal in sovereign_cell")
+	} else if connect.CodeOf(err) != connect.CodePermissionDenied || !bytes.Contains([]byte(err.Error()), []byte(residency.ErrRegionAccessDenied.Error())) {
+		t.Fatalf("expected PermissionDenied/%q, got code=%v err=%v", residency.ErrRegionAccessDenied.Error(), connect.CodeOf(err), err)
+	}
+
+	// Internal auth failure carries HTTP 403 and REGION_ACCESS_DENIED code (used by /ext/ proxy).
+	if _, fail := srv.authenticateHTTPRequest(ctx, httpReq); fail == nil {
+		t.Fatal("expected authFailure for unscoped service principal")
+	} else if fail.httpStatus != http.StatusForbidden || fail.code != "REGION_ACCESS_DENIED" || !errors.Is(fail.err, residency.ErrRegionAccessDenied) {
+		t.Fatalf("unexpected authFailure: %+v", fail)
+	}
+
+	// NewServer with AuthToken + Residency binds the static token principal to the cell region.
+	boundSrv := NewServer(Config{
+		AuthToken: "bound-svc-token",
+		Residency: &residency.Config{
+			Mode:       residency.ModeSovereignCell,
+			CellRegion: "us-central1",
+		},
+	})
+	boundMux := http.NewServeMux()
+	boundSrv.Register(boundMux)
+	boundTS := httptest.NewServer(boundMux)
+	defer boundTS.Close()
+
+	boundClient := convergev1connect.NewConvergeServiceClient(boundTS.Client(), boundTS.URL)
+	boundReq := connect.NewRequest(&convergev1.GetCallerIdentityRequest{})
+	boundReq.Header().Set("Authorization", "Bearer bound-svc-token")
+	if resp, err := boundClient.GetCallerIdentity(ctx, boundReq); err != nil {
+		t.Fatalf("expected cell-bound static token to succeed, got %v", err)
+	} else if got := resp.Msg.GetIdentity().GetAllowedRegions(); len(got) != 1 || got[0] != "us-central1" {
+		t.Fatalf("bound identity AllowedRegions = %v, want [us-central1]", got)
 	}
 }

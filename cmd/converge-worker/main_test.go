@@ -11,6 +11,7 @@ import (
 	"github.com/divergedev/converge/pkg/auth"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/index"
+	"github.com/divergedev/converge/pkg/residency"
 )
 
 func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
@@ -515,6 +516,33 @@ func TestWorkerRun_GatewaySignerValidateOnly(t *testing.T) {
 	t.Setenv("GATEWAY_SIGNER_UPSTREAM_URL", "")
 	if err := run(context.Background(), []string{"--gateway-signer", "--validate-only"}); err == nil {
 		t.Fatal("expected error when GATEWAY_SIGNER_UPSTREAM_URL is missing")
+	}
+}
+
+func TestBuildStaticTokenAuthenticator_CellBinding(t *testing.T) {
+	a := buildStaticTokenAuthenticator("tok", nil, "")
+	if a.Template != nil {
+		t.Fatalf("expected nil Template without residency or env override, got %+v", a.Template)
+	}
+
+	a = buildStaticTokenAuthenticator("tok", &residency.Config{
+		Mode:       residency.ModeSovereignCell,
+		CellRegion: "eu",
+	}, "")
+	if a.Template == nil || len(a.Template.AllowedRegions) != 1 || a.Template.AllowedRegions[0] != "eu" {
+		t.Fatalf("expected CellRegion binding [eu], got %+v", a.Template)
+	}
+	if a.Template.Kind != auth.PrincipalService || a.Template.Channel != auth.ChannelService || a.Template.AuthMode != "static-token" || len(a.Template.GlobalRoles) != 1 || a.Template.GlobalRoles[0] != "platform-admin" {
+		t.Fatalf("unexpected static template fields: %+v", a.Template)
+	}
+
+	a = buildStaticTokenAuthenticator("tok", &residency.Config{
+		Mode:       residency.ModeSovereignCell,
+		CellRegion: "eu",
+		Auth:       residency.AuthResidencyConfig{AllowedPrincipalRegions: []string{"europe-west4"}},
+	}, "us-central1, us-east1 ")
+	if a.Template == nil || len(a.Template.AllowedRegions) != 2 || a.Template.AllowedRegions[0] != "us-central1" || a.Template.AllowedRegions[1] != "us-east1" {
+		t.Fatalf("expected CONVERGE_API_TOKEN_REGIONS override, got %+v", a.Template)
 	}
 }
 

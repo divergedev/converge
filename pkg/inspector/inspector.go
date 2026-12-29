@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/divergedev/converge/internal/diffwalk"
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/dlp"
@@ -273,6 +274,7 @@ func parseDiffHunkSpan(spec string) (int, error) {
 
 // ExtractChangedFiles parses unified diff headers to collect every created, modified,
 // deleted, or renamed repository-relative path in deterministic sorted order.
+// Headers injected inside active hunks are ignored via diffwalk.Walk.
 func ExtractChangedFiles(diff []byte) []string {
 	seen := make(map[string]struct{})
 	addPath := func(raw string) {
@@ -280,10 +282,6 @@ func ExtractChangedFiles(diff []byte) []string {
 		if raw == "" || raw == "/dev/null" {
 			return
 		}
-		if idx := strings.IndexByte(raw, '\t'); idx >= 0 {
-			raw = raw[:idx]
-		}
-		raw = strings.Trim(raw, `"`)
 		raw = strings.TrimPrefix(raw, "a/")
 		raw = strings.TrimPrefix(raw, "b/")
 		clean := path.Clean(strings.TrimSpace(raw))
@@ -293,29 +291,19 @@ func ExtractChangedFiles(diff []byte) []string {
 		seen[clean] = struct{}{}
 	}
 
-	for _, rawLine := range bytes.Split(diff, []byte{'\n'}) {
-		line := strings.TrimRight(string(rawLine), "\r")
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			fields := strings.Fields(strings.TrimPrefix(line, "diff --git "))
-			if len(fields) >= 2 {
-				addPath(fields[0])
-				addPath(fields[1])
-			}
-		case strings.HasPrefix(line, "--- "):
-			addPath(strings.TrimPrefix(line, "--- "))
-		case strings.HasPrefix(line, "+++ "):
-			addPath(strings.TrimPrefix(line, "+++ "))
-		case strings.HasPrefix(line, "rename from "):
-			addPath(strings.TrimPrefix(line, "rename from "))
-		case strings.HasPrefix(line, "rename to "):
-			addPath(strings.TrimPrefix(line, "rename to "))
-		case strings.HasPrefix(line, "copy from "):
-			addPath(strings.TrimPrefix(line, "copy from "))
-		case strings.HasPrefix(line, "copy to "):
-			addPath(strings.TrimPrefix(line, "copy to "))
+	_ = diffwalk.Walk(diff, func(ev diffwalk.Event) error {
+		switch ev.Kind {
+		case diffwalk.KindDiffGit:
+			oldP, newP := diffwalk.ParseGitDiffHeaderPaths(ev.RawArg)
+			addPath(oldP)
+			addPath(newP)
+		case diffwalk.KindOldFile, diffwalk.KindNewFile,
+			diffwalk.KindRenameFrom, diffwalk.KindRenameTo,
+			diffwalk.KindCopyFrom, diffwalk.KindCopyTo:
+			addPath(ev.Path)
 		}
-	}
+		return nil
+	})
 
 	if len(seen) == 0 {
 		return nil

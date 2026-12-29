@@ -122,6 +122,43 @@ func TestCheckPrincipalRepoAndVCSHost(t *testing.T) {
 		t.Fatalf("expected ErrRegionAccessDenied for missing region claim, got %v", err)
 	}
 
+	// Service principal must fail closed when AllowedRegions is empty in sovereign_cell,
+	// even if require_principal_region_claim is false; succeeds when AllowedRegions matches CellRegion.
+	if err := CheckPrincipalRegion(cfg, auth.Principal{
+		ID:   "svc-no-region",
+		Kind: auth.PrincipalService,
+	}, now); !errors.Is(err, ErrRegionAccessDenied) {
+		t.Fatalf("expected ErrRegionAccessDenied for service principal with empty AllowedRegions, got %v", err)
+	}
+	cfgNoClaimReq := *cfg
+	cfgNoClaimReq.Auth.RequirePrincipalRegionClaim = false
+	if err := CheckPrincipalRegion(&cfgNoClaimReq, auth.Principal{
+		ID:   "svc-no-region",
+		Kind: auth.PrincipalService,
+	}, now); !errors.Is(err, ErrRegionAccessDenied) {
+		t.Fatalf("expected ErrRegionAccessDenied for service principal with empty AllowedRegions even when RequirePrincipalRegionClaim=false, got %v", err)
+	}
+	if err := CheckPrincipalRegion(cfg, auth.Principal{
+		ID:             "svc-eu",
+		Kind:           auth.PrincipalService,
+		AllowedRegions: []string{"eu"},
+	}, now); err != nil {
+		t.Fatalf("expected EU service principal allowed, got %v", err)
+	}
+	if err := CheckPrincipalRegion(cfg, auth.Principal{
+		ID:             "svc-us",
+		Kind:           auth.PrincipalService,
+		AllowedRegions: []string{"us"},
+	}, now); !errors.Is(err, ErrRegionAccessDenied) {
+		t.Fatalf("expected ErrRegionAccessDenied for US service principal, got %v", err)
+	}
+	if err := CheckPrincipalRegion(&ResidencyConfig{Mode: ModeSingle}, auth.Principal{
+		ID:   "svc-no-region",
+		Kind: auth.PrincipalService,
+	}, now); err != nil {
+		t.Fatalf("expected service principal with empty AllowedRegions allowed in ModeSingle, got %v", err)
+	}
+
 	// Break-glass allowed only within 60m window.
 	if err := CheckPrincipalRegion(cfg, auth.Principal{
 		ID:          "oncall@example.com",

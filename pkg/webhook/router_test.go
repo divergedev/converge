@@ -183,6 +183,71 @@ func TestRouter_GitLabApprovedParsesAuthorUsernameAndZeroConfidence(t *testing.T
 	if rv.Decision.AuthorActor != "dep-bot" || rv.Decision.ApproverActor != "reviewer" || rv.Decision.MergeConfidence != 0 {
 		t.Fatalf("unexpected ReviewDecision: %+v", rv.Decision)
 	}
+	if !rv.PreserveConfidence {
+		t.Fatalf("expected PreserveConfidence=true for GitLab approved webhook, got %+v", rv)
+	}
+
+	unapprovedPayload := []byte(`{"object_kind":"merge_request","project":{"path_with_namespace":"org/svc"},"user":{"username":"reviewer"},"object_attributes":{"iid":9,"action":"unapproved","author_id":42,"author":{"username":"dep-bot"},"last_commit":{"id":"head-9"}}}`)
+	reqUn := httptest.NewRequest(http.MethodPost, "/webhooks/gitlab", bytes.NewReader(unapprovedPayload))
+	reqUn.Header.Set("X-Gitlab-Token", "gl-token")
+	recUn := httptest.NewRecorder()
+	r.ServeHTTP(recUn, reqUn)
+	if recUn.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for unapproved, got %d (%s)", recUn.Code, recUn.Body.String())
+	}
+	rvUn, ok := sig.signals[1].arg.(workflows.ReviewVerdictSignal)
+	if !ok || rvUn.Decision.Verdict != converge.VerdictChangesRequested || rvUn.Decision.MergeConfidence != 0 || !rvUn.PreserveConfidence {
+		t.Fatalf("unexpected unapproved signal: %+v", sig.signals[1].arg)
+	}
+}
+
+func TestRouter_GitHubPullRequestReviewPreservesConfidence(t *testing.T) {
+	sig := &stubSignaler{}
+	r := NewRouter(RouterConfig{
+		GitHubSecret: "gh-secret",
+		Signaler:     sig,
+		Resolver:     stubResolver{wfID: "wf-gh-rev"},
+	})
+
+	cases := []struct {
+		state       string
+		wantVerdict converge.ReviewVerdict
+	}{
+		{state: "approved", wantVerdict: converge.VerdictApproved},
+		{state: "changes_requested", wantVerdict: converge.VerdictChangesRequested},
+	}
+
+	for i, tc := range cases {
+		payload := []byte(`{"action":"submitted","repository":{"full_name":"org/app"},"pull_request":{"number":42,"user":{"login":"dep-bot"}},"review":{"state":"` + tc.state + `","commit_id":"sha-rev-1","user":{"login":"human-reviewer"}}}`)
+		req := httptest.NewRequest(http.MethodPost, "/webhooks/github", bytes.NewReader(payload))
+		req.Header.Set("X-GitHub-Event", "pull_request_review")
+		req.Header.Set("X-Hub-Signature-256", signBody("gh-secret", payload))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("state=%s: expected 202, got %d (%s)", tc.state, rec.Code, rec.Body.String())
+		}
+		if len(sig.signals) != i+1 {
+			t.Fatalf("state=%s: expected %d signals, got %d", tc.state, i+1, len(sig.signals))
+		}
+		if sig.signals[i].signal != workflows.SignalReviewVerdict || sig.signals[i].wfID != "wf-gh-rev" {
+			t.Fatalf("state=%s: unexpected signal envelope: %+v", tc.state, sig.signals[i])
+		}
+		rv, ok := sig.signals[i].arg.(workflows.ReviewVerdictSignal)
+		if !ok {
+			t.Fatalf("state=%s: expected ReviewVerdictSignal, got %T", tc.state, sig.signals[i].arg)
+		}
+		if rv.Decision.Verdict != tc.wantVerdict ||
+			rv.Decision.ApprovedSHA != "sha-rev-1" ||
+			rv.Decision.AuthorActor != "dep-bot" ||
+			rv.Decision.ApproverActor != "human-reviewer" ||
+			rv.Decision.MergeConfidence != 0 {
+			t.Fatalf("state=%s: unexpected ReviewDecision: %+v", tc.state, rv.Decision)
+		}
+		if !rv.PreserveConfidence {
+			t.Fatalf("state=%s: expected PreserveConfidence=true, got %+v", tc.state, rv)
+		}
+	}
 }
 
 func TestMemoryWorkflowResolver_BindResolveUnbindAndRace(t *testing.T) {

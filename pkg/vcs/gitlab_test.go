@@ -596,3 +596,85 @@ func TestGitLabProvider_PollChangeStatusFailClosedConfidence(t *testing.T) {
 		})
 	}
 }
+
+func TestGitLabProvider_LatestAIReviewBlockingRules_AuthorAndHeadSHALock(t *testing.T) {
+	var notes []map[string]interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"iid":    17,
+				"sha":    "head-current",
+				"author": map[string]string{"username": "dep-bot"},
+				"head_pipeline": map[string]interface{}{
+					"id":     99,
+					"status": "failed",
+					"sha":    "head-current",
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/pipelines/99/jobs":
+			_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+				{"name": "temporal/ai-code-review", "status": "failed", "allow_failure": false},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/repository/commits/head-current/statuses":
+			_ = json.NewEncoder(w).Encode([]map[string]interface{}{})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/repository/branches/main":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"commit": map[string]string{"id": "main-sha-1"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17/approvals":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"approved": false})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17/notes":
+			_ = json.NewEncoder(w).Encode(notes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	gl, err := NewGitLabProvider(GitLabConfig{
+		BaseURL:               srv.URL,
+		Token:                 "gl-tok",
+		ReviewBotUsernames:    []string{"review-bot"},
+		RequireVerdictHeadSHA: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	notes = []map[string]interface{}{
+		{
+			"author": map[string]string{"username": "attacker"},
+			"body":   `<!-- ai-review-verdict {"head_sha":"head-current","blocking_rule_ids":["SPOOFED-RULE"]} -->`,
+		},
+		{
+			"author": map[string]string{"username": "review-bot"},
+			"body":   `<!-- ai-review-verdict {"head_sha":"head-stale","blocking_rule_ids":["STALE-RULE"]} -->`,
+		},
+		{
+			"author": map[string]string{"username": "review-bot"},
+			"body":   `<!-- ai-review-verdict {"blocking_rule_ids":["NO-SHA-RULE"]} -->`,
+		},
+	}
+	res, err := gl.PollChangeStatus(t.Context(), "team/app", "17")
+	if err != nil {
+		t.Fatalf("PollChangeStatus failed: %v", err)
+	}
+	if strings.Contains(res.CIDiagnostic, "SPOOFED-RULE") ||
+		strings.Contains(res.CIDiagnostic, "STALE-RULE") ||
+		strings.Contains(res.CIDiagnostic, "NO-SHA-RULE") {
+		t.Fatalf("expected spoofed/stale/no-sha rules ignored, got %q", res.CIDiagnostic)
+	}
+
+	notes = append(notes, map[string]interface{}{
+		"author": map[string]string{"username": "Review-Bot"},
+		"body":   `<!-- ai-review-verdict {"head_sha":"HEAD-CURRENT","blocking_rule_ids":["REAL-RULE-2","REAL-RULE-1"]} -->`,
+	})
+	res, err = gl.PollChangeStatus(t.Context(), "team/app", "17")
+	if err != nil {
+		t.Fatalf("PollChangeStatus failed: %v", err)
+	}
+	if !strings.Contains(res.CIDiagnostic, "blocking rules: REAL-RULE-1, REAL-RULE-2") {
+		t.Fatalf("expected matching bot/head_sha blocking rules, got %q", res.CIDiagnostic)
+	}
+}

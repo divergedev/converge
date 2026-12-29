@@ -8,6 +8,7 @@ import (
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/dlp"
+	"github.com/divergedev/converge/pkg/inspector"
 )
 
 type stubPatchReader struct {
@@ -185,6 +186,69 @@ func TestActivitiesCriticAdapter(t *testing.T) {
 			BuilderModel: "gemini-2.5-flash",
 		}); !errors.Is(err, ErrCriticDiffBlockedByDLP) {
 			t.Fatalf("expected ErrCriticDiffBlockedByDLP on inspector error, got %v", err)
+		}
+	})
+
+	t.Run("skips cleanly on ErrPatchTooLarge and ErrCriticDiffTooLarge", func(t *testing.T) {
+		ev := &stubCriticEvaluator{verdict: CriticVerdict{Approved: false}}
+		ad := &ActivitiesCriticAdapter{
+			Evaluator:    ev,
+			PatchReader:  &stubPatchReader{err: inspector.ErrPatchTooLarge},
+			DefaultModel: "claude-3-7-sonnet",
+		}
+		res, err := ad.EvaluateDiff(t.Context(), activities.EvaluateDiffCriticRequest{
+			RunID:        "r-big",
+			RepoPath:     "org/svc",
+			PatchURI:     "gs://bucket/huge.diff",
+			BuilderModel: "gemini-2.5-flash",
+		})
+		if err != nil || !res.Skipped || !res.Approved || res.SkipReason != "diff_too_large" {
+			t.Fatalf("expected skipped/approved diff_too_large on ErrPatchTooLarge, got res=%+v err=%v", res, err)
+		}
+
+		// Parent patch ErrPatchTooLarge.
+		res, err = ad.EvaluateDiff(t.Context(), activities.EvaluateDiffCriticRequest{
+			ParentPatchURI: "gs://bucket/huge-parent.diff",
+			PatchURI:       "gs://bucket/delta.diff",
+			BuilderModel:   "gemini-2.5-flash",
+		})
+		if err != nil || !res.Skipped || !res.Approved || res.SkipReason != "diff_too_large" {
+			t.Fatalf("expected skipped/approved diff_too_large on parent ErrPatchTooLarge, got res=%+v err=%v", res, err)
+		}
+
+		// Composed parent + delta exceeds maxDiff.
+		ad.PatchReader = &stubPatchReader{
+			byURI: map[string][]byte{
+				"gs://bucket/p.diff": []byte(strings.Repeat("a", 40)),
+				"gs://bucket/d.diff": []byte(strings.Repeat("b", 40)),
+			},
+		}
+		res, err = ad.EvaluateDiff(t.Context(), activities.EvaluateDiffCriticRequest{
+			ParentPatchURI: "gs://bucket/p.diff",
+			PatchURI:       "gs://bucket/d.diff",
+			BuilderModel:   "gemini-2.5-flash",
+			MaxDiffBytes:   60,
+		})
+		if err != nil || !res.Skipped || !res.Approved || res.SkipReason != "diff_too_large" {
+			t.Fatalf("expected skipped/approved diff_too_large on composed overflow, got res=%+v err=%v", res, err)
+		}
+
+		// Evaluator returning ErrCriticDiffTooLarge (via CrossFamilyCritic).
+		critic, err := NewCrossFamilyCritic(CrossFamilyCriticConfig{Evaluator: ev, MaxDiffBytes: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ad.Evaluator = critic
+		ad.PatchReader = &stubPatchReader{data: []byte("diff --git a/a.go b/a.go\n+too long for critic limit\n")}
+		res, err = ad.EvaluateDiff(t.Context(), activities.EvaluateDiffCriticRequest{
+			PatchURI:     "gs://bucket/medium.diff",
+			BuilderModel: "gemini-2.5-flash",
+		})
+		if err != nil || !res.Skipped || !res.Approved || res.SkipReason != "diff_too_large" {
+			t.Fatalf("expected skipped/approved diff_too_large on ErrCriticDiffTooLarge, got res=%+v err=%v", res, err)
+		}
+		if ev.called {
+			t.Fatal("underlying evaluator must not be called when diff exceeds maxDiff")
 		}
 	})
 }

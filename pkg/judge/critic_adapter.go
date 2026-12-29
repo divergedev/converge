@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/dlp"
+	"github.com/divergedev/converge/pkg/inspector"
 )
 
 // ErrCriticNilPatchReader is returned when ActivitiesCriticAdapter is invoked without a PatchReader.
@@ -52,15 +54,36 @@ func (a *ActivitiesCriticAdapter) EvaluateDiff(ctx context.Context, req activiti
 	if maxDiff <= 0 {
 		maxDiff = DefaultCriticMaxDiffBytes
 	}
+	skipDiffTooLarge := func(stage string, cause error) activities.EvaluateDiffCriticResult {
+		slog.Warn("pre-push critic skipped: diff exceeds size limit",
+			"runId", req.RunID,
+			"repoPath", req.RepoPath,
+			"stage", stage,
+			"maxDiffBytes", maxDiff,
+			"error", cause,
+		)
+		return activities.EvaluateDiffCriticResult{
+			Skipped:    true,
+			Approved:   true,
+			SkipReason: "diff_too_large",
+		}
+	}
+
 	var diffBytes []byte
 	var err error
 	if parentURI := strings.TrimSpace(req.ParentPatchURI); parentURI != "" {
 		parentBytes, pErr := a.PatchReader.FetchPatch(ctx, parentURI, int64(maxDiff))
 		if pErr != nil {
+			if errors.Is(pErr, inspector.ErrPatchTooLarge) || errors.Is(pErr, ErrCriticDiffTooLarge) {
+				return skipDiffTooLarge("fetch_parent", pErr), nil
+			}
 			return activities.EvaluateDiffCriticResult{}, fmt.Errorf("critic: fetch parent patch: %w", pErr)
 		}
 		deltaBytes, dErr := a.PatchReader.FetchPatch(ctx, req.PatchURI, int64(maxDiff))
 		if dErr != nil {
+			if errors.Is(dErr, inspector.ErrPatchTooLarge) || errors.Is(dErr, ErrCriticDiffTooLarge) {
+				return skipDiffTooLarge("fetch_delta", dErr), nil
+			}
 			return activities.EvaluateDiffCriticResult{}, fmt.Errorf("critic: fetch patch: %w", dErr)
 		}
 		const (
@@ -69,7 +92,7 @@ func (a *ActivitiesCriticAdapter) EvaluateDiff(ctx context.Context, req activiti
 		)
 		composedLen := len(parentHeader) + len(parentBytes) + len(deltaHeader) + len(deltaBytes)
 		if len(parentBytes)+len(deltaBytes) > maxDiff || composedLen > maxDiff {
-			return activities.EvaluateDiffCriticResult{}, ErrCriticDiffTooLarge
+			return skipDiffTooLarge("compose", ErrCriticDiffTooLarge), nil
 		}
 		composed := make([]byte, 0, composedLen)
 		composed = append(composed, parentHeader...)
@@ -80,6 +103,9 @@ func (a *ActivitiesCriticAdapter) EvaluateDiff(ctx context.Context, req activiti
 	} else {
 		diffBytes, err = a.PatchReader.FetchPatch(ctx, req.PatchURI, int64(maxDiff))
 		if err != nil {
+			if errors.Is(err, inspector.ErrPatchTooLarge) || errors.Is(err, ErrCriticDiffTooLarge) {
+				return skipDiffTooLarge("fetch", err), nil
+			}
 			return activities.EvaluateDiffCriticResult{}, fmt.Errorf("critic: fetch patch: %w", err)
 		}
 	}
@@ -108,6 +134,9 @@ func (a *ActivitiesCriticAdapter) EvaluateDiff(ctx context.Context, req activiti
 		MaxCostCents:     req.MaxCostCents,
 	})
 	if err != nil {
+		if errors.Is(err, inspector.ErrPatchTooLarge) || errors.Is(err, ErrCriticDiffTooLarge) {
+			return skipDiffTooLarge("evaluate", err), nil
+		}
 		return activities.EvaluateDiffCriticResult{}, err
 	}
 	return activities.EvaluateDiffCriticResult{

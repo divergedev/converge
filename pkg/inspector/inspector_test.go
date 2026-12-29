@@ -683,6 +683,31 @@ func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
 		t.Fatalf("expected ExtractChangedFiles to include copy destination .gitlab-ci.yml, got %v", copyFiles)
 	}
 
+	// Headers injected inside an active hunk must be ignored by ExtractChangedFiles.
+	smuggled := strings.Join([]string{
+		"diff --git a/pkg/safe.go b/pkg/safe.go",
+		"--- a/pkg/safe.go",
+		"+++ b/pkg/safe.go",
+		"@@ -1,1 +1,4 @@",
+		" package safe",
+		"+++ /dev/null",
+		"+++ b/.gitlab-ci.yml",
+		"+// rename to CODEOWNERS",
+	}, "\n")
+	gotSmuggled := ExtractChangedFiles([]byte(smuggled))
+	if !slices.Equal(gotSmuggled, []string{"pkg/safe.go"}) {
+		t.Fatalf("expected only [pkg/safe.go], got %v", gotSmuggled)
+	}
+
+	// C-quoted paths with spaces and octal escapes must be decoded cleanly.
+	quoted := "diff --git \"a/dir name/caf\\303\\251.go\" \"b/dir name/caf\\303\\251.go\"\n" +
+		"--- \"a/dir name/caf\\303\\251.go\"\t2026-01-01\n" +
+		"+++ \"b/dir name/caf\\303\\251.go\"\t2026-01-01\n"
+	gotQuoted := ExtractChangedFiles([]byte(quoted))
+	if !slices.Equal(gotQuoted, []string{"dir name/café.go"}) {
+		t.Fatalf("expected decoded quoted path, got %v", gotQuoted)
+	}
+
 	// Sanitized gitEnv must not leak unrelated ambient env vars.
 	t.Setenv("CONVERGE_TEST_AMBIENT_SECRET", "should-not-leak")
 	env := gitEnv("bot", "bot@example.invalid", "")

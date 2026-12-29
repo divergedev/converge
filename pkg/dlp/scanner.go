@@ -1,15 +1,16 @@
 package dlp
 
 import (
-	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"path"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
+	"github.com/divergedev/converge/internal/diffwalk"
 	"github.com/divergedev/converge/internal/dlptext"
 	"github.com/divergedev/converge/pkg/converge"
 )
@@ -75,106 +76,171 @@ func CheckTextWith(ctx context.Context, extra Inspector, raw string) ([]string, 
 	return slices.Compact(hits), nil
 }
 
-// CheckUnifiedDiff tracks unified-diff hunk boundaries and scans both file paths and
-// every added line ('+') inside each hunk using CheckTextWith. Inside a hunk, lines
-// such as "+++ssn=..." or "+++ /dev/null" are treated as added content, never headers.
-// Removed lines ('-') and diff headers are excluded from added-line scanning.
+const unknownDiffFile = "<unknown>"
+
+// CheckUnifiedDiff tracks unified-diff hunk boundaries and scans raw and unquoted
+// header paths ('diff --git', '--- ', '+++ ', 'rename from/to', 'copy from/to') as well
+// as every added line ('+') inside each hunk (including when currentFile is empty,
+// grouped under "<unknown>"). When a header path triggers DLP violations, DiffDLPHit.File
+// is replaced with a hashed redaction label so raw sensitive paths are never echoed.
+// Removed lines ('-') are excluded from added-line scanning.
 func CheckUnifiedDiff(ctx context.Context, extra Inspector, diff []byte) ([]DiffDLPHit, error) {
 	if len(diff) == 0 {
 		return nil, nil
 	}
-	var (
-		currentFile string
-		inHunk      bool
-		oldRem      int
-		newRem      int
-	)
-	seenFiles := make(map[string]struct{})
-	addedByFile := make(map[string][]string)
 
-	for _, rawLine := range bytes.Split(diff, []byte{'\n'}) {
-		s := strings.TrimRight(string(rawLine), "\r")
-		if inHunk && (oldRem > 0 || newRem > 0) {
-			switch {
-			case strings.HasPrefix(s, "+"):
-				if currentFile != "" {
-					addedByFile[currentFile] = append(addedByFile[currentFile], s[1:])
-				}
-				newRem--
-			case strings.HasPrefix(s, "-"):
-				oldRem--
-			case strings.HasPrefix(s, `\`):
-				// "\ No newline at end of file" does not consume line counts.
-			default:
-				oldRem--
-				newRem--
-			}
-			if oldRem <= 0 && newRem <= 0 {
-				inHunk = false
-			}
-			continue
+	type diffSection struct {
+		file        string
+		sawNewFile  bool
+		sawHunk     bool
+		headerTexts []string
+		addedLines  []string
+	}
+
+	var sections []*diffSection
+	var cur *diffSection
+	newSection := func() *diffSection {
+		s := &diffSection{}
+		sections = append(sections, s)
+		cur = s
+		return s
+	}
+	ensureSection := func() *diffSection {
+		if cur == nil {
+			return newSection()
 		}
-
-		switch {
-		case strings.HasPrefix(s, "diff --git "):
-			currentFile = ""
-			inHunk = false
-		case strings.HasPrefix(s, "+++ "):
-			p := normalizeDiffPath(strings.TrimPrefix(s, "+++ "))
-			currentFile = p
-			if currentFile != "" {
-				seenFiles[currentFile] = struct{}{}
-			}
-		case strings.HasPrefix(s, "@@ "):
-			if oc, nc, ok := parseHunkCounts(s); ok {
-				oldRem = oc
-				newRem = nc
-				inHunk = oldRem > 0 || newRem > 0
+		return cur
+	}
+	addHeader := func(s *diffSection, values ...string) {
+		for _, v := range values {
+			if strings.TrimSpace(v) != "" {
+				s.headerTexts = append(s.headerTexts, v)
 			}
 		}
 	}
-	if len(seenFiles) == 0 {
-		return nil, nil
+
+	walkErr := diffwalk.WalkLenient(diff, func(ev diffwalk.Event) error {
+		switch ev.Kind {
+		case diffwalk.KindDiffGit:
+			s := newSection()
+			oldP, newP := diffwalk.ParseGitDiffHeaderPaths(ev.RawArg)
+			addHeader(s, ev.RawArg, oldP, newP)
+		case diffwalk.KindOldFile:
+			if cur == nil || cur.sawNewFile || cur.sawHunk {
+				newSection()
+			}
+			addHeader(cur, ev.RawArg, ev.Path)
+		case diffwalk.KindNewFile:
+			if cur == nil || cur.sawNewFile || cur.sawHunk {
+				newSection()
+			}
+			cur.sawNewFile = true
+			addHeader(cur, ev.RawArg, ev.Path)
+			cur.file = normalizeCleanDiffPath(ev.Path)
+		case diffwalk.KindRenameFrom, diffwalk.KindRenameTo, diffwalk.KindCopyFrom, diffwalk.KindCopyTo:
+			s := ensureSection()
+			addHeader(s, ev.RawArg, ev.Path)
+		case diffwalk.KindHunkHeader:
+			s := ensureSection()
+			s.sawHunk = true
+		case diffwalk.KindAdd:
+			s := ensureSection()
+			s.addedLines = append(s.addedLines, ev.Text)
+		}
+		return nil
+	})
+
+	type fileBucket struct {
+		headerTexts []string
+		addedLines  []string
 	}
-	files := make([]string, 0, len(seenFiles))
-	for f := range seenFiles {
-		files = append(files, f)
+	buckets := make(map[string]*fileBucket)
+	for _, s := range sections {
+		key := s.file
+		if key == "" {
+			key = unknownDiffFile
+		}
+		b, ok := buckets[key]
+		if !ok {
+			b = &fileBucket{}
+			buckets[key] = b
+		}
+		b.headerTexts = append(b.headerTexts, s.headerTexts...)
+		b.addedLines = append(b.addedLines, s.addedLines...)
 	}
-	sort.Strings(files)
+
+	keys := make([]string, 0, len(buckets))
+	for k := range buckets {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
 
 	var results []DiffDLPHit
 	var firstErr error
-	for _, f := range files {
+	for _, key := range keys {
+		b := buckets[key]
 		var merged []string
-		if nameHits, err := CheckTextWith(ctx, extra, f); len(nameHits) > 0 || err != nil {
-			merged = append(merged, nameHits...)
+		nameHit := false
+
+		seenHdr := make(map[string]struct{}, len(b.headerTexts))
+		for _, hdr := range b.headerTexts {
+			if _, dup := seenHdr[hdr]; dup {
+				continue
+			}
+			seenHdr[hdr] = struct{}{}
+			hits, err := CheckTextWith(ctx, extra, hdr)
+			if len(hits) > 0 {
+				nameHit = true
+				merged = append(merged, hits...)
+			}
 			if err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
-		if lines := addedByFile[f]; len(lines) > 0 {
-			joined := strings.Join(lines, "\n")
-			if bodyHits, err := CheckTextWith(ctx, extra, joined); len(bodyHits) > 0 || err != nil {
-				merged = append(merged, bodyHits...)
+		if key != unknownDiffFile {
+			if _, dup := seenHdr[key]; !dup {
+				hits, err := CheckTextWith(ctx, extra, key)
+				if len(hits) > 0 {
+					nameHit = true
+					merged = append(merged, hits...)
+				}
 				if err != nil && firstErr == nil {
 					firstErr = err
 				}
 			}
 		}
+		if len(b.addedLines) > 0 {
+			joined := strings.Join(b.addedLines, "\n")
+			hits, err := CheckTextWith(ctx, extra, joined)
+			if len(hits) > 0 {
+				merged = append(merged, hits...)
+			}
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
 		if len(merged) > 0 {
 			sort.Strings(merged)
-			results = append(results, DiffDLPHit{File: f, Violations: slices.Compact(merged)})
+			outFile := key
+			if nameHit {
+				sum := sha256.Sum256([]byte(key))
+				outFile = fmt.Sprintf("<redacted-path:%x>", sum[:6])
+			}
+			results = append(results, DiffDLPHit{File: outFile, Violations: slices.Compact(merged)})
+		}
+	}
+
+	if walkErr != nil {
+		results = append(results, DiffDLPHit{File: unknownDiffFile, Violations: []string{"malformed_diff"}})
+		if firstErr == nil {
+			firstErr = walkErr
 		}
 	}
 	return results, firstErr
 }
 
-func normalizeDiffPath(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if idx := strings.IndexByte(trimmed, '\t'); idx >= 0 {
-		trimmed = trimmed[:idx]
-	}
-	trimmed = strings.Trim(trimmed, `"`)
+func normalizeCleanDiffPath(unquoted string) string {
+	trimmed := strings.TrimSpace(unquoted)
 	if trimmed == "" || trimmed == "/dev/null" {
 		return ""
 	}
@@ -184,40 +250,6 @@ func normalizeDiffPath(raw string) string {
 		return ""
 	}
 	return clean
-}
-
-func parseHunkCounts(header string) (oldCount, newCount int, ok bool) {
-	if !strings.HasPrefix(header, "@@ ") {
-		return 0, 0, false
-	}
-	end := strings.Index(header[3:], " @@")
-	if end < 0 {
-		return 0, 0, false
-	}
-	fields := strings.Fields(header[3 : 3+end])
-	if len(fields) < 2 || !strings.HasPrefix(fields[0], "-") || !strings.HasPrefix(fields[1], "+") {
-		return 0, 0, false
-	}
-	oc, okOld := parseRangeCount(fields[0][1:])
-	nc, okNew := parseRangeCount(fields[1][1:])
-	if !okOld || !okNew {
-		return 0, 0, false
-	}
-	return oc, nc, true
-}
-
-func parseRangeCount(spec string) (int, bool) {
-	if idx := strings.IndexByte(spec, ','); idx >= 0 {
-		n, err := strconv.Atoi(spec[idx+1:])
-		if err != nil || n < 0 {
-			return 0, false
-		}
-		return n, true
-	}
-	if _, err := strconv.Atoi(spec); err != nil {
-		return 0, false
-	}
-	return 1, true
 }
 
 // CheckWorkOrder performs a deterministic pre-ingestion secret, PII/PHI, and payload-size

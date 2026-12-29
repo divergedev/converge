@@ -376,4 +376,37 @@ func TestApplyUnifiedDiffToTarball_EdgeCases(t *testing.T) {
 			t.Fatalf("expected empty.del deleted, got %v", modes)
 		}
 	})
+
+	t.Run("rejects unexpected header inside unfinished hunk", func(t *testing.T) {
+		base := buildTestTarGz(t, map[string]string{"a.txt": "line1\nline2\n"})
+		patch := strings.Join([]string{
+			"diff --git a/a.txt b/a.txt",
+			"--- a/a.txt",
+			"+++ b/a.txt",
+			"@@ -1,2 +1,2 @@",
+			" line1",
+			"diff --git a/b.txt b/b.txt",
+			"",
+		}, "\n")
+		if _, err := ApplyUnifiedDiffToTarball(base, []byte(patch)); err == nil {
+			t.Fatal("expected unfinished hunk containing diff --git header to be rejected")
+		}
+	})
+
+	t.Run("rejects extra hunk line after declared counts reach zero", func(t *testing.T) {
+		base := buildTestTarGz(t, map[string]string{"a.txt": "old\n"})
+		patch := strings.Join([]string{
+			"diff --git a/a.txt b/a.txt",
+			"--- a/a.txt",
+			"+++ b/a.txt",
+			"@@ -1,1 +1,1 @@",
+			"-old",
+			"+new",
+			"+smuggled",
+			"",
+		}, "\n")
+		if _, err := ApplyUnifiedDiffToTarball(base, []byte(patch)); err == nil {
+			t.Fatal("expected extra line past hunk counts to be rejected")
+		}
+	})
 }

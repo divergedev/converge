@@ -202,6 +202,43 @@ func TestCheckDiffContent(t *testing.T) {
 	if got := CheckDiffContent(cleanDiff, rules); len(got) != 0 {
 		t.Fatalf("did not expect README.md match, got %+v", got)
 	}
+
+	// Adversarial: "+++ /dev/null" injected inside a hunk comment must NOT clear currentFile.
+	hunkSmuggleDiff := []byte(
+		"diff --git a/go.mod b/go.mod\n" +
+			"--- a/go.mod\n" +
+			"+++ b/go.mod\n" +
+			"@@ -1,1 +1,3 @@\n" +
+			" module example.com/app\n" +
+			"+++ /dev/null\n" +
+			"+replace example.com/foo => ../evil\n",
+	)
+	smuggleHits := CheckDiffContent(hunkSmuggleDiff, rules)
+	if len(smuggleHits) != 1 || smuggleHits[0].Rule != "no-go-mod-replace" || smuggleHits[0].File != "go.mod" {
+		t.Fatalf("expected hunk-smuggled go.mod replace hit, got %+v", smuggleHits)
+	}
+
+	// Adversarial: TS/Go comment hunk containing "+++ /dev/null" followed by nolint directive.
+	nolintRules := []DiffContentRule{
+		{
+			Name:             "go_nolint",
+			FileGlob:         "*",
+			AddedLinePattern: regexp.MustCompile(`//\s*nolint\b`),
+		},
+	}
+	commentSmuggleDiff := []byte(
+		"diff --git a/main.go b/main.go\n" +
+			"--- a/main.go\n" +
+			"+++ b/main.go\n" +
+			"@@ -1,1 +1,3 @@\n" +
+			" package main\n" +
+			"+++ /dev/null\n" +
+			"+//nolint:gosec\n",
+	)
+	commentHits := CheckDiffContent(commentSmuggleDiff, nolintRules)
+	if len(commentHits) != 1 || commentHits[0].Rule != "go_nolint" || commentHits[0].File != "main.go" {
+		t.Fatalf("expected hunk-smuggled go_nolint hit, got %+v", commentHits)
+	}
 }
 
 func TestNormalizeAutoMergeDenialReason(t *testing.T) {

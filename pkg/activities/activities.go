@@ -94,6 +94,7 @@ type EvaluateDiffCriticRequest struct {
 // EvaluateDiffCriticResult summarizes one pre-push critic verdict without embedding raw diff bytes.
 type EvaluateDiffCriticResult struct {
 	Skipped       bool   `json:"skipped,omitempty"`
+	SkipReason    string `json:"skipReason,omitempty"`
 	Approved      bool   `json:"approved"`
 	Feedback      string `json:"feedback,omitempty"`
 	CostCents     int    `json:"costCents,omitempty"`

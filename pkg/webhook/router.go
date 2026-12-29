@@ -224,6 +224,7 @@ func (r *Router) handleGitHub(w http.ResponseWriter, req *http.Request) {
 				AuthorActor:   p.PullRequest.User.Login,
 				ApproverActor: p.Review.User.Login,
 			},
+			PreserveConfidence: true,
 		}
 		r.dispatchSignal(w, req, wfID, workflows.SignalReviewVerdict, sig)
 
@@ -336,6 +337,7 @@ func (r *Router) handleGitLab(w http.ResponseWriter, req *http.Request) {
 					ApproverActor:   p.User.Username,
 					MergeConfidence: 0,
 				},
+				PreserveConfidence: true,
 			}
 			r.dispatchSignal(w, req, wfID, workflows.SignalReviewVerdict, sig)
 		case "unapproved":
@@ -347,6 +349,7 @@ func (r *Router) handleGitLab(w http.ResponseWriter, req *http.Request) {
 					ApproverActor:   p.User.Username,
 					MergeConfidence: 0,
 				},
+				PreserveConfidence: true,
 			}
 			r.dispatchSignal(w, req, wfID, workflows.SignalReviewVerdict, sig)
 		case "close":

@@ -554,7 +554,7 @@ func run(ctx context.Context, args []string) error {
 		authenticators = append(authenticators, gwAuth)
 	}
 	if apiToken := strings.TrimSpace(os.Getenv("CONVERGE_API_TOKEN")); apiToken != "" {
-		authenticators = append(authenticators, auth.NewStaticTokenAuthenticator(apiToken))
+		authenticators = append(authenticators, buildStaticTokenAuthenticator(apiToken, residencyCfg, os.Getenv("CONVERGE_API_TOKEN_REGIONS")))
 	}
 	if len(authenticators) > 0 {
 		disableEmbeddedUI := cfg.DisableEmbeddedUI || strings.EqualFold(strings.TrimSpace(os.Getenv("CONVERGE_DISABLE_EMBEDDED_UI")), "true")
@@ -1250,6 +1250,39 @@ func resolveGitHTTPAuthHeader(vcsProvider, explicitHeader, gitlabToken, githubTo
 		}
 	}
 	return ""
+}
+
+func buildStaticTokenAuthenticator(token string, residencyCfg *residency.Config, regionsEnv string) *auth.StaticTokenAuthenticator {
+	staticAuth := auth.NewStaticTokenAuthenticator(token)
+	var regions []string
+	for _, part := range strings.Split(regionsEnv, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			regions = append(regions, trimmed)
+		}
+	}
+	if len(regions) == 0 && residencyCfg != nil {
+		for _, r := range residencyCfg.Auth.AllowedPrincipalRegions {
+			if trimmed := strings.TrimSpace(r); trimmed != "" {
+				regions = append(regions, trimmed)
+			}
+		}
+		if len(regions) == 0 {
+			if cell := strings.TrimSpace(residencyCfg.CellRegion); cell != "" {
+				regions = []string{cell}
+			}
+		}
+	}
+	if len(regions) > 0 {
+		staticAuth.Template = &auth.Principal{
+			ID:             "static-service",
+			Kind:           auth.PrincipalService,
+			Channel:        auth.ChannelService,
+			AuthMode:       "static-token",
+			GlobalRoles:    []string{"platform-admin"},
+			AllowedRegions: regions,
+		}
+	}
+	return staticAuth
 }
 
 func firstEnv(names ...string) string {

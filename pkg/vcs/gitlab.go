@@ -891,7 +891,7 @@ func (g *GitLabProvider) collectFailureDiagnostics(ctx context.Context, repoPath
 
 	diag := "failed checks: " + strings.Join(checks, ", ")
 	if aiReviewFailed {
-		if ruleIDs := g.latestAIReviewBlockingRules(ctx, repoPath, changeID); len(ruleIDs) > 0 {
+		if ruleIDs := g.latestAIReviewBlockingRules(ctx, repoPath, changeID, sha); len(ruleIDs) > 0 {
 			diag += "; blocking rules: " + strings.Join(ruleIDs, ", ")
 		}
 	}
@@ -902,18 +902,29 @@ func (g *GitLabProvider) collectFailureDiagnostics(ctx context.Context, repoPath
 	return diag, digest
 }
 
-func (g *GitLabProvider) latestAIReviewBlockingRules(ctx context.Context, repoPath, changeID string) []string {
+func (g *GitLabProvider) latestAIReviewBlockingRules(ctx context.Context, repoPath, changeID, expectedHeadSHA string) []string {
 	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/notes?per_page=20&sort=desc")
 	var notes []struct {
-		Body string `json:"body"`
+		Body   string `json:"body"`
+		Author struct {
+			Username string `json:"username"`
+		} `json:"author"`
 	}
 	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &notes); err != nil {
 		return nil
 	}
+	wantHead := strings.TrimSpace(expectedHeadSHA)
 	for _, note := range notes {
+		if len(g.reviewBotUsernames) > 0 {
+			author := strings.ToLower(strings.TrimSpace(note.Author.Username))
+			if _, allowed := g.reviewBotUsernames[author]; !allowed {
+				continue
+			}
+		}
 		matches := aiReviewVerdictRe.FindAllStringSubmatch(note.Body, -1)
 		for i := len(matches) - 1; i >= 0; i-- {
 			var parsed struct {
+				HeadSHA         string   `json:"head_sha"`
 				BlockingRuleIDs []string `json:"blocking_rule_ids"`
 				Findings        []struct {
 					RuleID   string `json:"rule_id"`
@@ -922,6 +933,13 @@ func (g *GitLabProvider) latestAIReviewBlockingRules(ctx context.Context, repoPa
 				} `json:"findings"`
 			}
 			if err := json.Unmarshal([]byte(matches[i][1]), &parsed); err != nil {
+				continue
+			}
+			noteHead := strings.TrimSpace(parsed.HeadSHA)
+			if g.requireVerdictHeadSHA && noteHead == "" {
+				continue
+			}
+			if noteHead != "" && wantHead != "" && !strings.EqualFold(noteHead, wantHead) {
 				continue
 			}
 			ruleSet := make(map[string]struct{})

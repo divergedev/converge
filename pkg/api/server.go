@@ -241,7 +241,11 @@ func NewServer(cfg Config) *Server {
 		}
 	}
 	if cfg.Authenticator == nil && strings.TrimSpace(cfg.AuthToken) != "" {
-		cfg.Authenticator = auth.NewStaticTokenAuthenticator(cfg.AuthToken)
+		staticAuth := auth.NewStaticTokenAuthenticator(cfg.AuthToken)
+		if regions := residencyPrincipalRegions(cfg.Residency); len(regions) > 0 {
+			staticAuth.Template = newStaticServiceTemplate(regions)
+		}
+		cfg.Authenticator = staticAuth
 	}
 	if len(cfg.AllowedOrigins) == 0 && cfg.Residency != nil && len(cfg.Residency.AllowedOrigins) > 0 {
 		cfg.AllowedOrigins = append([]string(nil), cfg.Residency.AllowedOrigins...)
@@ -259,6 +263,36 @@ func NewServer(cfg Config) *Server {
 	}
 	defaultEng, _ := auth.NewPolicyEngine(auth.DefaultPolicy())
 	return &Server{cfg: cfg, defaultEngine: defaultEng}
+}
+
+func residencyPrincipalRegions(cfg *residency.Config) []string {
+	if cfg == nil {
+		return nil
+	}
+	var out []string
+	for _, r := range cfg.Auth.AllowedPrincipalRegions {
+		if trimmed := strings.TrimSpace(r); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	if cell := strings.TrimSpace(cfg.CellRegion); cell != "" {
+		return []string{cell}
+	}
+	return nil
+}
+
+func newStaticServiceTemplate(regions []string) *auth.Principal {
+	return &auth.Principal{
+		ID:             "static-service",
+		Kind:           auth.PrincipalService,
+		Channel:        auth.ChannelService,
+		AuthMode:       "static-token",
+		GlobalRoles:    []string{"platform-admin"},
+		AllowedRegions: append([]string(nil), regions...),
+	}
 }
 
 // Register mounts the ConnectRPC ConvergeService handler, /mcp JSON-RPC endpoint,
