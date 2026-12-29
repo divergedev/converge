@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -112,9 +113,16 @@ func resolveUIRequest(rawPath string) (relPath, cacheControl string, ok bool) {
 	return "", "", false
 }
 
-// UIHandler serves the embedded Converge Studio production bundle with strict CSP,
-// anti-framing, Trusted Types, and same-origin isolation headers.
+// UIHandler serves the embedded Converge Studio production bundle (or UIDir when
+// configured) with strict CSP, anti-framing, Trusted Types, and same-origin
+// isolation headers. Returns 404 when DisableEmbeddedUI is true.
 func (s *Server) UIHandler() http.Handler {
+	if s.cfg.DisableEmbeddedUI {
+		return http.NotFoundHandler()
+	}
+	if dir := strings.TrimSpace(s.cfg.UIDir); dir != "" {
+		return uiHandlerWithFS(os.DirFS(dir))
+	}
 	distFS, err := fs.Sub(uiAssets, "ui/dist")
 	if err != nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -63,6 +63,8 @@ type WorkerConfig struct {
 	ControlFlagsFile            string
 	WebhookAddr                 string
 	APIAddr                     string
+	DisableEmbeddedUI           bool
+	UIDir                       string
 	AuditFile                   string
 	AuditFormat                 string
 	AuditGCSBucket              string
@@ -140,6 +142,8 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.ControlFlagsFile, "control-flags-file", "", "Path to JSON control flags file")
 	fs.StringVar(&cfg.WebhookAddr, "webhook-addr", "", "Optional HTTP listen address for webhook router, ConnectRPC API, /mcp, /ui/, and /healthz")
 	fs.StringVar(&cfg.APIAddr, "api-addr", "", "Optional dedicated HTTP listen address for ConnectRPC ConvergeService, /mcp, /ui/, and /api/v1/workorders")
+	fs.BoolVar(&cfg.DisableEmbeddedUI, "disable-embedded-ui", false, "Disable mounting the embedded /ui/ web bundle (for decoupled remote-web deployments)")
+	fs.StringVar(&cfg.UIDir, "ui-dir", "", "Optional directory overriding the embedded /ui/ web bundle")
 	fs.StringVar(&cfg.AuditFile, "audit-file", "", "Optional NDJSON path for hash-chained audit archive")
 	fs.StringVar(&cfg.AuditFormat, "audit-format", "legacy", "Audit file NDJSON format (legacy|proto)")
 	fs.StringVar(&cfg.AuditGCSBucket, "audit-gcs-bucket", "", "Optional GCS WORM bucket name for create-only NDJSON audit records")
@@ -541,11 +545,18 @@ func run(ctx context.Context, args []string) error {
 		authenticators = append(authenticators, auth.NewStaticTokenAuthenticator(apiToken))
 	}
 	if len(authenticators) > 0 {
+		disableEmbeddedUI := cfg.DisableEmbeddedUI || strings.EqualFold(strings.TrimSpace(os.Getenv("CONVERGE_DISABLE_EMBEDDED_UI")), "true")
+		uiDir := strings.TrimSpace(cfg.UIDir)
+		if uiDir == "" {
+			uiDir = strings.TrimSpace(os.Getenv("CONVERGE_UI_DIR"))
+		}
 		apiServer = api.NewServer(api.Config{
 			Authenticator:     &auth.ChainAuthenticator{Authenticators: authenticators},
 			Authorizer:        authorizer,
 			Residency:         residencyCfg,
 			TokenVault:        tokenVault,
+			DisableEmbeddedUI: disableEmbeddedUI,
+			UIDir:             uiDir,
 			Controller:        cvClient,
 			ControlFlags:      circuitBreaker,
 			RunIndex:          runIdx,
