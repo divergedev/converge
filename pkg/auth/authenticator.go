@@ -167,21 +167,24 @@ func constantTimeEquals(a, b string) bool {
 
 // GatewayHeaderConfig configures trusted reverse-proxy SSO header authentication.
 type GatewayHeaderConfig struct {
-	HeaderEmail       string
-	HeaderGroups      string
-	HeaderName        string
-	HeaderSubject     string
-	HeaderRegions     string
-	HeaderAuthTime    string
-	SignatureHeader   string
-	TimestampHeader   string
-	HMACSecret        string
-	MaxSkew           time.Duration
-	TrustedCIDRs      []string
-	VerifyProxy       func(*http.Request) error
-	SessionRefreshURL string
-	DefaultRegions    []string
-	GroupRoleMap      map[string]string
+	HeaderEmail            string
+	HeaderGroups           string
+	HeaderName             string
+	HeaderSubject          string
+	HeaderRegions          string
+	HeaderAuthTime         string
+	HeaderAMR              string
+	SignatureHeader        string
+	SignatureVersionHeader string
+	TimestampHeader        string
+	HMACSecret             string
+	RequireSignatureV2     bool
+	MaxSkew                time.Duration
+	TrustedCIDRs           []string
+	VerifyProxy            func(*http.Request) error
+	SessionRefreshURL      string
+	DefaultRegions         []string
+	GroupRoleMap           map[string]string
 	// FallbackAuthTimeToNow, when true and AuthTimeHeader is absent, sets Principal.AuthTime
 	// to the verified proxy timestamp (when present) or Now() after proxy trust verification
 	// succeeds. Break-glass and step-up deployments should forward X-Auth-Request-Auth-Time
@@ -219,8 +222,14 @@ func NewGatewayHeaderAuthenticator(cfg GatewayHeaderConfig) (*GatewayHeaderAuthe
 	if cfg.HeaderAuthTime == "" {
 		cfg.HeaderAuthTime = "X-Auth-Request-Auth-Time"
 	}
+	if cfg.HeaderAMR == "" {
+		cfg.HeaderAMR = "X-Auth-Request-AMR"
+	}
 	if cfg.SignatureHeader == "" {
 		cfg.SignatureHeader = "X-Converge-Proxy-Signature"
+	}
+	if cfg.SignatureVersionHeader == "" {
+		cfg.SignatureVersionHeader = "X-Converge-Proxy-Signature-Version"
 	}
 	if cfg.TimestampHeader == "" {
 		cfg.TimestampHeader = "X-Converge-Proxy-Timestamp"
@@ -252,7 +261,7 @@ func NewGatewayHeaderAuthenticator(cfg GatewayHeaderConfig) (*GatewayHeaderAuthe
 }
 
 // GatewaySignedHeaders carries the canonical set of proxy identity headers covered
-// by SignGatewayHeaders.
+// by SignGatewayHeaders and SignGatewayHeadersV2.
 type GatewaySignedHeaders struct {
 	Timestamp string
 	Email     string
@@ -260,13 +269,26 @@ type GatewaySignedHeaders struct {
 	Groups    string
 	Regions   string
 	AuthTime  string
+	AMR       string
 }
 
 // SignGatewayHeaders computes the canonical, length-prefixed HMAC-SHA256 signature
-// ("sha256=<hex>") expected by GatewayHeaderAuthenticator over all trusted identity headers.
+// ("sha256=<hex>") expected by GatewayHeaderAuthenticator over legacy v1 identity headers.
 func SignGatewayHeaders(secret string, h GatewaySignedHeaders) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	for _, field := range []string{h.Timestamp, h.Email, h.Subject, h.Groups, h.Regions, h.AuthTime} {
+		_, _ = fmt.Fprintf(mac, "%d:%s\x00", len(field), field)
+	}
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// SignGatewayHeadersV2 computes the domain-separated, length-prefixed v2 HMAC-SHA256
+// signature ("sha256=<hex>") covering Timestamp, Email, Subject, Groups, Regions,
+// AuthTime, and AMR.
+func SignGatewayHeadersV2(secret string, h GatewaySignedHeaders) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte("v2\x00"))
+	for _, field := range []string{h.Timestamp, h.Email, h.Subject, h.Groups, h.Regions, h.AuthTime, h.AMR} {
 		_, _ = fmt.Fprintf(mac, "%d:%s\x00", len(field), field)
 	}
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
@@ -287,13 +309,18 @@ func (g *GatewayHeaderAuthenticator) Authenticate(_ context.Context, r *http.Req
 	groupsRaw := strings.TrimSpace(r.Header.Get(g.cfg.HeaderGroups))
 	regionsRaw := strings.TrimSpace(r.Header.Get(g.cfg.HeaderRegions))
 	authTimeRaw := strings.TrimSpace(r.Header.Get(g.cfg.HeaderAuthTime))
+	amrRaw := strings.TrimSpace(r.Header.Get(g.cfg.HeaderAMR))
 	sigRaw := strings.TrimSpace(r.Header.Get(g.cfg.SignatureHeader))
+	verRaw := strings.ToLower(strings.TrimSpace(r.Header.Get(g.cfg.SignatureVersionHeader)))
 
 	if email == "" && subject == "" && sigRaw == "" {
 		return Principal{}, ErrNoCredentials
 	}
 	if email == "" && subject == "" {
 		return Principal{}, ErrUntrustedGateway
+	}
+	if verRaw != "" && verRaw != "v1" && verRaw != "v2" {
+		return Principal{}, fmt.Errorf("%w: unsupported proxy signature version %q", ErrUntrustedGateway, verRaw)
 	}
 
 	hasVerifier := g.cfg.VerifyProxy != nil || strings.TrimSpace(g.cfg.HMACSecret) != "" || len(g.trustedPrefix) > 0
@@ -329,14 +356,25 @@ func (g *GatewayHeaderAuthenticator) Authenticate(_ context.Context, r *http.Req
 		}
 		verifiedTimestamp = tsVal
 
-		want := SignGatewayHeaders(secret, GatewaySignedHeaders{
+		useV2 := g.cfg.RequireSignatureV2 || verRaw == "v2" || amrRaw != ""
+		if useV2 && verRaw == "v1" {
+			return Principal{}, fmt.Errorf("%w: proxy signature v1 rejected", ErrUntrustedGateway)
+		}
+		signed := GatewaySignedHeaders{
 			Timestamp: tsRaw,
 			Email:     email,
 			Subject:   subject,
 			Groups:    groupsRaw,
 			Regions:   regionsRaw,
 			AuthTime:  authTimeRaw,
-		})
+			AMR:       amrRaw,
+		}
+		var want string
+		if useV2 {
+			want = SignGatewayHeadersV2(secret, signed)
+		} else {
+			want = SignGatewayHeaders(secret, signed)
+		}
 		gotHex := strings.TrimPrefix(strings.ToLower(sigRaw), "sha256=")
 		wantHex := strings.TrimPrefix(strings.ToLower(want), "sha256=")
 		gotBytes, err1 := hex.DecodeString(gotHex)
@@ -412,6 +450,7 @@ func (g *GatewayHeaderAuthenticator) Authenticate(_ context.Context, r *http.Req
 		Name:              name,
 		Kind:              PrincipalHuman,
 		Channel:           ChannelWebInteractive,
+		AMR:               splitCSV(amrRaw),
 		AuthMode:          "gateway-sso",
 		AuthTime:          authTime,
 		GlobalRoles:       roles,
@@ -520,72 +559,9 @@ func (c *OIDCBFFCookieAuthenticator) Authenticate(ctx context.Context, r *http.R
 
 // VerifyToken parses and validates a compact JWS JWT string.
 func (o *OIDCJWTAuthenticator) VerifyToken(ctx context.Context, rawToken string, defaultChannel CallerChannel, authMode string) (Principal, error) {
-	parts := strings.Split(rawToken, ".")
-	if len(parts) != 3 {
-		return Principal{}, fmt.Errorf("%w: malformed jwt", ErrInvalidToken)
-	}
-	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return Principal{}, fmt.Errorf("%w: invalid header encoding", ErrInvalidToken)
-	}
-	var hdr struct {
-		Alg string `json:"alg"`
-		Kid string `json:"kid"`
-	}
-	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
-		return Principal{}, fmt.Errorf("%w: invalid header json", ErrInvalidToken)
-	}
-	switch hdr.Alg {
-	case "RS256", "ES256", "ES384", "ES512":
-	default:
-		return Principal{}, fmt.Errorf("%w: unsupported alg %q", ErrInvalidToken, hdr.Alg)
-	}
-
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return Principal{}, fmt.Errorf("%w: invalid payload encoding", ErrInvalidToken)
-	}
-	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return Principal{}, fmt.Errorf("%w: invalid signature encoding", ErrInvalidToken)
-	}
-
-	key, err := o.resolveKey(ctx, hdr.Kid)
+	claims, err := o.verifyJWTClaims(ctx, rawToken)
 	if err != nil {
 		return Principal{}, err
-	}
-	signingInput := []byte(parts[0] + "." + parts[1])
-	if err := verifyJWTSignature(hdr.Alg, key, signingInput, sigBytes); err != nil {
-		return Principal{}, err
-	}
-
-	var claims map[string]any
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return Principal{}, fmt.Errorf("%w: invalid claims json", ErrInvalidToken)
-	}
-
-	now := o.cfg.Now().UTC()
-	if o.cfg.Issuer != "" {
-		iss, _ := claims["iss"].(string)
-		if iss != o.cfg.Issuer {
-			return Principal{}, fmt.Errorf("%w: issuer mismatch", ErrInvalidToken)
-		}
-	}
-	if o.cfg.Audience != "" && !claimMatchesAudience(claims["aud"], o.cfg.Audience) {
-		return Principal{}, fmt.Errorf("%w: audience mismatch", ErrInvalidToken)
-	}
-
-	exp, ok := numericClaim(claims["exp"])
-	if !ok {
-		return Principal{}, fmt.Errorf("%w: missing exp", ErrInvalidToken)
-	}
-	if now.After(time.Unix(exp, 0).UTC().Add(o.cfg.ClockSkew)) {
-		return Principal{}, fmt.Errorf("%w: token expired", ErrInvalidToken)
-	}
-	if nbf, hasNBF := numericClaim(claims["nbf"]); hasNBF {
-		if now.Add(o.cfg.ClockSkew).Before(time.Unix(nbf, 0).UTC()) {
-			return Principal{}, fmt.Errorf("%w: token not yet valid", ErrInvalidToken)
-		}
 	}
 
 	var authTime time.Time
@@ -645,6 +621,77 @@ func (o *OIDCJWTAuthenticator) VerifyToken(ctx context.Context, rawToken string,
 		AllowedRegions:    regions,
 		SessionRefreshURL: o.cfg.SessionRefreshURL,
 	}, nil
+}
+
+func (o *OIDCJWTAuthenticator) verifyJWTClaims(ctx context.Context, rawToken string) (map[string]any, error) {
+	parts := strings.Split(rawToken, ".")
+	if len(parts) != 3 {
+		return nil, fmt.Errorf("%w: malformed jwt", ErrInvalidToken)
+	}
+	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid header encoding", ErrInvalidToken)
+	}
+	var hdr struct {
+		Alg string `json:"alg"`
+		Kid string `json:"kid"`
+	}
+	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
+		return nil, fmt.Errorf("%w: invalid header json", ErrInvalidToken)
+	}
+	switch hdr.Alg {
+	case "RS256", "ES256", "ES384", "ES512":
+	default:
+		return nil, fmt.Errorf("%w: unsupported alg %q", ErrInvalidToken, hdr.Alg)
+	}
+
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid payload encoding", ErrInvalidToken)
+	}
+	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid signature encoding", ErrInvalidToken)
+	}
+
+	key, err := o.resolveKey(ctx, hdr.Kid)
+	if err != nil {
+		return nil, err
+	}
+	signingInput := []byte(parts[0] + "." + parts[1])
+	if err := verifyJWTSignature(hdr.Alg, key, signingInput, sigBytes); err != nil {
+		return nil, err
+	}
+
+	var claims map[string]any
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return nil, fmt.Errorf("%w: invalid claims json", ErrInvalidToken)
+	}
+
+	now := o.cfg.Now().UTC()
+	if o.cfg.Issuer != "" {
+		iss, _ := claims["iss"].(string)
+		if iss != o.cfg.Issuer {
+			return nil, fmt.Errorf("%w: issuer mismatch", ErrInvalidToken)
+		}
+	}
+	if o.cfg.Audience != "" && !claimMatchesAudience(claims["aud"], o.cfg.Audience) {
+		return nil, fmt.Errorf("%w: audience mismatch", ErrInvalidToken)
+	}
+
+	exp, ok := numericClaim(claims["exp"])
+	if !ok {
+		return nil, fmt.Errorf("%w: missing exp", ErrInvalidToken)
+	}
+	if now.After(time.Unix(exp, 0).UTC().Add(o.cfg.ClockSkew)) {
+		return nil, fmt.Errorf("%w: token expired", ErrInvalidToken)
+	}
+	if nbf, hasNBF := numericClaim(claims["nbf"]); hasNBF {
+		if now.Add(o.cfg.ClockSkew).Before(time.Unix(nbf, 0).UTC()) {
+			return nil, fmt.Errorf("%w: token not yet valid", ErrInvalidToken)
+		}
+	}
+	return claims, nil
 }
 
 func (o *OIDCJWTAuthenticator) resolveKey(ctx context.Context, kid string) (crypto.PublicKey, error) {

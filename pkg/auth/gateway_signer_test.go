@@ -203,7 +203,9 @@ func TestGatewaySigningProxy_HeaderHygieneAndIdentitylessResponse(t *testing.T) 
 	req.Header.Set("X-Auth-Request-User", "spoof-user")
 	req.Header.Set("X-Auth-Request-Groups", "admin")
 	req.Header.Set("X-Auth-Request-Preferred-Username", "spoof")
+	req.Header.Set("X-Auth-Request-AMR", "hwk,passkey")
 	req.Header.Set("X-Converge-Proxy-Signature", "sha256=deadbeef")
+	req.Header.Set("X-Converge-Proxy-Signature-Version", "v2")
 	req.Header.Set("X-Converge-Proxy-Timestamp", "2026-12-28T01:00:00Z")
 	req.Header.Set("X-Auth-Request-Redirect", "https://app.example.com/dashboard")
 	req.Header.Set("X-Forwarded-Host", "app.example.com")
@@ -223,7 +225,9 @@ func TestGatewaySigningProxy_HeaderHygieneAndIdentitylessResponse(t *testing.T) 
 		"X-Auth-Request-User",
 		"X-Auth-Request-Groups",
 		"X-Auth-Request-Preferred-Username",
+		"X-Auth-Request-AMR",
 		"X-Converge-Proxy-Signature",
+		"X-Converge-Proxy-Signature-Version",
 		"X-Converge-Proxy-Timestamp",
 	} {
 		if v := gotHeaders.Get(stripped); v != "" {

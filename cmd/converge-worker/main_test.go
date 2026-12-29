@@ -517,3 +517,39 @@ func TestWorkerRun_GatewaySignerValidateOnly(t *testing.T) {
 		t.Fatal("expected error when GATEWAY_SIGNER_UPSTREAM_URL is missing")
 	}
 }
+
+func TestWorkerRun_WebBFFValidateOnly(t *testing.T) {
+	t.Setenv("CONVERGE_GATEWAY_SIGNER", "")
+	t.Setenv("CONVERGE_WEB_BFF", "")
+	t.Setenv("WEB_BFF_PUBLIC_ORIGIN", "https://converge.example.com")
+	t.Setenv("WEB_BFF_OIDC_ISSUER", "https://idp.example.com")
+	t.Setenv("WEB_BFF_OIDC_CLIENT_ID", "converge-web")
+	t.Setenv("WEB_BFF_OIDC_CLIENT_SECRET", "oidc-client-secret")
+	t.Setenv("WEB_BFF_UI_UPSTREAM_URL", "http://ui.internal:3000")
+	t.Setenv("WEB_BFF_API_UPSTREAM_URL", "http://api.internal:8080")
+	t.Setenv("GATEWAY_HMAC_SECRET", "hmac-secret-value")
+	t.Setenv("WEB_BFF_TOKEN_ENC_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	t.Setenv("VALKEY_ADDR", "valkey.internal:6379")
+
+	if err := run(context.Background(), []string{"--web-bff", "--validate-only"}); err != nil {
+		t.Fatalf("expected --web-bff --validate-only to succeed, got %v", err)
+	}
+
+	t.Setenv("CONVERGE_WEB_BFF", "true")
+	if err := run(context.Background(), []string{"--validate-only"}); err != nil {
+		t.Fatalf("expected CONVERGE_WEB_BFF=true --validate-only to succeed, got %v", err)
+	}
+
+	// Short/invalid AES-256 key fails closed.
+	t.Setenv("WEB_BFF_TOKEN_ENC_KEY", "too-short")
+	if err := run(context.Background(), []string{"--web-bff", "--validate-only"}); err == nil {
+		t.Fatal("expected error for non-32-byte WEB_BFF_TOKEN_ENC_KEY")
+	}
+
+	// Missing VALKEY_ADDR fails closed.
+	t.Setenv("WEB_BFF_TOKEN_ENC_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	t.Setenv("VALKEY_ADDR", "")
+	if err := run(context.Background(), []string{"--web-bff", "--validate-only"}); err == nil {
+		t.Fatal("expected error when VALKEY_ADDR is missing")
+	}
+}

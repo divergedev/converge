@@ -1662,3 +1662,110 @@ func TestPolicyEngine_RunOnlyGlobalRoleNoMissionWildcard(t *testing.T) {
 		t.Fatalf("expected undefined global_read_roles entry to fail closed in ReadScopeForAction, got %+v", staleGlobalActionRS)
 	}
 }
+
+func TestGatewayHeaderAuthenticator_SignatureV2AndAMR(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	tsStr := now.Format(time.RFC3339)
+	const secret = "v2-hmac-secret"
+
+	// Domain separation: v2 signature differs from v1 even when AMR is empty.
+	baseHeaders := GatewaySignedHeaders{
+		Timestamp: tsStr,
+		Email:     "alice@example.com",
+		Subject:   "sub-1",
+		Groups:    "platform-admin",
+		Regions:   "us",
+		AuthTime:  tsStr,
+	}
+	v1Sig := SignGatewayHeaders(secret, baseHeaders)
+	v2SigEmptyAMR := SignGatewayHeadersV2(secret, baseHeaders)
+	if v1Sig == v2SigEmptyAMR {
+		t.Fatal("expected SignGatewayHeadersV2 to be domain-separated from v1 even with empty AMR")
+	}
+
+	// Default authenticator accepts both legacy v1 (no AMR) and v2 (with AMR).
+	compatAuth, err := NewGatewayHeaderAuthenticator(GatewayHeaderConfig{
+		HMACSecret: secret,
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy v1 request without AMR succeeds when RequireSignatureV2 is false.
+	v1Req := httptest.NewRequest(http.MethodPost, "/", nil)
+	v1Req.Header.Set("X-Auth-Request-Email", baseHeaders.Email)
+	v1Req.Header.Set("X-Auth-Request-User", baseHeaders.Subject)
+	v1Req.Header.Set("X-Auth-Request-Groups", baseHeaders.Groups)
+	v1Req.Header.Set("X-Auth-Request-Regions", baseHeaders.Regions)
+	v1Req.Header.Set("X-Auth-Request-Auth-Time", baseHeaders.AuthTime)
+	v1Req.Header.Set("X-Converge-Proxy-Timestamp", tsStr)
+	v1Req.Header.Set("X-Converge-Proxy-Signature", v1Sig)
+	pV1, err := compatAuth.Authenticate(t.Context(), v1Req)
+	if err != nil {
+		t.Fatalf("expected legacy v1 auth to succeed, got %v", err)
+	}
+	if len(pV1.AMR) != 0 {
+		t.Fatalf("expected empty AMR on legacy v1, got %+v", pV1.AMR)
+	}
+
+	// Legacy v1 signature MUST fail when X-Auth-Request-AMR is injected.
+	v1WithAMR := v1Req.Clone(t.Context())
+	v1WithAMR.Header.Set("X-Auth-Request-AMR", "hwk,user")
+	if _, err := compatAuth.Authenticate(t.Context(), v1WithAMR); !errors.Is(err, ErrUntrustedGateway) {
+		t.Fatalf("expected ErrUntrustedGateway when AMR present with v1 signature, got %v", err)
+	}
+
+	// V2 request with AMR succeeds and populates Principal.AMR.
+	v2Headers := baseHeaders
+	v2Headers.AMR = "hwk, user"
+	v2Sig := SignGatewayHeadersV2(secret, v2Headers)
+	v2Req := httptest.NewRequest(http.MethodPost, "/", nil)
+	v2Req.Header.Set("X-Auth-Request-Email", v2Headers.Email)
+	v2Req.Header.Set("X-Auth-Request-User", v2Headers.Subject)
+	v2Req.Header.Set("X-Auth-Request-Groups", v2Headers.Groups)
+	v2Req.Header.Set("X-Auth-Request-Regions", v2Headers.Regions)
+	v2Req.Header.Set("X-Auth-Request-Auth-Time", v2Headers.AuthTime)
+	v2Req.Header.Set("X-Auth-Request-AMR", v2Headers.AMR)
+	v2Req.Header.Set("X-Converge-Proxy-Timestamp", tsStr)
+	v2Req.Header.Set("X-Converge-Proxy-Signature-Version", "v2")
+	v2Req.Header.Set("X-Converge-Proxy-Signature", v2Sig)
+
+	pV2, err := compatAuth.Authenticate(t.Context(), v2Req)
+	if err != nil {
+		t.Fatalf("expected v2 auth with AMR to succeed, got %v", err)
+	}
+	if len(pV2.AMR) != 2 || pV2.AMR[0] != "hwk" || pV2.AMR[1] != "user" {
+		t.Fatalf("unexpected Principal.AMR: %+v", pV2.AMR)
+	}
+
+	// Tampering AMR invalidates v2 signature.
+	tamperedAMR := v2Req.Clone(t.Context())
+	tamperedAMR.Header.Set("X-Auth-Request-AMR", "hwk,webauthn")
+	if _, err := compatAuth.Authenticate(t.Context(), tamperedAMR); !errors.Is(err, ErrUntrustedGateway) {
+		t.Fatalf("expected ErrUntrustedGateway on tampered AMR, got %v", err)
+	}
+
+	// Unsupported signature version fails closed.
+	badVer := v2Req.Clone(t.Context())
+	badVer.Header.Set("X-Converge-Proxy-Signature-Version", "v3")
+	if _, err := compatAuth.Authenticate(t.Context(), badVer); !errors.Is(err, ErrUntrustedGateway) {
+		t.Fatalf("expected ErrUntrustedGateway on unsupported version v3, got %v", err)
+	}
+
+	// RequireSignatureV2 rejects legacy v1 requests even without AMR.
+	strictAuth, err := NewGatewayHeaderAuthenticator(GatewayHeaderConfig{
+		HMACSecret:         secret,
+		RequireSignatureV2: true,
+		Now:                func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := strictAuth.Authenticate(t.Context(), v1Req); !errors.Is(err, ErrUntrustedGateway) {
+		t.Fatalf("expected RequireSignatureV2 to reject legacy v1 signature, got %v", err)
+	}
+	if _, err := strictAuth.Authenticate(t.Context(), v2Req); err != nil {
+		t.Fatalf("expected RequireSignatureV2 to accept v2 signature, got %v", err)
+	}
+}
