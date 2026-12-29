@@ -258,7 +258,14 @@ func validateAndHashParentPatch(patch []byte, expectedSHA256 string) (string, er
 	if err := inspector.VerifyPatchSHA256(patch, trimmedDigest, true); err != nil {
 		return "", err
 	}
-	files := inspector.ExtractChangedFiles(patch)
+	files, err := inspector.ExtractChangedFilesStrict(patch)
+	if err != nil {
+		return "", temporal.NewNonRetryableApplicationError(
+			"parent patch is malformed unified diff",
+			"ERR_POLICY",
+			nil,
+		)
+	}
 	if protectedHits := converge.CheckProtectedPaths(files, []string{".factory-context", ".factory-context/**"}); len(protectedHits) > 0 {
 		return "", temporal.NewNonRetryableApplicationError(
 			fmt.Sprintf("parent patch touches protected paths: %s", strings.Join(protectedHits, ", ")),

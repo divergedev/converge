@@ -201,9 +201,25 @@ func runCheckGuard(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	files := inspector.ExtractChangedFiles(diffBytes)
+	files, filesErr := inspector.ExtractChangedFilesStrict(diffBytes)
 	protected := converge.CheckProtectedPaths(files, extraPatterns)
 	diffHits := converge.CheckDiffContent(diffBytes, inspector.DefaultDiffContentRules())
+	if filesErr != nil {
+		hasMalformed := false
+		for _, h := range diffHits {
+			if h.Rule == "malformed_diff" {
+				hasMalformed = true
+				break
+			}
+		}
+		if !hasMalformed {
+			diffHits = append(diffHits, converge.DiffContentHit{
+				Rule: "malformed_diff",
+				File: "<unknown>",
+				Line: "malformed unified diff",
+			})
+		}
+	}
 
 	rep := guardReport{
 		ChangedFiles:  files,

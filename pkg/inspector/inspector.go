@@ -275,45 +275,69 @@ func parseDiffHunkSpan(spec string) (int, error) {
 // ExtractChangedFiles parses unified diff headers to collect every created, modified,
 // deleted, or renamed repository-relative path in deterministic sorted order.
 // Headers injected inside active hunks are ignored via diffwalk.Walk.
+// Returns nil on structural walk errors; security callers must use ExtractChangedFilesStrict.
 func ExtractChangedFiles(diff []byte) []string {
+	files, err := ExtractChangedFilesStrict(diff)
+	if err != nil {
+		return nil
+	}
+	return files
+}
+
+// ExtractChangedFilesStrict parses unified diff headers to collect every created, modified,
+// deleted, or renamed repository-relative path in deterministic sorted order.
+// Unlike ExtractChangedFiles, structural walk errors fail closed with an input-free error
+// rather than returning a partial list.
+func ExtractChangedFilesStrict(diff []byte) ([]string, error) {
 	seen := make(map[string]struct{})
-	addPath := func(raw string) {
+	addRepoPath := func(raw string) {
 		raw = strings.TrimSpace(raw)
 		if raw == "" || raw == "/dev/null" {
 			return
 		}
-		raw = strings.TrimPrefix(raw, "a/")
-		raw = strings.TrimPrefix(raw, "b/")
-		clean := path.Clean(strings.TrimSpace(raw))
+		clean := path.Clean(raw)
 		if clean == "." || clean == "" || clean == "/dev/null" {
 			return
 		}
 		seen[clean] = struct{}{}
 	}
+	addHeaderPath := func(raw, prefix string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || raw == "/dev/null" {
+			return
+		}
+		raw = strings.TrimPrefix(raw, prefix)
+		addRepoPath(raw)
+	}
 
-	_ = diffwalk.Walk(diff, func(ev diffwalk.Event) error {
+	if err := diffwalk.Walk(diff, func(ev diffwalk.Event) error {
 		switch ev.Kind {
 		case diffwalk.KindDiffGit:
 			oldP, newP := diffwalk.ParseGitDiffHeaderPaths(ev.RawArg)
-			addPath(oldP)
-			addPath(newP)
-		case diffwalk.KindOldFile, diffwalk.KindNewFile,
-			diffwalk.KindRenameFrom, diffwalk.KindRenameTo,
+			addRepoPath(oldP)
+			addRepoPath(newP)
+		case diffwalk.KindOldFile:
+			addHeaderPath(ev.Path, "a/")
+		case diffwalk.KindNewFile:
+			addHeaderPath(ev.Path, "b/")
+		case diffwalk.KindRenameFrom, diffwalk.KindRenameTo,
 			diffwalk.KindCopyFrom, diffwalk.KindCopyTo:
-			addPath(ev.Path)
+			addRepoPath(ev.Path)
 		}
 		return nil
-	})
+	}); err != nil {
+		return nil, errors.New("malformed unified diff")
+	}
 
 	if len(seen) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]string, 0, len(seen))
 	for p := range seen {
 		out = append(out, p)
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
 // PatchFetcher downloads raw unified diff bytes from a signed object URL or store URI.
@@ -437,7 +461,14 @@ func (p *PatchInspector) ValidateCheckpoint(ctx context.Context, req activities.
 			RejectReason: fmt.Sprintf("checkpoint diff rejected: %v", err),
 		}, nil
 	}
-	files := ExtractChangedFiles(patch)
+	files, err := ExtractChangedFilesStrict(patch)
+	if err != nil {
+		return activities.ValidateCheckpointResult{
+			Valid:        false,
+			DiffBytes:    len(patch),
+			RejectReason: fmt.Sprintf("checkpoint diff rejected: %v", err),
+		}, nil
+	}
 	sort.Strings(files)
 
 	normImmutable := normalizeImmutablePrefixes(p.ImmutablePrefixes)
@@ -557,11 +588,31 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 	}
 
 	seenFiles := make(map[string]struct{})
-	for _, f := range ExtractChangedFiles(parentPatch) {
-		seenFiles[f] = struct{}{}
+	if len(bytes.TrimSpace(parentPatch)) > 0 {
+		parentFiles, err := ExtractChangedFilesStrict(parentPatch)
+		if err != nil {
+			return activities.DiffInspectAndPushResult{}, temporal.NewNonRetryableApplicationError(
+				fmt.Sprintf("parent patch rejected: %v", err),
+				"ERR_POLICY",
+				nil,
+			)
+		}
+		for _, f := range parentFiles {
+			seenFiles[f] = struct{}{}
+		}
 	}
-	for _, f := range ExtractChangedFiles(patch) {
-		seenFiles[f] = struct{}{}
+	if len(bytes.TrimSpace(patch)) > 0 {
+		patchFiles, err := ExtractChangedFilesStrict(patch)
+		if err != nil {
+			return activities.DiffInspectAndPushResult{}, temporal.NewNonRetryableApplicationError(
+				fmt.Sprintf("patch rejected: %v", err),
+				"ERR_POLICY",
+				nil,
+			)
+		}
+		for _, f := range patchFiles {
+			seenFiles[f] = struct{}{}
+		}
 	}
 	files := make([]string, 0, len(seenFiles))
 	for f := range seenFiles {

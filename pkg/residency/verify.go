@@ -132,9 +132,16 @@ func CheckPrincipalRegion(cfg *ResidencyConfig, p auth.Principal, now time.Time)
 		now = time.Now().UTC()
 	}
 
-	allowed := cfg.Auth.AllowedPrincipalRegions
-	if len(allowed) == 0 && strings.TrimSpace(cfg.CellRegion) != "" {
-		allowed = []string{cfg.CellRegion}
+	var allowed []string
+	for _, r := range cfg.Auth.AllowedPrincipalRegions {
+		if trimmed := strings.TrimSpace(r); trimmed != "" {
+			allowed = append(allowed, trimmed)
+		}
+	}
+	if len(allowed) == 0 {
+		if cell := strings.TrimSpace(cfg.CellRegion); cell != "" {
+			allowed = []string{cell}
+		}
 	}
 
 	if p.Kind == auth.PrincipalService {

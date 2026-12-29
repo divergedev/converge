@@ -2163,17 +2163,24 @@ taskLoop:
 					} else {
 						lastDiagnostic = "Pre-push critic rejected patch with blocking findings."
 					}
-					digest, blockingItems := prePushFailureDigest("critic", lastDiagnostic)
-					_, stuck := stuckDet.Record(repair.FailurePacket{
-						RunID:      in.Order.RunID,
-						Attempt:    attempt,
-						Job:        "critic",
-						Diagnostic: strings.Join(blockingItems, "\n"),
-					})
-					lastFailureDigest = digest
 					budgetRemaining := in.Order.BudgetCentsUSD <= 0 || proof.SpendCentsUSD < in.Order.BudgetCentsUSD
-					if attempt < attemptLimit && budgetRemaining && !stuck {
-						continue
+					if workflow.GetVersion(ctx, "repo-task-prepush-stuck-digest-v1", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+						lastFailureDigest = fmt.Sprintf("critic_rejected_%d", attempt)
+						if attempt < attemptLimit && budgetRemaining {
+							continue
+						}
+					} else {
+						digest, blockingItems := prePushFailureDigest("critic", lastDiagnostic)
+						_, stuck := stuckDet.Record(repair.FailurePacket{
+							RunID:      in.Order.RunID,
+							Attempt:    attempt,
+							Job:        "critic",
+							Diagnostic: strings.Join(blockingItems, "\n"),
+						})
+						lastFailureDigest = digest
+						if attempt < attemptLimit && budgetRemaining && !stuck {
+							continue
+						}
 					}
 					escReason := "critic_blocking_findings"
 					if !budgetRemaining {
@@ -2287,17 +2294,24 @@ taskLoop:
 						} else {
 							lastDiagnostic = "Holdout oracle verification failed."
 						}
-						digest, holdoutItems := prePushFailureDigest("holdout", lastDiagnostic)
-						_, stuck := stuckDet.Record(repair.FailurePacket{
-							RunID:      in.Order.RunID,
-							Attempt:    attempt,
-							Job:        "holdout",
-							Diagnostic: strings.Join(holdoutItems, "\n"),
-						})
-						lastFailureDigest = digest
 						budgetRemaining := in.Order.BudgetCentsUSD <= 0 || proof.SpendCentsUSD < in.Order.BudgetCentsUSD
-						if attempt < attemptLimit && budgetRemaining && !stuck {
-							continue
+						if workflow.GetVersion(ctx, "repo-task-prepush-stuck-digest-v1", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+							lastFailureDigest = fmt.Sprintf("holdout_failed_%d", attempt)
+							if attempt < attemptLimit && budgetRemaining {
+								continue
+							}
+						} else {
+							digest, holdoutItems := prePushFailureDigest("holdout", lastDiagnostic)
+							_, stuck := stuckDet.Record(repair.FailurePacket{
+								RunID:      in.Order.RunID,
+								Attempt:    attempt,
+								Job:        "holdout",
+								Diagnostic: strings.Join(holdoutItems, "\n"),
+							})
+							lastFailureDigest = digest
+							if attempt < attemptLimit && budgetRemaining && !stuck {
+								continue
+							}
 						}
 						escReason := "holdout_verification_failed"
 						if !budgetRemaining {

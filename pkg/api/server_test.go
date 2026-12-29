@@ -1420,4 +1420,26 @@ func TestServer_UnscopedServicePrincipalDeniedInSovereignCell(t *testing.T) {
 	} else if got := resp.Msg.GetIdentity().GetAllowedRegions(); len(got) != 1 || got[0] != "us-central1" {
 		t.Fatalf("bound identity AllowedRegions = %v, want [us-central1]", got)
 	}
+
+	// In single mode, CellRegion must NOT restrict static tokens by default.
+	singleSrv := NewServer(Config{
+		AuthToken: "single-svc-token",
+		Residency: &residency.Config{
+			Mode:       residency.ModeSingle,
+			CellRegion: "eu",
+		},
+	})
+	singleMux := http.NewServeMux()
+	singleSrv.Register(singleMux)
+	singleTS := httptest.NewServer(singleMux)
+	defer singleTS.Close()
+
+	singleClient := convergev1connect.NewConvergeServiceClient(singleTS.Client(), singleTS.URL)
+	singleReq := connect.NewRequest(&convergev1.GetCallerIdentityRequest{})
+	singleReq.Header().Set("Authorization", "Bearer single-svc-token")
+	if resp, err := singleClient.GetCallerIdentity(ctx, singleReq); err != nil {
+		t.Fatalf("expected single-mode static token to succeed, got %v", err)
+	} else if got := resp.Msg.GetIdentity().GetAllowedRegions(); len(got) != 0 {
+		t.Fatalf("single-mode identity AllowedRegions = %v, want empty", got)
+	}
 }

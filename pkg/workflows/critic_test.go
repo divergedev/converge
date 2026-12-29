@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
@@ -597,5 +598,55 @@ func TestRepoTaskWorkflow_HumanWebhookDoesNotClobberMergeConfidence(t *testing.T
 	}
 	if res.Outcome != "MERGED" {
 		t.Fatalf("expected MERGED (MergeConfidence preserved at 5), got outcome=%q reason=%q", res.Outcome, res.Reason)
+	}
+}
+
+func TestRepoTaskWorkflow_LegacyPrePushRetryWithoutStuckVersion(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env, acts := setupCriticTestEnv(t, &ts)
+
+	env.OnGetVersion("repo-task-prepush-stuck-digest-v1", workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+		ExitCode:    0,
+		PatchURI:    "gs://bucket/patch.diff",
+		PatchSHA256: "sha256-same",
+		MetaURI:     "gs://bucket/meta.json",
+	}, nil)
+	criticCalls := 0
+	env.OnActivity(acts.EvaluateDiffCritic, mock.Anything, mock.Anything).Return(func(_ context.Context, _ activities.EvaluateDiffCriticRequest) (activities.EvaluateDiffCriticResult, error) {
+		criticCalls++
+		return activities.EvaluateDiffCriticResult{
+			Approved:      false,
+			Feedback:      "<critic_feedback>\nverdict: REJECTED\nblocking:\n- [blocking] same issue\n</critic_feedback>",
+			CostCents:     1,
+			BlockingCount: 1,
+		}, nil
+	})
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{}, nil)
+	env.OnActivity(acts.MarkChangeReady, mock.Anything, mock.Anything).Return(nil)
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, RepoTaskInput{
+		Order: converge.WorkOrder{
+			RunID:             "critic-legacy-v0",
+			IntentSummary:     "Replay compatibility for pre-versioned histories",
+			MaxRepairAttempts: 3,
+		},
+		RepoPath:            "org/svc",
+		EffectiveTier:       converge.AutonomyTier1Scoped,
+		Command:             "Fix authz",
+		Model:               "gemini-2.5-flash",
+		PollInterval:        time.Second,
+		EnablePrePushCritic: true,
+		CriticModel:         "claude-3-7-sonnet",
+	})
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res RepoTaskResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatalf("GetWorkflowResult: %v", err)
+	}
+	if criticCalls != 3 || res.Attempts != 3 || res.Outcome != "ESCALATED" || res.Reason != "critic_blocking_findings" {
+		t.Fatalf("expected legacy path to run all 3 attempts, got criticCalls=%d attempts=%d outcome=%q reason=%q", criticCalls, res.Attempts, res.Outcome, res.Reason)
 	}
 }

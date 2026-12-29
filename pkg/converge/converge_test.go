@@ -239,6 +239,23 @@ func TestCheckDiffContent(t *testing.T) {
 	if len(commentHits) != 1 || commentHits[0].Rule != "go_nolint" || commentHits[0].File != "main.go" {
 		t.Fatalf("expected hunk-smuggled go_nolint hit, got %+v", commentHits)
 	}
+
+	// Adversarial: truncated hunk hiding a later go.mod section must emit malformed_diff.
+	truncatedDiff := []byte(
+		"diff --git a/README.md b/README.md\n" +
+			"--- a/README.md\n" +
+			"+++ b/README.md\n" +
+			"@@ -1,20 +1,20 @@\n" +
+			" line1\n" +
+			"diff --git a/go.mod b/go.mod\n" +
+			"--- a/go.mod\n" +
+			"+++ b/go.mod\n" +
+			"+replace example.com/foo => ../evil\n",
+	)
+	truncHits := CheckDiffContent(truncatedDiff, rules)
+	if len(truncHits) != 1 || truncHits[0].Rule != "malformed_diff" || truncHits[0].File != "<unknown>" {
+		t.Fatalf("expected malformed_diff hit on truncated hunk, got %+v", truncHits)
+	}
 }
 
 func TestNormalizeAutoMergeDenialReason(t *testing.T) {

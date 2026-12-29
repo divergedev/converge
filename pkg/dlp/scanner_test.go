@@ -332,4 +332,23 @@ func TestCheckUnifiedDiff(t *testing.T) {
 	if strings.Contains(quotedHits[0].File, "123-45-6789") || !strings.HasPrefix(quotedHits[0].File, "<redacted-path:") {
 		t.Fatalf("expected redacted DiffDLPHit.File for C-quoted SSN path, got %q", quotedHits[0].File)
 	}
+
+	// Malformed hunk header containing sensitive text must return an input-free error.
+	malformedSSNDiff := strings.Join([]string{
+		"diff --git a/file.txt b/file.txt",
+		"--- a/file.txt",
+		"+++ b/file.txt",
+		"@@ -123-45-6789,1 +1,1 @@",
+		"+clean",
+	}, "\n")
+	malformedHits, malformedErr := CheckUnifiedDiff(ctx, nil, []byte(malformedSSNDiff))
+	if malformedErr == nil {
+		t.Fatal("expected error for malformed hunk header")
+	}
+	if strings.Contains(malformedErr.Error(), "123-45-6789") {
+		t.Fatalf("expected input-free error without raw SSN, got %q", malformedErr.Error())
+	}
+	if len(malformedHits) != 1 || malformedHits[0].File != "<unknown>" || !slices.Contains(malformedHits[0].Violations, "malformed_diff") {
+		t.Fatalf("expected <unknown> malformed_diff hit, got %+v", malformedHits)
+	}
 }

@@ -677,4 +677,21 @@ func TestGitLabProvider_LatestAIReviewBlockingRules_AuthorAndHeadSHALock(t *test
 	if !strings.Contains(res.CIDiagnostic, "blocking rules: REAL-RULE-1, REAL-RULE-2") {
 		t.Fatalf("expected matching bot/head_sha blocking rules, got %q", res.CIDiagnostic)
 	}
+
+	// Without configured ReviewBotUsernames, blocking rules must fail closed (ignore all notes).
+	unconfiguredGL, err := NewGitLabProvider(GitLabConfig{
+		BaseURL:               srv.URL,
+		Token:                 "gl-tok",
+		RequireVerdictHeadSHA: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resUnconfigured, err := unconfiguredGL.PollChangeStatus(t.Context(), "team/app", "17")
+	if err != nil {
+		t.Fatalf("PollChangeStatus (unconfigured) failed: %v", err)
+	}
+	if strings.Contains(resUnconfigured.CIDiagnostic, "REAL-RULE") || strings.Contains(resUnconfigured.CIDiagnostic, "SPOOFED-RULE") {
+		t.Fatalf("expected empty ReviewBotUsernames to ignore blocking rules, got %q", resUnconfigured.CIDiagnostic)
+	}
 }

@@ -526,6 +526,14 @@ func TestBuildStaticTokenAuthenticator_CellBinding(t *testing.T) {
 	}
 
 	a = buildStaticTokenAuthenticator("tok", &residency.Config{
+		Mode:       residency.ModeSingle,
+		CellRegion: "eu",
+	}, "")
+	if a.Template != nil {
+		t.Fatalf("expected nil Template in single mode without env override, got %+v", a.Template)
+	}
+
+	a = buildStaticTokenAuthenticator("tok", &residency.Config{
 		Mode:       residency.ModeSovereignCell,
 		CellRegion: "eu",
 	}, "")

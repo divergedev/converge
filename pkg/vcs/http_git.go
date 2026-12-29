@@ -475,7 +475,10 @@ func (p *GitLabCommitPusher) ReplaceBranchWithLease(
 	if err := inspector.ValidateUntrustedUnifiedDiff(patch); err != nil {
 		return "", fmt.Errorf("replacement patch rejected: %w", err)
 	}
-	files := inspector.ExtractChangedFiles(patch)
+	files, err := inspector.ExtractChangedFilesStrict(patch)
+	if err != nil {
+		return "", fmt.Errorf("replacement patch rejected: %w", err)
+	}
 	extra := append([]string(nil), p.extraProtected...)
 	for _, raw := range p.immutablePrefixes {
 		pref := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
