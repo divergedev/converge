@@ -25,6 +25,8 @@ type AuthDiscoveryConfig struct {
 	APIBaseURL        string   `json:"apiBaseUrl,omitempty"`
 	RedirectURI       string   `json:"redirectUri,omitempty"`
 	UniversalLinkHost string   `json:"universalLinkHost,omitempty"`
+	APIVersion        string   `json:"apiVersion,omitempty"`
+	Features          []string `json:"features,omitempty"`
 }
 
 // AuthConfigHandler serves unauthenticated GET/HEAD /auth/config discovery JSON when configured.
@@ -49,6 +51,9 @@ func (s *Server) AuthConfigHandler() http.Handler {
 		}
 		if strings.TrimSpace(cfg.CellRegion) == "" {
 			cfg.CellRegion = s.cellRegion()
+		}
+		if len(cfg.Features) > 0 {
+			cfg.Features = slices.Clone(cfg.Features)
 		}
 
 		body, err := json.Marshal(cfg)

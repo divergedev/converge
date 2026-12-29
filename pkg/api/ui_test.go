@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -248,5 +250,94 @@ func TestUIHandler_ExpoUniversalLayoutAndSPARoutes(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("GET %q = %d, want 404", bad, rec.Code)
 		}
+	}
+}
+
+func TestUIHandler_DisableEmbeddedUI(t *testing.T) {
+	srv := NewServer(Config{DisableEmbeddedUI: true})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+
+	for _, target := range []string{"/ui/", "/ui"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for %s when DisableEmbeddedUI is true, got %d", target, rec.Code)
+		}
+	}
+
+	directRec := httptest.NewRecorder()
+	srv.UIHandler().ServeHTTP(directRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if directRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 from direct UIHandler() when DisableEmbeddedUI is true, got %d", directRec.Code)
+	}
+}
+
+func TestUIHandler_UIDirOverride(t *testing.T) {
+	uiDir := t.TempDir()
+	customHTML := "<!doctype html><html><body>custom-ui-dir</body></html>"
+	if err := os.WriteFile(filepath.Join(uiDir, "index.html"), []byte(customHTML), 0o600); err != nil {
+		t.Fatalf("write custom index.html: %v", err)
+	}
+
+	srv := NewServer(Config{UIDir: uiDir})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+
+	for _, target := range []string{"/ui/", "/ui/incidents/inc-42"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", target, rec.Code)
+		}
+		if rec.Body.String() != customHTML {
+			t.Fatalf("GET %s body = %q, want %q", target, rec.Body.String(), customHTML)
+		}
+		for header, want := range map[string]string{
+			"Content-Security-Policy":      uiCSP,
+			"X-Content-Type-Options":       "nosniff",
+			"X-Frame-Options":              "DENY",
+			"Referrer-Policy":              "no-referrer",
+			"Cross-Origin-Opener-Policy":   "same-origin",
+			"Cross-Origin-Resource-Policy": "same-origin",
+			"Cache-Control":                "no-store",
+		} {
+			if got := rec.Header().Get(header); got != want {
+				t.Fatalf("GET %s header %s = %q, want %q", target, header, got, want)
+			}
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+			t.Fatalf("GET %s unexpected Content-Type: %q", target, ct)
+		}
+		if rec.Header().Get("Permissions-Policy") == "" {
+			t.Fatalf("GET %s expected non-empty Permissions-Policy header", target)
+		}
+	}
+}
+
+func TestUIHandler_IncidentsRoute(t *testing.T) {
+	srv := NewServer(Config{})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+
+	okRec := httptest.NewRecorder()
+	mux.ServeHTTP(okRec, httptest.NewRequest(http.MethodGet, "/ui/incidents/inc-42", nil))
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /ui/incidents/inc-42, got %d", okRec.Code)
+	}
+	if ct := okRec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("unexpected Content-Type for /ui/incidents/inc-42: %q", ct)
+	}
+	if cc := okRec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("unexpected Cache-Control for /ui/incidents/inc-42: %q", cc)
+	}
+	if csp := okRec.Header().Get("Content-Security-Policy"); csp != uiCSP {
+		t.Fatalf("unexpected CSP for /ui/incidents/inc-42: %q", csp)
+	}
+
+	missRec := httptest.NewRecorder()
+	mux.ServeHTTP(missRec, httptest.NewRequest(http.MethodGet, "/ui/incidents/", nil))
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for /ui/incidents/ with empty id, got %d", missRec.Code)
 	}
 }
