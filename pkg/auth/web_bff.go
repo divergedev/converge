@@ -1944,7 +1944,7 @@ func normalizePublicOrigin(raw string, allowLoopbackHTTP bool) (string, error) {
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "https" {
-		if !(allowLoopbackHTTP && scheme == "http" && isLoopbackHost(u.Hostname())) {
+		if !allowLoopbackHTTP || scheme != "http" || !isLoopbackHost(u.Hostname()) {
 			return "", errors.New("web bff: PublicOrigin must use https:// (http:// only allowed on loopback with InsecureLoopbackCookies)")
 		}
 	}
