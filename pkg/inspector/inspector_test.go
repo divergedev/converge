@@ -708,6 +708,66 @@ func TestValidateUntrustedUnifiedDiff_AndSanitizedGitEnv(t *testing.T) {
 		t.Fatalf("expected decoded quoted path, got %v", gotQuoted)
 	}
 
+	// Real repo-relative paths starting with "a/" or "b/" must not have their leading segment stripped again.
+	leadingADiff := strings.Join([]string{
+		"diff --git a/a/locked/run.sh b/a/locked/run.sh",
+		"old mode 100644",
+		"new mode 100755",
+	}, "\n")
+	gotLeadingA, err := ExtractChangedFilesStrict([]byte(leadingADiff))
+	if err != nil {
+		t.Fatalf("unexpected error on leading a/ diff: %v", err)
+	}
+	if !slices.Equal(gotLeadingA, []string{"a/locked/run.sh"}) {
+		t.Fatalf("expected [a/locked/run.sh], got %v", gotLeadingA)
+	}
+	if hits := checkImmutablePrefixes(gotLeadingA, normalizeImmutablePrefixes([]string{"a/locked/"})); len(hits) != 1 || hits[0] != "a/locked/run.sh" {
+		t.Fatalf("expected immutable prefix hit on a/locked/run.sh, got %v", hits)
+	}
+
+	// Rename headers with real leading a/ and b/ directories must remain intact.
+	leadingRenameDiff := strings.Join([]string{
+		"diff --git a/a/locked/old.sh b/b/locked/new.sh",
+		"similarity index 100%",
+		"rename from a/locked/old.sh",
+		"rename to b/locked/new.sh",
+	}, "\n")
+	gotRename, err := ExtractChangedFilesStrict([]byte(leadingRenameDiff))
+	if err != nil {
+		t.Fatalf("unexpected error on leading rename diff: %v", err)
+	}
+	if !slices.Equal(gotRename, []string{"a/locked/old.sh", "b/locked/new.sh"}) {
+		t.Fatalf("expected [a/locked/old.sh b/locked/new.sh], got %v", gotRename)
+	}
+
+	// Truncated hunk hiding a later file section must fail closed instead of returning partial paths.
+	truncatedDiff := strings.Join([]string{
+		"diff --git a/README.md b/README.md",
+		"--- a/README.md",
+		"+++ b/README.md",
+		"@@ -1,20 +1,20 @@",
+		" line1",
+		"diff --git a/.gitlab-ci.yml b/.gitlab-ci.yml",
+		"--- a/.gitlab-ci.yml",
+		"+++ b/.gitlab-ci.yml",
+	}, "\n")
+	if files, err := ExtractChangedFilesStrict([]byte(truncatedDiff)); err == nil || len(files) != 0 {
+		t.Fatalf("expected ExtractChangedFilesStrict error and nil files on truncated hunk, got files=%v err=%v", files, err)
+	}
+
+	// EOF-truncated hunk with unconsumed counts must also fail closed.
+	eofTruncatedDiff := strings.Join([]string{
+		"diff --git a/README.md b/README.md",
+		"--- a/README.md",
+		"+++ b/README.md",
+		"@@ -1,2 +1,2 @@",
+		"-old",
+		"+new",
+	}, "\n")
+	if files, err := ExtractChangedFilesStrict([]byte(eofTruncatedDiff)); err == nil || len(files) != 0 {
+		t.Fatalf("expected ExtractChangedFilesStrict error and nil files on EOF-truncated hunk, got files=%v err=%v", files, err)
+	}
+
 	// Sanitized gitEnv must not leak unrelated ambient env vars.
 	t.Setenv("CONVERGE_TEST_AMBIENT_SECRET", "should-not-leak")
 	env := gitEnv("bot", "bot@example.invalid", "")

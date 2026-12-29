@@ -266,7 +266,7 @@ func NewServer(cfg Config) *Server {
 }
 
 func residencyPrincipalRegions(cfg *residency.Config) []string {
-	if cfg == nil {
+	if cfg == nil || cfg.Mode != residency.ModeSovereignCell {
 		return nil
 	}
 	var out []string

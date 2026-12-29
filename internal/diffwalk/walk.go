@@ -17,6 +17,8 @@ var (
 	ErrUnexpectedHunkLine = errors.New("diffwalk: unexpected line inside unfinished diff hunk")
 	// ErrMalformedHunkHeader indicates a unified-diff "@@ ..." header could not be parsed.
 	ErrMalformedHunkHeader = errors.New("diffwalk: malformed hunk header")
+	// ErrHunkTruncated indicates EOF was reached while a hunk still expected old or new lines.
+	ErrHunkTruncated = errors.New("diffwalk: truncated diff hunk")
 )
 
 // Kind classifies a single line yielded while walking a unified diff.
@@ -305,6 +307,11 @@ func walk(diff []byte, lenient bool, fn func(Event) error) error {
 		}
 
 		if err := fn(ev); err != nil {
+			return err
+		}
+	}
+	if inHunk && (oldRem > 0 || newRem > 0) {
+		if err := recordStructErr(fmt.Errorf("%w at EOF", ErrHunkTruncated)); err != nil {
 			return err
 		}
 	}

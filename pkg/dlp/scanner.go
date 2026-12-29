@@ -233,7 +233,7 @@ func CheckUnifiedDiff(ctx context.Context, extra Inspector, diff []byte) ([]Diff
 	if walkErr != nil {
 		results = append(results, DiffDLPHit{File: unknownDiffFile, Violations: []string{"malformed_diff"}})
 		if firstErr == nil {
-			firstErr = walkErr
+			firstErr = errors.New("malformed unified diff")
 		}
 	}
 	return results, firstErr

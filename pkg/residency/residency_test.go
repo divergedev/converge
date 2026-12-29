@@ -356,3 +356,28 @@ connectors:
 		})
 	}
 }
+
+func TestCheckPrincipalRegion_BlankAllowedPrincipalRegionsFallsBackToCell(t *testing.T) {
+	cfg := &Config{
+		Mode:       ModeSovereignCell,
+		CellRegion: "eu",
+		Auth: AuthResidencyConfig{
+			AllowedPrincipalRegions: []string{" ", "\t"},
+		},
+	}
+	euSvc := auth.Principal{
+		ID:             "static-service",
+		Kind:           auth.PrincipalService,
+		AllowedRegions: []string{"eu"},
+	}
+	if err := CheckPrincipalRegion(cfg, euSvc, time.Now().UTC()); err != nil {
+		t.Fatalf("expected eu service principal to pass with blank allowed_principal_regions fallback, got %v", err)
+	}
+	unscopedSvc := auth.Principal{
+		ID:   "unscoped-service",
+		Kind: auth.PrincipalService,
+	}
+	if err := CheckPrincipalRegion(cfg, unscopedSvc, time.Now().UTC()); !errors.Is(err, ErrRegionAccessDenied) {
+		t.Fatalf("expected ErrRegionAccessDenied for unscoped service principal, got %v", err)
+	}
+}

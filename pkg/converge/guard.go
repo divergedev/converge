@@ -121,7 +121,7 @@ func CheckDiffContent(diff []byte, rules []DiffContentRule) []DiffContentHit {
 	}
 	var currentFile string
 	var hits []DiffContentHit
-	_ = diffwalk.WalkLenient(diff, func(ev diffwalk.Event) error {
+	if walkErr := diffwalk.WalkLenient(diff, func(ev diffwalk.Event) error {
 		switch ev.Kind {
 		case diffwalk.KindDiffGit:
 			currentFile = ""
@@ -159,7 +159,9 @@ func CheckDiffContent(diff []byte, rules []DiffContentRule) []DiffContentHit {
 			}
 		}
 		return nil
-	})
+	}); walkErr != nil {
+		hits = append(hits, DiffContentHit{Rule: "malformed_diff", File: "<unknown>", Line: "malformed unified diff"})
+	}
 	return hits
 }
 

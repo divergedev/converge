@@ -915,11 +915,12 @@ func (g *GitLabProvider) latestAIReviewBlockingRules(ctx context.Context, repoPa
 	}
 	wantHead := strings.TrimSpace(expectedHeadSHA)
 	for _, note := range notes {
-		if len(g.reviewBotUsernames) > 0 {
-			author := strings.ToLower(strings.TrimSpace(note.Author.Username))
-			if _, allowed := g.reviewBotUsernames[author]; !allowed {
-				continue
-			}
+		if len(g.reviewBotUsernames) == 0 {
+			return nil
+		}
+		author := strings.ToLower(strings.TrimSpace(note.Author.Username))
+		if _, allowed := g.reviewBotUsernames[author]; !allowed {
+			continue
 		}
 		matches := aiReviewVerdictRe.FindAllStringSubmatch(note.Body, -1)
 		for i := len(matches) - 1; i >= 0; i-- {

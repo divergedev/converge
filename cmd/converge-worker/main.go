@@ -795,11 +795,13 @@ func initVCS(cfg WorkerConfig, metricsReg *metrics.Registry, sweeper *janitor.Co
 				metricsReg.IncVCSRequest("gitlab", strconv.Itoa(code))
 			},
 		})
+		reviewBotUsernames := parseCSVList(os.Getenv("CONVERGE_REVIEW_BOT_USERNAMES"))
 		gl, err := vcs.NewGitLabProvider(vcs.GitLabConfig{
-			BaseURL:       cfg.VCSBaseURL,
-			Token:         glTok,
-			DigestProject: cfg.GitLabDigestProject,
-			HTTPClient:    pubHTTPClient,
+			BaseURL:            cfg.VCSBaseURL,
+			Token:              glTok,
+			DigestProject:      cfg.GitLabDigestProject,
+			ReviewBotUsernames: reviewBotUsernames,
+			HTTPClient:         pubHTTPClient,
 		})
 		if err != nil {
 			return vcsWiring{}, fmt.Errorf("init gitlab provider: %w", err)
@@ -821,10 +823,11 @@ func initVCS(cfg WorkerConfig, metricsReg *metrics.Registry, sweeper *janitor.Co
 				},
 			})
 			mrgGL, err := vcs.NewGitLabProvider(vcs.GitLabConfig{
-				BaseURL:       cfg.VCSBaseURL,
-				Token:         mergerTok,
-				DigestProject: cfg.GitLabDigestProject,
-				HTTPClient:    mrgHTTPClient,
+				BaseURL:            cfg.VCSBaseURL,
+				Token:              mergerTok,
+				DigestProject:      cfg.GitLabDigestProject,
+				ReviewBotUsernames: reviewBotUsernames,
+				HTTPClient:         mrgHTTPClient,
 			})
 			if err != nil {
 				return vcsWiring{}, fmt.Errorf("init gitlab merger provider: %w", err)
@@ -1252,15 +1255,20 @@ func resolveGitHTTPAuthHeader(vcsProvider, explicitHeader, gitlabToken, githubTo
 	return ""
 }
 
-func buildStaticTokenAuthenticator(token string, residencyCfg *residency.Config, regionsEnv string) *auth.StaticTokenAuthenticator {
-	staticAuth := auth.NewStaticTokenAuthenticator(token)
-	var regions []string
-	for _, part := range strings.Split(regionsEnv, ",") {
+func parseCSVList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
 		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			regions = append(regions, trimmed)
+			out = append(out, trimmed)
 		}
 	}
-	if len(regions) == 0 && residencyCfg != nil {
+	return out
+}
+
+func buildStaticTokenAuthenticator(token string, residencyCfg *residency.Config, regionsEnv string) *auth.StaticTokenAuthenticator {
+	staticAuth := auth.NewStaticTokenAuthenticator(token)
+	regions := parseCSVList(regionsEnv)
+	if len(regions) == 0 && residencyCfg != nil && residencyCfg.Mode == residency.ModeSovereignCell {
 		for _, r := range residencyCfg.Auth.AllowedPrincipalRegions {
 			if trimmed := strings.TrimSpace(r); trimmed != "" {
 				regions = append(regions, trimmed)

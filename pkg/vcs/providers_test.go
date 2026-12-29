@@ -473,8 +473,11 @@ func TestGitLabProvider_PollChangeStatusFailedDiagnosticsAndDigest(t *testing.T)
 				{"name": "temporal/ai-code-review", "status": "failed"},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17/notes":
-			_ = json.NewEncoder(w).Encode([]map[string]string{
-				{"body": "Blocking issue found\n<!-- ai-review-verdict {\"state\":\"changes_requested\",\"blocking_rule_ids\":[\"no-unbounded-loop\"]} -->"},
+			_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+				{
+					"author": map[string]string{"username": "review-bot"},
+					"body":   "Blocking issue found\n<!-- ai-review-verdict {\"state\":\"changes_requested\",\"blocking_rule_ids\":[\"no-unbounded-loop\"]} -->",
+				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17/approvals":
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -487,7 +490,11 @@ func TestGitLabProvider_PollChangeStatusFailedDiagnosticsAndDigest(t *testing.T)
 	}))
 	defer srv.Close()
 
-	gl, err := NewGitLabProvider(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
+	gl, err := NewGitLabProvider(GitLabConfig{
+		BaseURL:            srv.URL,
+		Token:              "gl-tok",
+		ReviewBotUsernames: []string{"review-bot"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

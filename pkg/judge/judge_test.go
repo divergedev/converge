@@ -64,7 +64,7 @@ func TestRuleBasedEvaluator(t *testing.T) {
 
 	t.Run("clamps truncated diff and still catches hidden violations", func(t *testing.T) {
 		padding := strings.Repeat("+line\n", 60)
-		diff := "diff --git a/.gitlab-ci.yml b/.gitlab-ci.yml\n--- a/.gitlab-ci.yml\n+++ b/.gitlab-ci.yml\n@@ -1 +1 @@\n" +
+		diff := "diff --git a/.gitlab-ci.yml b/.gitlab-ci.yml\n--- /dev/null\n+++ b/.gitlab-ci.yml\n@@ -0,0 +1,61 @@\n" +
 			padding +
 			"+func f() {} //nolint:errcheck\n"
 		res, err := eval.Evaluate(context.Background(), Request{
@@ -227,5 +227,41 @@ func TestPostVerdict_IntegratesWithWebhookRouter(t *testing.T) {
 	defer sig.mu.Unlock()
 	if len(sig.signals) != 1 || sig.signals[0].wfID != "wf-judge-1" || sig.signals[0].name != workflows.SignalReviewVerdict {
 		t.Fatalf("unexpected dispatched signals: %+v", sig.signals)
+	}
+}
+
+func TestRuleBasedEvaluator_RejectsMalformedDiff(t *testing.T) {
+	eval := &RuleBasedEvaluator{}
+	malformed := []byte(strings.Join([]string{
+		"diff --git a/README.md b/README.md",
+		"--- a/README.md",
+		"+++ b/README.md",
+		"@@ -1,20 +1,20 @@",
+		" line1",
+		"diff --git a/.gitlab-ci.yml b/.gitlab-ci.yml",
+		"--- a/.gitlab-ci.yml",
+		"+++ b/.gitlab-ci.yml",
+	}, "\n"))
+	res, err := eval.Evaluate(context.Background(), Request{
+		RepoPath:      "org/repo",
+		HeadSHA:       "abc123",
+		AuthorActor:   "converge-bot",
+		ApproverActor: "independent-judge",
+		Diff:          malformed,
+	})
+	if err != nil {
+		t.Fatalf("Evaluate returned unexpected error: %v", err)
+	}
+	if res.Decision.Verdict != converge.VerdictChangesRequested || res.Decision.MergeConfidence != 1 {
+		t.Fatalf("expected CHANGES_REQUESTED/1, got %+v", res.Decision)
+	}
+	found := false
+	for _, r := range res.Reasons {
+		if r == "malformed_diff" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected malformed_diff reason, got %v", res.Reasons)
 	}
 }

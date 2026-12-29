@@ -198,3 +198,21 @@ func TestWalkLenient_KeepsScanningPastOverflowWhileIsolatingHeaders(t *testing.T
 		t.Fatal("expected WalkLenient to keep scanning past overflow and emit trailing nolint line")
 	}
 }
+
+func TestWalk_RejectsTruncatedHunkAtEOF(t *testing.T) {
+	diff := strings.Join([]string{
+		"diff --git a/README.md b/README.md",
+		"--- a/README.md",
+		"+++ b/README.md",
+		"@@ -1,2 +1,2 @@",
+		"-old",
+		"+new",
+	}, "\n")
+
+	if err := Walk([]byte(diff), func(Event) error { return nil }); !errors.Is(err, ErrHunkTruncated) {
+		t.Fatalf("Walk: expected ErrHunkTruncated, got %v", err)
+	}
+	if err := WalkLenient([]byte(diff), func(Event) error { return nil }); !errors.Is(err, ErrHunkTruncated) {
+		t.Fatalf("WalkLenient: expected ErrHunkTruncated, got %v", err)
+	}
+}

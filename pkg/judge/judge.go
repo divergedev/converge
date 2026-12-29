@@ -116,7 +116,14 @@ func (e *RuleBasedEvaluator) Evaluate(_ context.Context, req Request) (Evaluatio
 		res.Reasons = append(res.Reasons, "diff_truncated")
 	}
 
-	res.ChangedFiles = inspector.ExtractChangedFiles(req.Diff)
+	changedFiles, err := inspector.ExtractChangedFilesStrict(req.Diff)
+	if err != nil {
+		res.Decision.Verdict = converge.VerdictChangesRequested
+		res.Decision.MergeConfidence = 1
+		res.Reasons = append(res.Reasons, "malformed_diff")
+		return res, nil
+	}
+	res.ChangedFiles = changedFiles
 	res.ProtectedHits = converge.CheckProtectedPaths(res.ChangedFiles, req.ExtraProtectedPatterns)
 	if len(res.ProtectedHits) > 0 {
 		res.Decision.Verdict = converge.VerdictChangesRequested
