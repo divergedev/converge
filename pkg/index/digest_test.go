@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/divergedev/converge/pkg/auth"
 )
 
 func runDigestDeliveryStoreContract(t *testing.T, store DigestDeliveryStore) {
@@ -86,6 +88,75 @@ func runDigestDeliveryStoreContract(t *testing.T, store DigestDeliveryStore) {
 	if err != nil || deleted != 1 {
 		t.Fatalf("expected 1 eu deleted, got %d err=%v", deleted, err)
 	}
+
+	// AlertDedupKey persistence, MarkDigestDeliveriesResolved, ListActiveDigestDeliveries, and re-upsert reset.
+	t2 := t1.Add(2 * time.Hour)
+	t3 := t2.Add(3 * time.Hour)
+	if err := store.UpsertDigestDeliveries(ctx, []DigestDeliveryRecord{
+		{
+			DataRegion:      "us",
+			SinkKey:         "goalert-queue",
+			RepoPath:        "org/svc-b",
+			ChangeID:        "99",
+			LastHeadSHA:     "ccc333",
+			LastReasonCode:  "human_merge_ready",
+			AlertDedupKey:   "converge:us:org/svc-b!99",
+			FirstNotifiedAt: t1,
+			LastNotifiedAt:  t1,
+		},
+	}); err != nil {
+		t.Fatalf("upsert alert record: %v", err)
+	}
+	active, err := store.ListActiveDigestDeliveries(ctx, "us")
+	if err != nil || len(active) != 2 {
+		t.Fatalf("expected 2 active us records, got %d err=%v", len(active), err)
+	}
+	if err := store.MarkDigestDeliveriesResolved(ctx, "us", []DigestDeliveryKey{
+		{DataRegion: "us", SinkKey: "goalert-queue", RepoPath: "org/svc-b", ChangeID: "99"},
+	}, t2); err != nil {
+		t.Fatalf("mark resolved: %v", err)
+	}
+	active, err = store.ListActiveDigestDeliveries(ctx, "us")
+	if err != nil || len(active) != 1 {
+		t.Fatalf("expected 1 active us record after resolve, got %d err=%v", len(active), err)
+	}
+	// Re-upserting a resolved record clears ResolvedAt and resets FirstNotifiedAt.
+	if err := store.UpsertDigestDeliveries(ctx, []DigestDeliveryRecord{
+		{
+			DataRegion:      "us",
+			SinkKey:         "goalert-queue",
+			RepoPath:        "org/svc-b",
+			ChangeID:        "99",
+			LastHeadSHA:     "ddd444",
+			LastReasonCode:  "human_merge_ready",
+			FirstNotifiedAt: t3,
+			LastNotifiedAt:  t3,
+		},
+	}); err != nil {
+		t.Fatalf("re-upsert resolved record: %v", err)
+	}
+	active, err = store.ListActiveDigestDeliveries(ctx, "us")
+	if err != nil || len(active) != 2 {
+		t.Fatalf("expected 2 active us records after re-upsert, got %d err=%v", len(active), err)
+	}
+	var found *DigestDeliveryRecord
+	for i := range active {
+		if active[i].SinkKey == "goalert-queue" {
+			found = &active[i]
+		}
+	}
+	if found == nil {
+		t.Fatal("expected goalert-queue record to be active again")
+	}
+	if found.AlertDedupKey != "converge:us:org/svc-b!99" {
+		t.Fatalf("expected AlertDedupKey preserved, got %q", found.AlertDedupKey)
+	}
+	if !found.FirstNotifiedAt.Equal(t3) {
+		t.Fatalf("expected FirstNotifiedAt reset to %s after resolve, got %s", t3, found.FirstNotifiedAt)
+	}
+	if found.ResolvedAt != nil {
+		t.Fatalf("expected ResolvedAt cleared, got %v", found.ResolvedAt)
+	}
 }
 
 func TestDigestDeliveryStore_Memory(t *testing.T) {
@@ -99,6 +170,47 @@ func TestDigestDeliveryStore_SQLite(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 	runDigestDeliveryStoreContract(t, store)
+
+	// Verify RunRecord.ProofsVerified round-trips through SQLite.
+	ctx := context.Background()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	if err := store.UpsertRun(ctx, RunRecord{
+		WorkflowID:     "adopt-org-svc-mr-5",
+		RunID:          "r-5",
+		Kind:           "adopt_external_change",
+		DataRegion:     "us",
+		Team:           "platform",
+		RepoPath:       "org/svc",
+		Visibility:     "org_wide",
+		State:          "ESCALATED",
+		Outcome:        "ESCALATED",
+		ReasonCode:     "human_merge_ready",
+		ProofsVerified: true,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}); err != nil {
+		t.Fatalf("upsert run with ProofsVerified: %v", err)
+	}
+	got, err := store.GetRun(ctx, auth.ReadScope{GlobalRead: true}, "adopt-org-svc-mr-5")
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if !got.ProofsVerified {
+		t.Fatal("expected ProofsVerified=true round-tripped from SQLite")
+	}
+}
+
+func TestPostgresMigration0007_Embedded(t *testing.T) {
+	raw, err := migrationsFS.ReadFile("migrations/0007_human_gate_and_alert_state_postgres.sql")
+	if err != nil {
+		t.Fatalf("read 0007 postgres migration: %v", err)
+	}
+	ddl := string(raw)
+	for _, want := range []string{"proofs_verified", "alert_dedup_key", "resolved_at", "idx_digest_deliveries_active_lookup"} {
+		if !strings.Contains(ddl, want) {
+			t.Fatalf("expected 0007 postgres migration to contain %q", want)
+		}
+	}
 }
 
 func TestPostgresMigration0006_Embedded(t *testing.T) {

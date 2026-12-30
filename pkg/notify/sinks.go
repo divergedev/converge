@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -28,6 +29,45 @@ const (
 type DigestSink interface {
 	Name() string
 	DeliverDigest(ctx context.Context, batch DigestBatch) error
+}
+
+// AlertPayload is a strictly zero-PII stateful incident/alert payload.
+type AlertPayload struct {
+	DedupKey string
+	Summary  string
+	Details  string
+}
+
+// AlertSink is implemented by stateful incident/on-call sinks that support
+// deduplicated alert creation/update and explicit auto-resolution.
+type AlertSink interface {
+	DigestSink
+	Granularity() string
+	FireAlert(ctx context.Context, payload AlertPayload) error
+	ResolveAlert(ctx context.Context, dedupKey string) error
+}
+
+// PerItemDedupKey returns a deterministic SHA-free dedup key scoped to one change request
+// so rebases update the existing alert instead of opening duplicates.
+func PerItemDedupKey(region, repoPath, changeID string) string {
+	return fmt.Sprintf("converge:%s:%s!%s",
+		sanitizeMarkerToken(region),
+		strings.Trim(strings.TrimSpace(repoPath), "/"),
+		strings.TrimSpace(changeID),
+	)
+}
+
+// BatchDedupKey returns a deterministic dedup key scoped to one (region, sink, team) batch.
+func BatchDedupKey(region, sinkKey, team string) string {
+	t := sanitizeMarkerToken(team)
+	if t == "" {
+		t = "all"
+	}
+	return fmt.Sprintf("converge:%s:batch:%s:%s",
+		sanitizeMarkerToken(region),
+		sanitizeMarkerToken(sinkKey),
+		t,
+	)
 }
 
 func newFailClosedHTTPClient(hc *http.Client) *http.Client {
@@ -50,6 +90,7 @@ type CloudEventsSink struct {
 	Source                string
 	HMACSecret            string
 	AllowInsecureLoopback bool
+	AllowClusterLocalHTTP bool
 	HTTPClient            *http.Client
 }
 
@@ -58,7 +99,7 @@ func (s *CloudEventsSink) Name() string { return s.SinkName }
 
 // DeliverDigest posts a CloudEvents v1.0 JSON envelope representing batch.
 func (s *CloudEventsSink) DeliverDigest(ctx context.Context, batch DigestBatch) error {
-	if err := validateSinkURL(s.EndpointURL, s.AllowInsecureLoopback); err != nil {
+	if err := validateSinkURL(s.EndpointURL, s.AllowInsecureLoopback, s.AllowClusterLocalHTTP); err != nil {
 		return fmt.Errorf("notify/cloudevents %q: %w", s.SinkName, err)
 	}
 	src := strings.TrimSpace(s.Source)
@@ -100,6 +141,7 @@ type TeamsAdaptiveCardSink struct {
 	SinkName              string
 	WebhookURL            string
 	AllowInsecureLoopback bool
+	AllowClusterLocalHTTP bool
 	HTTPClient            *http.Client
 }
 
@@ -108,7 +150,7 @@ func (s *TeamsAdaptiveCardSink) Name() string { return s.SinkName }
 
 // DeliverDigest posts an Adaptive Card v1.4 payload summarizing batch.
 func (s *TeamsAdaptiveCardSink) DeliverDigest(ctx context.Context, batch DigestBatch) error {
-	if err := validateSinkURL(s.WebhookURL, s.AllowInsecureLoopback); err != nil {
+	if err := validateSinkURL(s.WebhookURL, s.AllowInsecureLoopback, s.AllowClusterLocalHTTP); err != nil {
 		return fmt.Errorf("notify/teams %q: %w", s.SinkName, err)
 	}
 	card := buildTeamsAdaptiveCard(batch)
@@ -290,6 +332,186 @@ func formatDigestMarkdown(marker string, batch DigestBatch) string {
 	return b.String()
 }
 
+// GoAlertSink delivers deduplicated create/close alerts to a GoAlert Generic API endpoint.
+type GoAlertSink struct {
+	SinkName              string
+	EndpointURL           string
+	GranularityMode       string // batch (default) | per_item
+	AllowInsecureLoopback bool
+	AllowClusterLocalHTTP bool
+	HTTPClient            *http.Client
+}
+
+var _ AlertSink = (*GoAlertSink)(nil)
+
+// Name implements DigestSink.
+func (s *GoAlertSink) Name() string { return s.SinkName }
+
+// Granularity implements AlertSink, defaulting to batch.
+func (s *GoAlertSink) Granularity() string {
+	switch strings.ToLower(strings.TrimSpace(s.GranularityMode)) {
+	case GranularityPerItem:
+		return GranularityPerItem
+	default:
+		return GranularityBatch
+	}
+}
+
+// FireAlert posts a zero-PII create/update alert to GoAlert's Generic API.
+func (s *GoAlertSink) FireAlert(ctx context.Context, payload AlertPayload) error {
+	if err := validateSinkURL(s.EndpointURL, s.AllowInsecureLoopback, s.AllowClusterLocalHTTP); err != nil {
+		return fmt.Errorf("notify/goalert %q: %w", s.SinkName, err)
+	}
+	if strings.TrimSpace(payload.DedupKey) == "" {
+		return fmt.Errorf("notify/goalert %q: dedup key is required", s.SinkName)
+	}
+	if strings.TrimSpace(payload.Summary) == "" {
+		return fmt.Errorf("notify/goalert %q: summary is required", s.SinkName)
+	}
+	if hits := dlp.CheckText(payload.Summary); len(hits) > 0 {
+		return fmt.Errorf("notify/goalert %q: DLP blocked summary (%s)", s.SinkName, strings.Join(hits, ","))
+	}
+	if hits := dlp.CheckText(payload.Details); len(hits) > 0 {
+		return fmt.Errorf("notify/goalert %q: DLP blocked details (%s)", s.SinkName, strings.Join(hits, ","))
+	}
+	form := url.Values{
+		"action":  {"create"},
+		"dedup":   {strings.TrimSpace(payload.DedupKey)},
+		"summary": {strings.TrimSpace(payload.Summary)},
+		"details": {strings.TrimSpace(payload.Details)},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.EndpointURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return sendWebhookRequest(newFailClosedHTTPClient(s.HTTPClient), req, "goalert", s.SinkName)
+}
+
+// ResolveAlert closes a previously fired GoAlert alert matching dedupKey.
+func (s *GoAlertSink) ResolveAlert(ctx context.Context, dedupKey string) error {
+	if err := validateSinkURL(s.EndpointURL, s.AllowInsecureLoopback, s.AllowClusterLocalHTTP); err != nil {
+		return fmt.Errorf("notify/goalert %q: %w", s.SinkName, err)
+	}
+	dk := strings.TrimSpace(dedupKey)
+	if dk == "" {
+		return fmt.Errorf("notify/goalert %q: dedup key is required", s.SinkName)
+	}
+	if hits := dlp.CheckText(dk); len(hits) > 0 {
+		return fmt.Errorf("notify/goalert %q: DLP blocked dedup key (%s)", s.SinkName, strings.Join(hits, ","))
+	}
+	form := url.Values{
+		"action":  {"close"},
+		"dedup":   {dk},
+		"summary": {"Resolved by Converge"},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.EndpointURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return sendWebhookRequest(newFailClosedHTTPClient(s.HTTPClient), req, "goalert", s.SinkName)
+}
+
+// DeliverDigest formats batch according to Granularity and fires deduplicated GoAlert alerts.
+func (s *GoAlertSink) DeliverDigest(ctx context.Context, batch DigestBatch) error {
+	if s.Granularity() == GranularityPerItem {
+		var errs []error
+		for _, it := range batch.Items {
+			dedup := PerItemDedupKey(batch.DataRegion, it.RepoPath, it.ChangeID)
+			summary := formatGoAlertItemSummary(it)
+			details := formatGoAlertItemDetails(batch, it)
+			if err := s.FireAlert(ctx, AlertPayload{DedupKey: dedup, Summary: summary, Details: details}); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		return errors.Join(errs...)
+	}
+	dedup := strings.TrimSpace(batch.AlertDedupKey)
+	if dedup == "" {
+		dedup = BatchDedupKey(batch.DataRegion, s.SinkName, batch.Team)
+	}
+	return s.FireAlert(ctx, AlertPayload{
+		DedupKey: dedup,
+		Summary:  formatGoAlertBatchSummary(batch),
+		Details:  formatGoAlertBatchDetails(batch),
+	})
+}
+
+func formatGoAlertItemSummary(it DigestItem) string {
+	ref := fmt.Sprintf("%s!%s", strings.TrimSpace(it.RepoPath), strings.TrimSpace(it.ChangeID))
+	if it.FaultDomain == FaultDomainHumanGate {
+		return fmt.Sprintf("Converge: %s — pre-flight verified, human merge required", ref)
+	}
+	if it.FaultDomain == FaultDomainSecurity {
+		return fmt.Sprintf("Converge [P0 security]: %s [%s]", ref, it.NormalizedReason)
+	}
+	return fmt.Sprintf("Converge: %s [%s]", ref, it.NormalizedReason)
+}
+
+func formatGoAlertItemDetails(batch DigestBatch, it DigestItem) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Region: %s\n", batch.DataRegion)
+	fmt.Fprintf(&b, "Reason: %s\n", it.NormalizedReason)
+	if it.FaultDomain == FaultDomainHumanGate {
+		b.WriteString("Status: Pre-flight verified (CI + proofs + AI review green) — human review & merge required\n")
+	}
+	if it.ShortSHA != "" {
+		fmt.Fprintf(&b, "Head SHA: %s\n", it.ShortSHA)
+	}
+	if it.SLABreached {
+		b.WriteString("SLA: breached\n")
+	}
+	if it.ChangeURL != "" {
+		fmt.Fprintf(&b, "Change: %s\n", it.ChangeURL)
+	}
+	if sURL := it.StudioURL; sURL != "" {
+		fmt.Fprintf(&b, "Action Inbox: %s\n", sURL)
+	} else if batch.StudioURL != "" {
+		fmt.Fprintf(&b, "Action Inbox: %s\n", batch.StudioURL)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+const maxGoAlertBatchItems = 15
+
+func formatGoAlertBatchSummary(batch DigestBatch) string {
+	team := strings.TrimSpace(batch.Team)
+	if team == "" {
+		team = "platform"
+	}
+	if batch.FaultDomain == FaultDomainHumanGate {
+		return fmt.Sprintf("Converge: %d verified MR(s) awaiting %s merge", batch.TotalItems, team)
+	}
+	return fmt.Sprintf("Converge: %d escalated MR(s) for %s", batch.TotalItems, team)
+}
+
+func formatGoAlertBatchDetails(batch DigestBatch) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Region: %s\n", batch.DataRegion)
+	if batch.StudioURL != "" {
+		fmt.Fprintf(&b, "Action Inbox: %s\n", batch.StudioURL)
+	}
+	limit := len(batch.Items)
+	if limit > maxGoAlertBatchItems {
+		limit = maxGoAlertBatchItems
+	}
+	for _, it := range batch.Items[:limit] {
+		line := fmt.Sprintf("- %s!%s [%s]", it.RepoPath, it.ChangeID, it.NormalizedReason)
+		if it.SLABreached {
+			line += " (SLA breached)"
+		}
+		if it.ChangeURL != "" {
+			line += " " + it.ChangeURL
+		}
+		b.WriteString(line + "\n")
+	}
+	if len(batch.Items) > limit {
+		fmt.Fprintf(&b, "... +%d more in Action Inbox\n", len(batch.Items)-limit)
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // BuildSinksFromPolicy constructs configured DigestSinks from policy.
 // Sinks referencing an unset url_env are skipped cleanly so secrets can be provisioned progressively.
 func BuildSinksFromPolicy(
@@ -313,7 +535,7 @@ func BuildSinksFromPolicy(
 			if endpoint == "" {
 				continue
 			}
-			if err := validateSinkURL(endpoint, cfg.AllowInsecureLoopback); err != nil {
+			if err := validateSinkURL(endpoint, cfg.AllowInsecureLoopback, cfg.AllowClusterLocalHTTP); err != nil {
 				return nil, fmt.Errorf("notify: sink %q: %w", name, err)
 			}
 			secret := ""
@@ -327,6 +549,7 @@ func BuildSinksFromPolicy(
 				Source:                source,
 				HMACSecret:            secret,
 				AllowInsecureLoopback: cfg.AllowInsecureLoopback,
+				AllowClusterLocalHTTP: cfg.AllowClusterLocalHTTP,
 			}
 		case SinkTypeTeams:
 			endpoint := strings.TrimSpace(cfg.URL)
@@ -336,13 +559,32 @@ func BuildSinksFromPolicy(
 			if endpoint == "" {
 				continue
 			}
-			if err := validateSinkURL(endpoint, cfg.AllowInsecureLoopback); err != nil {
+			if err := validateSinkURL(endpoint, cfg.AllowInsecureLoopback, cfg.AllowClusterLocalHTTP); err != nil {
 				return nil, fmt.Errorf("notify: sink %q: %w", name, err)
 			}
 			out[name] = &TeamsAdaptiveCardSink{
 				SinkName:              name,
 				WebhookURL:            endpoint,
 				AllowInsecureLoopback: cfg.AllowInsecureLoopback,
+				AllowClusterLocalHTTP: cfg.AllowClusterLocalHTTP,
+			}
+		case SinkTypeGoAlert:
+			endpoint := strings.TrimSpace(cfg.URL)
+			if endpoint == "" && strings.TrimSpace(cfg.URLEnv) != "" {
+				endpoint = strings.TrimSpace(envLookup(strings.TrimSpace(cfg.URLEnv)))
+			}
+			if endpoint == "" {
+				continue
+			}
+			if err := validateSinkURL(endpoint, cfg.AllowInsecureLoopback, cfg.AllowClusterLocalHTTP); err != nil {
+				return nil, fmt.Errorf("notify: sink %q: %w", name, err)
+			}
+			out[name] = &GoAlertSink{
+				SinkName:              name,
+				EndpointURL:           endpoint,
+				GranularityMode:       cfg.Granularity,
+				AllowInsecureLoopback: cfg.AllowInsecureLoopback,
+				AllowClusterLocalHTTP: cfg.AllowClusterLocalHTTP,
 			}
 		case SinkTypeForgeIssue:
 			if upserter == nil {

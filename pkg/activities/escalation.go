@@ -44,13 +44,43 @@ type ImmediateEscalationRequest struct {
 	HeadSHA    string    `json:"headSha,omitempty"`
 	Origin     string    `json:"origin,omitempty"`
 	Priority   string    `json:"priority,omitempty"`
-	ReasonCode string    `json:"reasonCode"`
-	Timestamp  time.Time `json:"timestamp,omitempty"`
+	ReasonCode     string    `json:"reasonCode"`
+	ProofsVerified bool      `json:"proofsVerified,omitempty"`
+	Timestamp      time.Time `json:"timestamp,omitempty"`
 }
 
 // ImmediateEscalationSender dispatches immediate notifications when policy routes match mode=immediate.
 type ImmediateEscalationSender interface {
 	SendImmediateEscalation(ctx context.Context, req ImmediateEscalationRequest) error
+}
+
+// ResolveChangeAlertsRequest requests immediate resolution of active stateful alerts for one change.
+type ResolveChangeAlertsRequest struct {
+	DataRegion string    `json:"dataRegion,omitempty"`
+	RepoPath   string    `json:"repoPath"`
+	ChangeID   string    `json:"changeId"`
+	Reason     string    `json:"reason,omitempty"`
+	Now        time.Time `json:"now,omitempty"`
+}
+
+// OpenChangeRef identifies one currently open external PR/MR seen during a triage sweep.
+type OpenChangeRef struct {
+	RepoPath string `json:"repoPath"`
+	ChangeID string `json:"changeId"`
+}
+
+// ReconcileClosedExternalAlertsRequest closes active external alerts for changes no longer open.
+type ReconcileClosedExternalAlertsRequest struct {
+	DataRegion   string          `json:"dataRegion,omitempty"`
+	OpenChanges  []OpenChangeRef `json:"openChanges,omitempty"`
+	ScannedRepos []string        `json:"scannedRepos,omitempty"`
+	Now          time.Time       `json:"now,omitempty"`
+}
+
+// AlertResolver resolves stateful alerts when changes merge, close, rebase, or regress.
+type AlertResolver interface {
+	ResolveChangeAlerts(ctx context.Context, req ResolveChangeAlertsRequest) error
+	ReconcileClosedExternalAlerts(ctx context.Context, req ReconcileClosedExternalAlertsRequest) error
 }
 
 // SyncChangeReasonLabelsRequest updates reason labels under Prefix on a pull/merge request.
@@ -143,4 +173,20 @@ func (a *Activities) SendImmediateEscalation(ctx context.Context, req ImmediateE
 		return nil
 	}
 	return a.ImmediateEscalation.SendImmediateEscalation(ctx, req)
+}
+
+// ResolveChangeAlerts delegates immediate alert resolution to AlertResolver (no-op when nil).
+func (a *Activities) ResolveChangeAlerts(ctx context.Context, req ResolveChangeAlertsRequest) error {
+	if a.AlertResolver == nil {
+		return nil
+	}
+	return a.AlertResolver.ResolveChangeAlerts(ctx, req)
+}
+
+// ReconcileClosedExternalAlerts delegates closed-MR alert reconciliation to AlertResolver (no-op when nil).
+func (a *Activities) ReconcileClosedExternalAlerts(ctx context.Context, req ReconcileClosedExternalAlertsRequest) error {
+	if a.AlertResolver == nil {
+		return nil
+	}
+	return a.AlertResolver.ReconcileClosedExternalAlerts(ctx, req)
 }

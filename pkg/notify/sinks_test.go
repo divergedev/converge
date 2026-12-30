@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -112,5 +113,107 @@ func TestCloudEventsTeamsAndForgeIssueSinks(t *testing.T) {
 	}
 	if !strings.Contains(upserter.body, "<!-- converge-escalation-digest:tracker:platform -->") {
 		t.Fatalf("missing digest marker in issue body: %s", upserter.body)
+	}
+}
+
+func TestGoAlertSink_CreateCloseDLPAndGranularity(t *testing.T) {
+	var received []url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		vals, err := url.ParseQuery(string(body))
+		if err != nil {
+			t.Errorf("parse form body: %v", err)
+		}
+		received = append(received, vals)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// Reject redirects fail-closed.
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, srv.URL, http.StatusFound)
+	}))
+	defer redirSrv.Close()
+
+	batchSink := &GoAlertSink{
+		SinkName:              "queue",
+		EndpointURL:           srv.URL,
+		GranularityMode:       GranularityBatch,
+		AllowInsecureLoopback: true,
+	}
+	batch := DigestBatch{
+		SinkKey:     "queue",
+		DataRegion:  "us",
+		Team:        "platform",
+		FaultDomain: FaultDomainHumanGate,
+		GeneratedAt: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC),
+		StudioURL:   "https://factory.example.com/ui/?tab=inbox&origin=external&reason=human_merge_ready",
+		TotalItems:  2,
+		Items: []DigestItem{
+			{RepoPath: "org/infra-a", ChangeID: "10", ShortSHA: "aaa111", NormalizedReason: "human_merge_ready", FaultDomain: FaultDomainHumanGate, ProofsVerified: true, SLABreached: true, ChangeURL: "https://forge.example/org/infra-a/-/merge_requests/10"},
+			{RepoPath: "org/infra-b", ChangeID: "11", ShortSHA: "bbb222", NormalizedReason: "human_merge_ready", FaultDomain: FaultDomainHumanGate, ProofsVerified: true, SLABreached: true, ChangeURL: "https://forge.example/org/infra-b/-/merge_requests/11"},
+		},
+	}
+	if err := batchSink.DeliverDigest(context.Background(), batch); err != nil {
+		t.Fatalf("batch DeliverDigest: %v", err)
+	}
+	if len(received) != 1 {
+		t.Fatalf("expected 1 batch POST, got %d", len(received))
+	}
+	if received[0].Get("action") != "create" || received[0].Get("dedup") != "converge:us:batch:queue:platform" {
+		t.Fatalf("unexpected batch payload: %+v", received[0])
+	}
+	if !strings.Contains(received[0].Get("summary"), "2 verified MR(s) awaiting platform merge") {
+		t.Fatalf("unexpected batch summary: %q", received[0].Get("summary"))
+	}
+	if !strings.Contains(received[0].Get("details"), "reason=human_merge_ready") {
+		t.Fatalf("expected human_merge_ready Action Inbox deep link in details: %q", received[0].Get("details"))
+	}
+
+	// per_item fires SHA-free dedup keys.
+	itemSink := &GoAlertSink{
+		SinkName:              "oncall",
+		EndpointURL:           srv.URL,
+		GranularityMode:       GranularityPerItem,
+		AllowInsecureLoopback: true,
+	}
+	if err := itemSink.DeliverDigest(context.Background(), batch); err != nil {
+		t.Fatalf("per_item DeliverDigest: %v", err)
+	}
+	if len(received) != 3 {
+		t.Fatalf("expected 3 total POSTs, got %d", len(received))
+	}
+	if received[1].Get("dedup") != "converge:us:org/infra-a!10" || received[2].Get("dedup") != "converge:us:org/infra-b!11" {
+		t.Fatalf("unexpected per_item dedup keys: %q %q", received[1].Get("dedup"), received[2].Get("dedup"))
+	}
+	if !strings.Contains(received[1].Get("details"), "Pre-flight verified") {
+		t.Fatalf("expected pre-flight verified wording in details: %q", received[1].Get("details"))
+	}
+
+	// Explicit ResolveAlert sends action=close.
+	if err := itemSink.ResolveAlert(context.Background(), "converge:us:org/infra-a!10"); err != nil {
+		t.Fatalf("ResolveAlert: %v", err)
+	}
+	if received[3].Get("action") != "close" || received[3].Get("dedup") != "converge:us:org/infra-a!10" {
+		t.Fatalf("unexpected resolve payload: %+v", received[3])
+	}
+
+	// Redirect must fail closed.
+	redirSink := &GoAlertSink{
+		SinkName:              "redir",
+		EndpointURL:           redirSrv.URL,
+		AllowInsecureLoopback: true,
+	}
+	if err := redirSink.ResolveAlert(context.Background(), "converge:us:org/a!1"); err == nil {
+		t.Fatal("expected redirect to fail closed")
+	}
+
+	// DLP blocks secrets in alert summary/details.
+	if err := itemSink.FireAlert(context.Background(), AlertPayload{
+		DedupKey: "converge:us:org/a!1",
+		Summary:  "token glpat-synthetic12345",
+		Details:  "ok",
+	}); err == nil {
+		t.Fatal("expected DLP to block secret token in GoAlert summary")
 	}
 }

@@ -471,6 +471,9 @@ func FormatExternalReceipt(runID, outcome, headSHA, reason string, proofs []conv
 	fmt.Fprintf(&b, "%s\n## Converge Proof Receipt — `%s`\n\n", DefaultReceiptMarker, strings.ToUpper(strings.TrimSpace(outcome)))
 	fmt.Fprintf(&b, "- **Run ID:** `%s` (`%s`)\n", strings.TrimSpace(runID), strings.TrimSpace(headSHA))
 	if r := strings.TrimSpace(reason); r != "" {
+		if converge.NormalizeEscalationReason(r) == converge.NormalizedReasonHumanMergeReady {
+			b.WriteString("- **Status:** Pre-flight verified (CI + proofs + AI review green) — human review & merge required\n")
+		}
 		fmt.Fprintf(&b, "- **Reason:** `%s`\n", strings.ReplaceAll(r, "`", "'"))
 	}
 	b.WriteString("\n### Criteria\n")

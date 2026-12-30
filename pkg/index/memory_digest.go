@@ -21,6 +21,7 @@ func normalizeDigestDelivery(rec DigestDeliveryRecord, now time.Time) (DigestDel
 	rec.ChangeID = strings.TrimSpace(rec.ChangeID)
 	rec.LastHeadSHA = strings.TrimSpace(rec.LastHeadSHA)
 	rec.LastReasonCode = strings.TrimSpace(rec.LastReasonCode)
+	rec.AlertDedupKey = strings.TrimSpace(rec.AlertDedupKey)
 	if rec.DataRegion == "" || rec.SinkKey == "" || rec.RepoPath == "" || rec.ChangeID == "" {
 		return DigestDeliveryRecord{}, errors.New("index: digest delivery requires dataRegion, sinkKey, repoPath, and changeId")
 	}
@@ -34,22 +35,39 @@ func normalizeDigestDelivery(rec DigestDeliveryRecord, now time.Time) (DigestDel
 	} else {
 		rec.LastNotifiedAt = rec.LastNotifiedAt.UTC()
 	}
+	if rec.ResolvedAt != nil {
+		t := rec.ResolvedAt.UTC()
+		rec.ResolvedAt = &t
+	}
 	return rec, nil
 }
 
 // ListDigestDeliveries returns all checkpoints stored for dataRegion.
 func (s *MemoryStore) ListDigestDeliveries(_ context.Context, dataRegion string) ([]DigestDeliveryRecord, error) {
+	return s.listDigestDeliveriesWhere(dataRegion, false), nil
+}
+
+// ListActiveDigestDeliveries returns unresolved checkpoints (ResolvedAt == nil) for dataRegion.
+func (s *MemoryStore) ListActiveDigestDeliveries(_ context.Context, dataRegion string) ([]DigestDeliveryRecord, error) {
+	return s.listDigestDeliveriesWhere(dataRegion, true), nil
+}
+
+func (s *MemoryStore) listDigestDeliveriesWhere(dataRegion string, activeOnly bool) []DigestDeliveryRecord {
 	region := strings.ToLower(strings.TrimSpace(dataRegion))
 	if region == "" {
-		return nil, nil
+		return nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []DigestDeliveryRecord
 	for _, rec := range s.digestDeliveries {
-		if rec.DataRegion == region {
-			out = append(out, rec)
+		if rec.DataRegion != region {
+			continue
 		}
+		if activeOnly && rec.ResolvedAt != nil {
+			continue
+		}
+		out = append(out, rec)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].SinkKey != out[j].SinkKey {
@@ -60,10 +78,11 @@ func (s *MemoryStore) ListDigestDeliveries(_ context.Context, dataRegion string)
 		}
 		return out[i].ChangeID < out[j].ChangeID
 	})
-	return out, nil
+	return out
 }
 
-// UpsertDigestDeliveries inserts or updates checkpoints, preserving FirstNotifiedAt on conflict.
+// UpsertDigestDeliveries inserts or updates checkpoints, preserving FirstNotifiedAt while active
+// and resetting FirstNotifiedAt + clearing ResolvedAt if a previously resolved record re-fires.
 func (s *MemoryStore) UpsertDigestDeliveries(_ context.Context, records []DigestDeliveryRecord) error {
 	if len(records) == 0 {
 		return nil
@@ -84,9 +103,47 @@ func (s *MemoryStore) UpsertDigestDeliveries(_ context.Context, records []Digest
 	}
 	for _, rec := range normed {
 		key := digestDeliveryKey(rec.DataRegion, rec.SinkKey, rec.RepoPath, rec.ChangeID)
-		if existing, ok := s.digestDeliveries[key]; ok && !existing.FirstNotifiedAt.IsZero() {
-			rec.FirstNotifiedAt = existing.FirstNotifiedAt
+		if existing, ok := s.digestDeliveries[key]; ok {
+			if rec.AlertDedupKey == "" {
+				rec.AlertDedupKey = existing.AlertDedupKey
+			}
+			if existing.ResolvedAt == nil && !existing.FirstNotifiedAt.IsZero() {
+				rec.FirstNotifiedAt = existing.FirstNotifiedAt
+			}
 		}
+		rec.ResolvedAt = nil
+		s.digestDeliveries[key] = rec
+	}
+	return nil
+}
+
+// MarkDigestDeliveriesResolved marks active checkpoints matching keys as resolved at resolvedAt.
+func (s *MemoryStore) MarkDigestDeliveriesResolved(_ context.Context, dataRegion string, keys []DigestDeliveryKey, resolvedAt time.Time) error {
+	region := strings.ToLower(strings.TrimSpace(dataRegion))
+	if region == "" || len(keys) == 0 {
+		return nil
+	}
+	if resolvedAt.IsZero() {
+		resolvedAt = s.now()
+	}
+	resolved := resolvedAt.UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, k := range keys {
+		kRegion := strings.ToLower(strings.TrimSpace(k.DataRegion))
+		if kRegion == "" {
+			kRegion = region
+		}
+		if kRegion != region {
+			continue
+		}
+		key := digestDeliveryKey(kRegion, strings.TrimSpace(k.SinkKey), strings.TrimSpace(k.RepoPath), strings.TrimSpace(k.ChangeID))
+		rec, ok := s.digestDeliveries[key]
+		if !ok || rec.ResolvedAt != nil {
+			continue
+		}
+		t := resolved
+		rec.ResolvedAt = &t
 		s.digestDeliveries[key] = rec
 	}
 	return nil

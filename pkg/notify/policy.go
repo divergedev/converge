@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -25,6 +26,13 @@ const (
 	SinkTypeTeams = "teams"
 	// SinkTypeForgeIssue upserts a deterministic tracking issue via converge.IssueUpserter.
 	SinkTypeForgeIssue = "forge_issue"
+	// SinkTypeGoAlert delivers deduplicated create/close alerts to a GoAlert Generic API endpoint.
+	SinkTypeGoAlert = "goalert"
+
+	// GranularityBatch emits one aggregated alert per (sink, team).
+	GranularityBatch = "batch"
+	// GranularityPerItem emits one deduplicated alert per (repoPath, changeID).
+	GranularityPerItem = "per_item"
 
 	// RouteModeImmediate dispatches matching escalations immediately when they occur.
 	RouteModeImmediate = "immediate"
@@ -58,26 +66,32 @@ type SinkConfig struct {
 	HMACSecretEnv         string   `yaml:"hmac_secret_env,omitempty" json:"hmacSecretEnv,omitempty"`
 	RepoPath              string   `yaml:"repo_path,omitempty" json:"repoPath,omitempty"`
 	Labels                []string `yaml:"labels,omitempty" json:"labels,omitempty"`
+	Granularity           string   `yaml:"granularity,omitempty" json:"granularity,omitempty"`
 	AllowInsecureLoopback bool     `yaml:"allow_insecure_loopback,omitempty" json:"allowInsecureLoopback,omitempty"`
+	AllowClusterLocalHTTP bool     `yaml:"allow_cluster_local_http,omitempty" json:"allowClusterLocalHttp,omitempty"`
 }
 
 // NotificationRoute matches escalated runs and routes them to one or more sinks.
 type NotificationRoute struct {
-	Match        RouteMatch        `yaml:"match" json:"match"`
-	Mode         string            `yaml:"mode" json:"mode"`
-	RouteTo      string            `yaml:"route_to,omitempty" json:"routeTo,omitempty"`
-	RouteBy      string            `yaml:"route_by,omitempty" json:"routeBy,omitempty"`
-	TeamSinks    map[string]string `yaml:"team_sinks,omitempty" json:"teamSinks,omitempty"`
-	FallbackSink string            `yaml:"fallback_sink,omitempty" json:"fallbackSink,omitempty"`
+	Match          RouteMatch        `yaml:"match" json:"match"`
+	Mode           string            `yaml:"mode" json:"mode"`
+	SLARemindAfter string            `yaml:"sla_remind_after,omitempty" json:"slaRemindAfter,omitempty"`
+	RouteTo        string            `yaml:"route_to,omitempty" json:"routeTo,omitempty"`
+	RouteBy        string            `yaml:"route_by,omitempty" json:"routeBy,omitempty"`
+	TeamSinks      map[string]string `yaml:"team_sinks,omitempty" json:"teamSinks,omitempty"`
+	FallbackSink   string            `yaml:"fallback_sink,omitempty" json:"fallbackSink,omitempty"`
 }
 
 // RouteMatch specifies predicates for a NotificationRoute (empty fields match any value).
 type RouteMatch struct {
-	Origin       string   `yaml:"origin,omitempty" json:"origin,omitempty"`
-	Priorities   []string `yaml:"priorities,omitempty" json:"priorities,omitempty"`
-	Outcomes     []string `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
-	ReasonCodes  []string `yaml:"reason_codes,omitempty" json:"reasonCodes,omitempty"`
-	FaultDomains []string `yaml:"fault_domains,omitempty" json:"faultDomains,omitempty"`
+	Origin         string   `yaml:"origin,omitempty" json:"origin,omitempty"`
+	Priorities     []string `yaml:"priorities,omitempty" json:"priorities,omitempty"`
+	Outcomes       []string `yaml:"outcomes,omitempty" json:"outcomes,omitempty"`
+	ReasonCodes    []string `yaml:"reason_codes,omitempty" json:"reasonCodes,omitempty"`
+	FaultDomains   []string `yaml:"fault_domains,omitempty" json:"faultDomains,omitempty"`
+	SLABreached    *bool    `yaml:"sla_breached,omitempty" json:"slaBreached,omitempty"`
+	ProofsVerified *bool    `yaml:"proofs_verified,omitempty" json:"proofsVerified,omitempty"`
+	RepoPatterns   []string `yaml:"repo_patterns,omitempty" json:"repoPatterns,omitempty"`
 }
 
 // LoadNotificationPolicy reads, parses, and validates a NotificationPolicy YAML file.
@@ -143,7 +157,21 @@ func (p *NotificationPolicy) Validate() error {
 				return fmt.Errorf("notify: sink %q requires url or url_env", name)
 			}
 			if rawURL := strings.TrimSpace(sink.URL); rawURL != "" {
-				if err := validateSinkURL(rawURL, sink.AllowInsecureLoopback); err != nil {
+				if err := validateSinkURL(rawURL, sink.AllowInsecureLoopback, sink.AllowClusterLocalHTTP); err != nil {
+					return fmt.Errorf("notify: sink %q: %w", name, err)
+				}
+			}
+		case SinkTypeGoAlert:
+			if strings.TrimSpace(sink.URL) == "" && strings.TrimSpace(sink.URLEnv) == "" {
+				return fmt.Errorf("notify: sink %q requires url or url_env", name)
+			}
+			switch strings.ToLower(strings.TrimSpace(sink.Granularity)) {
+			case "", GranularityBatch, GranularityPerItem:
+			default:
+				return fmt.Errorf("notify: sink %q has unsupported granularity %q (expected %q or %q)", name, sink.Granularity, GranularityBatch, GranularityPerItem)
+			}
+			if rawURL := strings.TrimSpace(sink.URL); rawURL != "" {
+				if err := validateSinkURL(rawURL, sink.AllowInsecureLoopback, sink.AllowClusterLocalHTTP); err != nil {
 					return fmt.Errorf("notify: sink %q: %w", name, err)
 				}
 			}
@@ -156,6 +184,14 @@ func (p *NotificationPolicy) Validate() error {
 		}
 	}
 	for i, route := range p.Routes {
+		if _, err := route.SLADuration(); err != nil {
+			return fmt.Errorf("notify: route[%d]: %w", i, err)
+		}
+		for _, pat := range route.Match.RepoPatterns {
+			if _, err := path.Match(strings.TrimSpace(pat), "org/repo"); err != nil {
+				return fmt.Errorf("notify: route[%d] invalid repo_pattern %q: %w", i, pat, err)
+			}
+		}
 		mode := strings.ToLower(strings.TrimSpace(route.Mode))
 		switch mode {
 		case RouteModeSilent:
@@ -166,7 +202,7 @@ func (p *NotificationPolicy) Validate() error {
 		}
 		for _, fd := range route.Match.FaultDomains {
 			switch strings.ToLower(strings.TrimSpace(fd)) {
-			case string(FaultDomainSecurity), string(FaultDomainGovernance), string(FaultDomainSystemic), string(FaultDomainRepoLocal), string(FaultDomainSilent):
+			case string(FaultDomainSecurity), string(FaultDomainGovernance), string(FaultDomainHumanGate), string(FaultDomainSystemic), string(FaultDomainRepoLocal), string(FaultDomainSilent):
 			default:
 				return fmt.Errorf("notify: route[%d] has unsupported fault_domain %q", i, fd)
 			}
@@ -214,7 +250,20 @@ func (p NotificationPolicy) SLADuration() (time.Duration, error) {
 	return d, nil
 }
 
-func validateSinkURL(rawURL string, allowLoopback bool) error {
+// SLADuration parses the route's optional SLA override, returning 0 when unset.
+func (r NotificationRoute) SLADuration() (time.Duration, error) {
+	raw := strings.TrimSpace(r.SLARemindAfter)
+	if raw == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("invalid sla_remind_after %q", r.SLARemindAfter)
+	}
+	return d, nil
+}
+
+func validateSinkURL(rawURL string, allowLoopback, allowClusterLocal bool) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Host == "" {
 		return fmt.Errorf("invalid webhook URL %q", rawURL)
@@ -223,13 +272,30 @@ func validateSinkURL(rawURL string, allowLoopback bool) error {
 	case "https":
 		return nil
 	case "http":
-		if allowLoopback && isLoopbackHost(u.Hostname()) {
+		host := u.Hostname()
+		if allowLoopback && isLoopbackHost(host) {
+			return nil
+		}
+		if allowClusterLocal && isClusterLocalHost(host) {
 			return nil
 		}
 		return errors.New("webhook URL must use https")
 	default:
 		return fmt.Errorf("unsupported webhook scheme %q", u.Scheme)
 	}
+}
+
+func isClusterLocalHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	const suffix = ".svc.cluster.local"
+	if !strings.HasSuffix(h, suffix) {
+		return false
+	}
+	prefix := strings.TrimSuffix(h, suffix)
+	if prefix == "" || strings.HasPrefix(prefix, ".") || strings.HasSuffix(prefix, ".") || strings.ContainsAny(prefix, " \t/") {
+		return false
+	}
+	return true
 }
 
 func isLoopbackHost(host string) bool {

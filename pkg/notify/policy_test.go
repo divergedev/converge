@@ -76,3 +76,103 @@ routes:
 		t.Fatal("expected error for unknown sink reference")
 	}
 }
+
+func TestParseNotificationPolicy_GoAlertAndHumanGate(t *testing.T) {
+	valid := `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: NotificationPolicy
+default_team: platform
+sla_remind_after: 168h
+sinks:
+  queue:
+    type: goalert
+    url: http://goalert.goalert.svc.cluster.local:8081/api/v2/generic/incoming?token=test
+    allow_cluster_local_http: true
+    granularity: batch
+  oncall:
+    type: goalert
+    url_env: GOALERT_ONCALL_URL
+    allow_cluster_local_http: true
+    granularity: per_item
+routes:
+  - match:
+      origin: external
+      fault_domains: [human_gate]
+      repo_patterns: ["org/infra/*"]
+      sla_breached: true
+      proofs_verified: true
+    mode: digest
+    sla_remind_after: 24h
+    route_to: queue
+  - match:
+      origin: external
+      priorities: [PRIORITY_P0_SECURITY]
+    mode: immediate
+    route_to: oncall
+`
+	if _, err := ParseNotificationPolicy([]byte(valid)); err != nil {
+		t.Fatalf("expected valid GoAlert policy, got error: %v", err)
+	}
+
+	// Reject http://*.svc.cluster.local without allow_cluster_local_http.
+	noFlag := `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: NotificationPolicy
+sinks:
+  queue:
+    type: goalert
+    url: http://goalert.goalert.svc.cluster.local:8081/api/v2/generic/incoming
+routes: []
+`
+	if _, err := ParseNotificationPolicy([]byte(noFlag)); err == nil {
+		t.Fatal("expected error when allow_cluster_local_http is false")
+	}
+
+	// Reject arbitrary http:// host even when allow_cluster_local_http is true.
+	extHTTP := `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: NotificationPolicy
+sinks:
+  queue:
+    type: goalert
+    url: http://oncall.example.com/api/v2/generic/incoming
+    allow_cluster_local_http: true
+routes: []
+`
+	if _, err := ParseNotificationPolicy([]byte(extHTTP)); err == nil {
+		t.Fatal("expected error for external plain http URL")
+	}
+
+	// Reject invalid granularity.
+	badGran := `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: NotificationPolicy
+sinks:
+  queue:
+    type: goalert
+    url_env: GOALERT_URL
+    granularity: invalid
+routes: []
+`
+	if _, err := ParseNotificationPolicy([]byte(badGran)); err == nil {
+		t.Fatal("expected error for invalid granularity")
+	}
+
+	// Reject invalid route sla_remind_after.
+	badSLA := `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: NotificationPolicy
+sinks:
+  queue:
+    type: goalert
+    url_env: GOALERT_URL
+routes:
+  - match: { fault_domains: [human_gate] }
+    mode: digest
+    sla_remind_after: not-a-duration
+    route_to: queue
+`
+	if _, err := ParseNotificationPolicy([]byte(badSLA)); err == nil {
+		t.Fatal("expected error for invalid route sla_remind_after")
+	}
+}

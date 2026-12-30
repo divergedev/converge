@@ -87,6 +87,7 @@ type RepoPolicy struct {
 	ArchiveMode                   string // "" | "linear" | "explore_then_refine" | "criterion_repair"
 	MaxParallelBuilders           int
 	AllowExternalAutoMerge        bool
+	AllowExternalVerifyOnly       bool
 	ExternalShadowMode            bool
 	AllowedExternalAuthors        []ExternalAuthorRule
 	RequiredCriteria              []string
@@ -95,11 +96,17 @@ type RepoPolicy struct {
 	ExternalEscalationLabelPrefix string
 }
 
+// NormalizedReasonHumanMergeReady is the low-cardinality escalation reason emitted when
+// all proofs, CI checks, and review gates passed and only a human approval/merge remains.
+const NormalizedReasonHumanMergeReady = "human_merge_ready"
+
 // NormalizeEscalationReason maps arbitrary reason codes into a bounded low-cardinality
 // token safe for Prometheus metric labels and routing rules.
 func NormalizeEscalationReason(reasonCode string) string {
 	r := strings.ToLower(strings.TrimSpace(reasonCode))
 	switch {
+	case r == NormalizedReasonHumanMergeReady || strings.HasPrefix(r, NormalizedReasonHumanMergeReady+":"):
+		return NormalizedReasonHumanMergeReady
 	case r == "ci_failed" || r == "ci_failed_human_takeover":
 		return "ci_failed"
 	case r == "ci_timeout":
@@ -139,6 +146,8 @@ func EscalationReasonLabel(prefix, reasonCode string) string {
 		return ""
 	}
 	switch NormalizeEscalationReason(reasonCode) {
+	case NormalizedReasonHumanMergeReady:
+		return p + "human-merge-ready"
 	case "ci_failed":
 		return p + "ci-failed"
 	case "ci_timeout":
@@ -167,6 +176,31 @@ func EscalationReasonLabel(prefix, reasonCode string) string {
 		return p + "deferred"
 	default:
 		return p + "escalated"
+	}
+}
+
+// IsHumanGateReason reports whether reasonCode represents a policy or forge human-approval
+// gate rather than a CI, proof, or rebase failure. Returns false when proofsVerified is false.
+func IsHumanGateReason(reasonCode string, proofsVerified bool) bool {
+	if !proofsVerified {
+		return false
+	}
+	r := strings.ToLower(strings.TrimSpace(reasonCode))
+	if r == NormalizedReasonHumanMergeReady || strings.HasPrefix(r, NormalizedReasonHumanMergeReady+":") {
+		return true
+	}
+	switch r {
+	case "not_mergeable:not_approved",
+		"human_review_required",
+		"high_assurance_excluded",
+		"touched_protected_paths",
+		"auto_merge_disabled_by_policy",
+		"effective_tier_not_tier0",
+		"verify_only_policy",
+		"shadow_would_auto_merge":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -369,6 +403,51 @@ type MergeDecision struct {
 	Reason  string
 }
 
+// EvaluateProofsVerified checks whether all deterministic proof, review, confidence,
+// and SHA-alignment preconditions pass independently of merge-policy gates (such as
+// HighAssuranceExcluded, AllowExternalAutoMerge, or main branch drift).
+func EvaluateProofsVerified(in AutoMergeInput) bool {
+	if in.Policy.MinConfidence <= 0 {
+		return false
+	}
+	if len(in.Proof.Results) == 0 {
+		return false
+	}
+	proven := make(map[string]struct{}, len(in.Proof.Results))
+	for _, r := range in.Proof.Results {
+		if r.Status != ProofProven {
+			return false
+		}
+		proven[strings.TrimSpace(r.CriterionID)] = struct{}{}
+	}
+	if !hasAllRequiredCriteria(proven, in.Policy.RequiredCriteria) {
+		return false
+	}
+	if in.Proof.Origin == OriginExternal && !hasAllRequiredCriteria(proven, in.Policy.ExternalRequiredCriteria) {
+		return false
+	}
+	if in.Review.Verdict != VerdictApproved {
+		return false
+	}
+	if in.Review.AuthorActor != "" && in.Review.AuthorActor == in.Review.ApproverActor {
+		return false
+	}
+	if in.Review.TruncatedDiff {
+		return false
+	}
+	if in.Review.MergeConfidence < in.Policy.MinConfidence {
+		return false
+	}
+	if in.Proof.HeadSHA == "" ||
+		in.Proof.HeadSHA != in.LiveChange.ChangeHeadSHA ||
+		in.Proof.HeadSHA != in.LiveChange.CISourceSHA ||
+		in.Proof.HeadSHA != in.Proof.CISourceSHA ||
+		in.Proof.HeadSHA != in.Review.ApprovedSHA {
+		return false
+	}
+	return true
+}
+
 // EvaluateAutoMerge enforces the formal auto-merge safety fence proven in
 // specs/tla/FactoryControlPlane.tla. Every check must pass on live VCS state
 // immediately prior to an atomic SHA-pinned merge.
@@ -393,6 +472,9 @@ func EvaluateAutoMerge(in AutoMergeInput) MergeDecision {
 			return MergeDecision{Reason: "external_llm_repaired_requires_human_review"}
 		}
 		if !in.Policy.AllowExternalAutoMerge {
+			if in.Policy.AllowExternalVerifyOnly {
+				return MergeDecision{Reason: "verify_only_policy"}
+			}
 			return MergeDecision{Reason: "external_auto_merge_disabled"}
 		}
 		if in.Policy.ExternalShadowMode {

@@ -201,6 +201,37 @@ func TestRouter_GitLabApprovedParsesAuthorUsernameAndZeroConfidence(t *testing.T
 	}
 }
 
+func TestRouter_GitLabMergeAndCloseInvokeOnChangeTerminated(t *testing.T) {
+	sig := &stubSignaler{}
+	var events []string
+	r := NewRouter(RouterConfig{
+		GitLabSecret: "gl-token",
+		Signaler:     sig,
+		Resolver:     stubResolver{},
+		OnChangeTerminated: func(_ context.Context, repoPath, changeID, action string) error {
+			events = append(events, repoPath+"!"+changeID+":"+action)
+			return nil
+		},
+	})
+
+	for _, action := range []string{"merge", "close"} {
+		payload := []byte(`{"object_kind":"merge_request","project":{"path_with_namespace":"org/infra"},"user":{"username":"alice"},"object_attributes":{"iid":42,"action":"` + action + `","author_id":1,"last_commit":{"id":"abc"}}}`)
+		req := httptest.NewRequest(http.MethodPost, "/webhooks/gitlab", bytes.NewReader(payload))
+		req.Header.Set("X-Gitlab-Token", "gl-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 for gitlab %s without active workflow, got %d (%s)", action, rec.Code, rec.Body.String())
+		}
+	}
+	if len(events) != 2 || events[0] != "org/infra!42:merge" || events[1] != "org/infra!42:close" {
+		t.Fatalf("unexpected OnChangeTerminated events: %+v", events)
+	}
+	if len(sig.signals) != 0 {
+		t.Fatalf("expected 0 workflow signals when resolver returned error, got %+v", sig.signals)
+	}
+}
+
 func TestRouter_GitHubPullRequestReviewPreservesConfidence(t *testing.T) {
 	sig := &stubSignaler{}
 	r := NewRouter(RouterConfig{

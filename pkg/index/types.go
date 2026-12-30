@@ -46,6 +46,7 @@ type RunRecord struct {
 	CISourceSHA           string     `json:"ciSourceSha,omitempty"`
 	CodemodOnly           bool       `json:"codemodOnly"`
 	TouchedProtectedPaths bool       `json:"touchedProtectedPaths"`
+	ProofsVerified        bool       `json:"proofsVerified,omitempty"`
 	MergeConfidence       int        `json:"mergeConfidence"`
 	SpendCentsUSD         int        `json:"spendCentsUsd"`
 	BudgetLimitCentsUSD   int        `json:"budgetLimitCentsUsd"`
@@ -291,14 +292,24 @@ type PushDeviceRecord struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
+// DigestDeliveryKey identifies a single (DataRegion, SinkKey, RepoPath, ChangeID) delivery checkpoint.
+type DigestDeliveryKey struct {
+	DataRegion string `json:"dataRegion"`
+	SinkKey    string `json:"sinkKey"`
+	RepoPath   string `json:"repoPath"`
+	ChangeID   string `json:"changeId"`
+}
+
 // DigestDeliveryRecord tracks the last escalated state delivered for one (DataRegion, SinkKey, RepoPath, ChangeID).
 type DigestDeliveryRecord struct {
-	DataRegion      string    `json:"dataRegion"`
-	SinkKey         string    `json:"sinkKey"`
-	RepoPath        string    `json:"repoPath"`
-	ChangeID        string    `json:"changeId"`
-	LastHeadSHA     string    `json:"lastHeadSha"`
-	LastReasonCode  string    `json:"lastReasonCode"`
-	FirstNotifiedAt time.Time `json:"firstNotifiedAt"`
-	LastNotifiedAt  time.Time `json:"lastNotifiedAt"`
+	DataRegion      string     `json:"dataRegion"`
+	SinkKey         string     `json:"sinkKey"`
+	RepoPath        string     `json:"repoPath"`
+	ChangeID        string     `json:"changeId"`
+	LastHeadSHA     string     `json:"lastHeadSha"`
+	LastReasonCode  string     `json:"lastReasonCode"`
+	AlertDedupKey   string     `json:"alertDedupKey,omitempty"`
+	FirstNotifiedAt time.Time  `json:"firstNotifiedAt"`
+	LastNotifiedAt  time.Time  `json:"lastNotifiedAt"`
+	ResolvedAt      *time.Time `json:"resolvedAt,omitempty"`
 }

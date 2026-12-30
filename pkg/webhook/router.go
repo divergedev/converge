@@ -35,9 +35,10 @@ type RouterConfig struct {
 	GitHubSecret   string
 	GitLabSecret   string
 	ConvergeSecret string
-	MaxBodyBytes   int64
-	Signaler       WorkflowSignaler
-	Resolver       WorkflowResolver
+	MaxBodyBytes       int64
+	Signaler           WorkflowSignaler
+	Resolver           WorkflowResolver
+	OnChangeTerminated func(ctx context.Context, repoPath, changeID, action string) error
 }
 
 // Router verifies signed webhooks from VCS providers and internal judges and routes them
@@ -315,8 +316,25 @@ func (r *Router) handleGitLab(w http.ResponseWriter, req *http.Request) {
 			http.Error(w, "invalid merge_request payload", http.StatusBadRequest)
 			return
 		}
-		wfID, err := r.resolveWorkflow(req.Context(), req, envelope.Project.PathWithNamespace, strconv.FormatInt(p.ObjectAttributes.IID, 10))
+		repoPath := envelope.Project.PathWithNamespace
+		changeID := strconv.FormatInt(p.ObjectAttributes.IID, 10)
+		action := strings.ToLower(strings.TrimSpace(p.ObjectAttributes.Action))
+		if action == "merge" {
+			if r.cfg.OnChangeTerminated != nil {
+				_ = r.cfg.OnChangeTerminated(req.Context(), repoPath, changeID, "merge")
+			}
+			writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+			return
+		}
+		if action == "close" && r.cfg.OnChangeTerminated != nil {
+			_ = r.cfg.OnChangeTerminated(req.Context(), repoPath, changeID, "close")
+		}
+		wfID, err := r.resolveWorkflow(req.Context(), req, repoPath, changeID)
 		if err != nil {
+			if action == "close" && r.cfg.OnChangeTerminated != nil {
+				writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+				return
+			}
 			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 			return
 		}
@@ -327,7 +345,7 @@ func (r *Router) handleGitLab(w http.ResponseWriter, req *http.Request) {
 		if authorActor == "" && p.ObjectAttributes.AuthorID > 0 {
 			authorActor = fmt.Sprintf("user:%d", p.ObjectAttributes.AuthorID)
 		}
-		switch p.ObjectAttributes.Action {
+		switch action {
 		case "approved":
 			sig := workflows.ReviewVerdictSignal{
 				Decision: converge.ReviewDecision{
