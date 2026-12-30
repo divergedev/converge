@@ -22,6 +22,11 @@ type RunIndex interface {
 	Close() error
 }
 
+// ActionInboxPager is an optional RunIndex extension supporting server-side inbox filtering, pagination, and summary counts.
+type ActionInboxPager interface {
+	ListActionInboxPage(ctx context.Context, scope auth.ReadScope, filter ActionInboxFilter) (ActionInboxPage, error)
+}
+
 // StreamBroker delivers live RunEvent notifications across in-process or multi-replica workers.
 type StreamBroker interface {
 	Publish(ctx context.Context, workflowID string, ev RunEvent) error

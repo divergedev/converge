@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -1522,4 +1523,249 @@ func TestScopeAllowsAndSQLite_RestrictedExplicitTenantGrant(t *testing.T) {
 	if ScopeAllows(nrScope, RunRecord{DataRegion: "us", Team: "payments", TenantID: "tenant-b", Visibility: auth.VisibilityTeamScoped}) {
 		t.Fatal("expected ScopeAllows false for ungranted tenant-b")
 	}
+}
+
+func TestActionInboxPaginationSummaryAndFiltering(t *testing.T) {
+	ctx := context.Background()
+	baseTime := time.Date(2026, 12, 29, 5, 0, 0, 0, time.UTC)
+	oldestExpected := baseTime.Add(-24 * time.Hour)
+	scope := auth.ReadScope{GlobalRead: false, ReadableTeams: []string{"platform"}, AllowedRegions: []string{"us"}}
+
+	for _, tc := range []struct {
+		name     string
+		newStore func(t *testing.T) ActionInboxPager
+		seed     func(t *testing.T, s ActionInboxPager, r RunRecord)
+	}{
+		{
+			name: "memory",
+			newStore: func(t *testing.T) ActionInboxPager {
+				return NewMemoryStore()
+			},
+			seed: func(t *testing.T, s ActionInboxPager, r RunRecord) {
+				if err := s.(*MemoryStore).UpsertRun(ctx, r); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "sqlite",
+			newStore: func(t *testing.T) ActionInboxPager {
+				s, err := NewSQLiteStore(ctx, filepath.Join(t.TempDir(), "inbox.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = s.Close() })
+				return s
+			},
+			seed: func(t *testing.T, s ActionInboxPager, r RunRecord) {
+				if err := s.(*SQLiteStore).UpsertRun(ctx, r); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tc.newStore(t)
+
+			// 55 exited external adoption ESCALATED runs (newest timestamps, with ties on UpdatedAt).
+			for i := 1; i <= 55; i++ {
+				ts := baseTime.Add(time.Duration(i/2) * time.Minute)
+				tc.seed(t, store, RunRecord{
+					WorkflowID: fmt.Sprintf("adopt-org-svc-mr-%03d", i),
+					RunID:      fmt.Sprintf("ext-%03d", i),
+					Kind:       "adopt_external_change",
+					Origin:     "external",
+					DataRegion: "us",
+					Team:       "platform",
+					RepoPath:   "org/svc",
+					Visibility: auth.VisibilityTeamScoped,
+					State:      "ESCALATED",
+					ReasonCode: "ci_failed",
+					ChangeURL:  fmt.Sprintf("https://example.com/org/svc/-/merge_requests/%d", i),
+					UpdatedAt:  ts,
+				})
+			}
+
+			// 1 older PAUSED factory run (oldest in-scope run).
+			tc.seed(t, store, RunRecord{
+				WorkflowID: "wf-factory-paused",
+				RunID:      "run-fp",
+				Kind:       "repo_task",
+				Origin:     "factory",
+				DataRegion: "us",
+				Team:       "platform",
+				RepoPath:   "org/api",
+				Visibility: auth.VisibilityTeamScoped,
+				State:      "PAUSED",
+				UpdatedAt:  oldestExpected,
+			})
+			// 1 older WAITING_APPROVAL factory run.
+			tc.seed(t, store, RunRecord{
+				WorkflowID: "wf-factory-approval",
+				RunID:      "run-fa",
+				Kind:       "repo_task",
+				Origin:     "factory",
+				DataRegion: "us",
+				Team:       "platform",
+				RepoPath:   "org/api",
+				Visibility: auth.VisibilityTeamScoped,
+				State:      "WAITING_APPROVAL",
+				WaitingOn:  "lead",
+				UpdatedAt:  baseTime.Add(-12 * time.Hour),
+			})
+			// 1 factory ESCALATED run.
+			tc.seed(t, store, RunRecord{
+				WorkflowID: "wf-factory-escalated",
+				RunID:      "run-fe",
+				Kind:       "repo_task",
+				Origin:     "factory",
+				DataRegion: "us",
+				Team:       "platform",
+				RepoPath:   "org/api",
+				Visibility: auth.VisibilityTeamScoped,
+				State:      "ESCALATED",
+				ReasonCode: "tests_failed",
+				UpdatedAt:  baseTime.Add(-6 * time.Hour),
+			})
+			// 1 live PAUSED external run (counts in both external and paused).
+			tc.seed(t, store, RunRecord{
+				WorkflowID: "adopt-org-svc-mr-900",
+				RunID:      "ext-900",
+				Kind:       "adopt_external_change",
+				Origin:     "external",
+				DataRegion: "us",
+				Team:       "platform",
+				RepoPath:   "org/svc",
+				Visibility: auth.VisibilityTeamScoped,
+				State:      "PAUSED",
+				UpdatedAt:  baseTime.Add(-2 * time.Hour),
+			})
+			// Out-of-scope run (different team + older timestamp) must NOT affect counts or OldestSince.
+			tc.seed(t, store, RunRecord{
+				WorkflowID: "wf-other-team",
+				RunID:      "run-other",
+				Kind:       "repo_task",
+				Origin:     "factory",
+				DataRegion: "us",
+				Team:       "billing",
+				RepoPath:   "org/billing",
+				Visibility: auth.VisibilityTeamScoped,
+				State:      "ESCALATED",
+				UpdatedAt:  oldestExpected.Add(-48 * time.Hour),
+			})
+
+			page, err := store.ListActionInboxPage(ctx, scope, ActionInboxFilter{Limit: 10})
+			if err != nil {
+				t.Fatalf("ListActionInboxPage(all): %v", err)
+			}
+			if len(page.Items) != 10 || page.TotalCount != 59 || page.NextPageToken != "10" {
+				t.Fatalf("unexpected all page: len=%d total=%d next=%q", len(page.Items), page.TotalCount, page.NextPageToken)
+			}
+			wantSum := ActionInboxSummary{
+				TotalCount:     59,
+				EscalatedCount: 1,
+				ApprovalsCount: 1,
+				PausedCount:    2,
+				ExternalCount:  56,
+				OldestSince:    oldestExpected,
+			}
+			if page.Summary != wantSum {
+				t.Fatalf("summary mismatch: got %+v want %+v", page.Summary, wantSum)
+			}
+
+			// Paginate through all 56 external runs with limit 25 -> 25 + 25 + 6, no duplicates.
+			seen := make(map[string]struct{})
+			var counts []int
+			token := ""
+			for {
+				p, err := store.ListActionInboxPage(ctx, scope, ActionInboxFilter{Filter: "external", Limit: 25, PageToken: token})
+				if err != nil {
+					t.Fatalf("ListActionInboxPage(external, token=%q): %v", token, err)
+				}
+				if p.TotalCount != 56 {
+					t.Fatalf("expected external TotalCount=56, got %d", p.TotalCount)
+				}
+				if p.Summary != wantSum {
+					t.Fatalf("external filter summary mismatch: got %+v want %+v", p.Summary, wantSum)
+				}
+				counts = append(counts, len(p.Items))
+				for _, it := range p.Items {
+					if _, dup := seen[it.Run.WorkflowID]; dup {
+						t.Fatalf("duplicate workflow across pages: %s", it.Run.WorkflowID)
+					}
+					seen[it.Run.WorkflowID] = struct{}{}
+					if it.Run.State == "ESCALATED" && it.RequiredAction != "review_mr" {
+						t.Fatalf("expected review_mr for escalated external %s, got %q", it.Run.WorkflowID, it.RequiredAction)
+					}
+					if it.Run.State == "PAUSED" && it.RequiredAction != "resume_or_abort" {
+						t.Fatalf("expected resume_or_abort for paused external %s, got %q", it.Run.WorkflowID, it.RequiredAction)
+					}
+				}
+				if p.NextPageToken == "" {
+					break
+				}
+				token = p.NextPageToken
+			}
+			if len(seen) != 56 || len(counts) != 3 || counts[0] != 25 || counts[1] != 25 || counts[2] != 6 {
+				t.Fatalf("unexpected external pagination: seen=%d counts=%v", len(seen), counts)
+			}
+
+			escPage, err := store.ListActionInboxPage(ctx, scope, ActionInboxFilter{Filter: "escalated", Limit: 10})
+			if err != nil {
+				t.Fatalf("ListActionInboxPage(escalated): %v", err)
+			}
+			if len(escPage.Items) != 1 || escPage.Items[0].Run.WorkflowID != "wf-factory-escalated" || escPage.Items[0].RequiredAction != "steer_or_abort" {
+				t.Fatalf("unexpected escalated page: %+v", escPage.Items)
+			}
+
+			pausedPage, err := store.ListActionInboxPage(ctx, scope, ActionInboxFilter{Filter: "paused", Limit: 10})
+			if err != nil {
+				t.Fatalf("ListActionInboxPage(paused): %v", err)
+			}
+			if len(pausedPage.Items) != 2 || pausedPage.TotalCount != 2 {
+				t.Fatalf("expected 2 paused items, got %+v", pausedPage)
+			}
+
+			appPage, err := store.ListActionInboxPage(ctx, scope, ActionInboxFilter{Filter: "approvals", Limit: 10})
+			if err != nil {
+				t.Fatalf("ListActionInboxPage(approvals): %v", err)
+			}
+			if len(appPage.Items) != 1 || appPage.Items[0].Run.WorkflowID != "wf-factory-approval" {
+				t.Fatalf("expected wf-factory-approval, got %+v", appPage.Items)
+			}
+
+			if _, err := store.ListActionInboxPage(ctx, scope, ActionInboxFilter{Filter: "bogus"}); err == nil {
+				t.Fatal("expected error for unsupported filter")
+			}
+		})
+	}
+
+	t.Run("postgres_query_builder", func(t *testing.T) {
+		sumSQL, sumArgs, pageSQL, pageArgs, norm, err := BuildPostgresListActionInboxQuery(scope, ActionInboxFilter{
+			Filter:    "external",
+			Limit:     25,
+			PageToken: "50",
+		})
+		if err != nil {
+			t.Fatalf("BuildPostgresListActionInboxQuery: %v", err)
+		}
+		if norm != "external" {
+			t.Fatalf("expected norm=external, got %q", norm)
+		}
+		if !strings.Contains(sumSQL, "MIN(updated_at)") || !strings.Contains(sumSQL, "LOWER(TRIM(origin)) = 'external'") {
+			t.Fatalf("unexpected summary SQL: %s", sumSQL)
+		}
+		if !strings.Contains(pageSQL, "ORDER BY updated_at DESC, workflow_id DESC LIMIT") || !strings.Contains(pageSQL, "OFFSET") {
+			t.Fatalf("unexpected page SQL: %s", pageSQL)
+		}
+		if len(pageArgs) != len(sumArgs)+2 {
+			t.Fatalf("expected pageArgs=%d (sumArgs+2), got %d", len(sumArgs)+2, len(pageArgs))
+		}
+		if pageArgs[len(pageArgs)-2] != 25 || pageArgs[len(pageArgs)-1] != 50 {
+			t.Fatalf("unexpected limit/offset args: %v", pageArgs[len(pageArgs)-2:])
+		}
+		if _, _, _, _, _, err := BuildPostgresListActionInboxQuery(scope, ActionInboxFilter{Filter: "unknown"}); err == nil {
+			t.Fatal("expected error for unknown postgres inbox filter")
+		}
+	})
 }

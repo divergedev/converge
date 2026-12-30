@@ -406,16 +406,47 @@ func (s *SQLiteStore) ListRuns(ctx context.Context, scope auth.ReadScope, filter
 
 // ListActionInbox returns scoped runs awaiting human action.
 func (s *SQLiteStore) ListActionInbox(ctx context.Context, scope auth.ReadScope, limit int) ([]ActionInboxItem, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	scopeWhere, args, _ := BuildRunScopeWhere(DialectSQLite, scope, 1)
-	args = append(args, limit)
-	query := "SELECT " + runSelectColumns + " FROM runs WHERE " + scopeWhere +
-		" AND UPPER(state) != 'SHADOW_EVALUATED' AND (waiting_on != '' OR UPPER(state) IN ('ESCALATED','WAITING_APPROVAL','PAUSED')) ORDER BY updated_at DESC LIMIT ?"
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	page, err := s.ListActionInboxPage(ctx, scope, ActionInboxFilter{Limit: limit})
 	if err != nil {
-		return nil, fmt.Errorf("index/sqlite: action inbox: %w", err)
+		return nil, err
+	}
+	return page.Items, nil
+}
+
+// ListActionInboxPage returns a filtered, paginated Action Inbox page plus full scoped summary counts.
+func (s *SQLiteStore) ListActionInboxPage(ctx context.Context, scope auth.ReadScope, filter ActionInboxFilter) (ActionInboxPage, error) {
+	normFilter, err := NormalizeActionInboxFilter(filter.Filter)
+	if err != nil {
+		return ActionInboxPage{}, err
+	}
+	baseWhere, filteredWhere, args, _ := BuildActionInboxWhere(DialectSQLite, scope, normFilter, 1)
+
+	var summary ActionInboxSummary
+	var oldestRaw sql.NullString
+	summarySQL := BuildActionInboxSummarySelect(baseWhere)
+	if err := s.db.QueryRowContext(ctx, summarySQL, args...).Scan(
+		&summary.TotalCount,
+		&summary.EscalatedCount,
+		&summary.ApprovalsCount,
+		&summary.PausedCount,
+		&summary.ExternalCount,
+		&oldestRaw,
+	); err != nil {
+		return ActionInboxPage{}, fmt.Errorf("index/sqlite: action inbox summary: %w", err)
+	}
+	if oldestRaw.Valid {
+		summary.OldestSince = parseSQLiteTime(oldestRaw.String)
+	}
+
+	filteredTotal := actionInboxFilterTotal(summary, normFilter)
+	limit := effectivePageSize(filter.Limit)
+	offset := parsePageOffset(filter.PageToken)
+	pageArgs := append(slices.Clone(args), limit, offset)
+	query := "SELECT " + runSelectColumns + " FROM runs WHERE " + filteredWhere +
+		" ORDER BY updated_at DESC, workflow_id DESC LIMIT ? OFFSET ?"
+	rows, err := s.db.QueryContext(ctx, query, pageArgs...)
+	if err != nil {
+		return ActionInboxPage{}, fmt.Errorf("index/sqlite: action inbox: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -423,11 +454,23 @@ func (s *SQLiteStore) ListActionInbox(ctx context.Context, scope auth.ReadScope,
 	for rows.Next() {
 		rec, err := scanSQLiteRun(rows)
 		if err != nil {
-			return nil, fmt.Errorf("index/sqlite: scan action inbox: %w", err)
+			return ActionInboxPage{}, fmt.Errorf("index/sqlite: scan action inbox: %w", err)
 		}
 		out = append(out, deriveActionInboxItem(rec))
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return ActionInboxPage{}, err
+	}
+	var nextToken string
+	if offset+len(out) < filteredTotal {
+		nextToken = strconv.Itoa(offset + len(out))
+	}
+	return ActionInboxPage{
+		Items:         out,
+		NextPageToken: nextToken,
+		TotalCount:    filteredTotal,
+		Summary:       summary,
+	}, nil
 }
 
 // GetFactorySummary aggregates scoped fleet metrics over window.

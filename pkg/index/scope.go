@@ -397,6 +397,130 @@ func effectivePageSize(n int) int {
 	return n
 }
 
+const (
+	actionInboxBaseExpr      = "UPPER(state) <> 'SHADOW_EVALUATED' AND (waiting_on <> '' OR UPPER(state) IN ('ESCALATED','WAITING_APPROVAL','PAUSED'))"
+	actionInboxExternalExpr  = "(LOWER(TRIM(origin)) = 'external' OR LOWER(TRIM(kind)) = 'adopt_external_change')"
+	actionInboxEscalatedExpr = "(UPPER(state) = 'ESCALATED' AND NOT " + actionInboxExternalExpr + ")"
+	actionInboxApprovalsExpr = "(NOT " + actionInboxExternalExpr + " AND (UPPER(state) IN ('WAITING_APPROVAL','REVIEWING') OR (waiting_on <> '' AND UPPER(state) NOT IN ('ESCALATED','PAUSED','FAILED'))))"
+	actionInboxPausedExpr    = "(UPPER(state) = 'PAUSED')"
+)
+
+// IsExternalAdoptionRun reports whether rec represents an adopted external PR/MR workflow.
+func IsExternalAdoptionRun(rec RunRecord) bool {
+	return strings.EqualFold(strings.TrimSpace(rec.Origin), "external") ||
+		strings.EqualFold(strings.TrimSpace(rec.Kind), "adopt_external_change")
+}
+
+// NormalizeActionInboxFilter validates and normalizes an Action Inbox filter string.
+func NormalizeActionInboxFilter(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all":
+		return "all", nil
+	case "escalated":
+		return "escalated", nil
+	case "approvals":
+		return "approvals", nil
+	case "paused":
+		return "paused", nil
+	case "external":
+		return "external", nil
+	default:
+		return "", fmt.Errorf("unsupported action inbox filter %q", raw)
+	}
+}
+
+// ActionInboxMatchesFilter reports whether an inbox-eligible run matches normFilter.
+func ActionInboxMatchesFilter(rec RunRecord, normFilter string) bool {
+	state := strings.ToUpper(strings.TrimSpace(rec.State))
+	isExt := IsExternalAdoptionRun(rec)
+	switch normFilter {
+	case "", "all":
+		return true
+	case "escalated":
+		return state == "ESCALATED" && !isExt
+	case "approvals":
+		if isExt {
+			return false
+		}
+		if state == "WAITING_APPROVAL" || state == "REVIEWING" {
+			return true
+		}
+		return strings.TrimSpace(rec.WaitingOn) != "" && state != "ESCALATED" && state != "PAUSED" && state != "FAILED"
+	case "paused":
+		return state == "PAUSED"
+	case "external":
+		return isExt
+	default:
+		return false
+	}
+}
+
+// AccumulateActionInboxSummary updates summary counts and OldestSince for an inbox-eligible run.
+func AccumulateActionInboxSummary(summary *ActionInboxSummary, rec RunRecord) {
+	summary.TotalCount++
+	if ActionInboxMatchesFilter(rec, "escalated") {
+		summary.EscalatedCount++
+	}
+	if ActionInboxMatchesFilter(rec, "approvals") {
+		summary.ApprovalsCount++
+	}
+	if ActionInboxMatchesFilter(rec, "paused") {
+		summary.PausedCount++
+	}
+	if ActionInboxMatchesFilter(rec, "external") {
+		summary.ExternalCount++
+	}
+	if !rec.UpdatedAt.IsZero() && (summary.OldestSince.IsZero() || rec.UpdatedAt.Before(summary.OldestSince)) {
+		summary.OldestSince = rec.UpdatedAt.UTC()
+	}
+}
+
+func actionInboxFilterTotal(summary ActionInboxSummary, normFilter string) int {
+	switch normFilter {
+	case "escalated":
+		return summary.EscalatedCount
+	case "approvals":
+		return summary.ApprovalsCount
+	case "paused":
+		return summary.PausedCount
+	case "external":
+		return summary.ExternalCount
+	default:
+		return summary.TotalCount
+	}
+}
+
+// BuildActionInboxWhere builds parameterized base and filtered WHERE clauses enforcing auth.ReadScope.
+func BuildActionInboxWhere(dialect SQLDialect, scope auth.ReadScope, normFilter string, startArg int) (baseWhere, filteredWhere string, args []any, nextArg int) {
+	scopeWhere, args, nextArg := BuildRunScopeWhere(dialect, scope, startArg)
+	baseWhere = scopeWhere + " AND " + actionInboxBaseExpr
+	switch normFilter {
+	case "escalated":
+		filteredWhere = baseWhere + " AND " + actionInboxEscalatedExpr
+	case "approvals":
+		filteredWhere = baseWhere + " AND " + actionInboxApprovalsExpr
+	case "paused":
+		filteredWhere = baseWhere + " AND " + actionInboxPausedExpr
+	case "external":
+		filteredWhere = baseWhere + " AND " + actionInboxExternalExpr
+	default:
+		filteredWhere = baseWhere
+	}
+	return baseWhere, filteredWhere, args, nextArg
+}
+
+// BuildActionInboxSummarySelect returns the aggregate SELECT statement for ActionInboxSummary.
+func BuildActionInboxSummarySelect(baseWhere string) string {
+	return "SELECT " +
+		"COUNT(*), " +
+		"COALESCE(SUM(CASE WHEN " + actionInboxEscalatedExpr + " THEN 1 ELSE 0 END), 0), " +
+		"COALESCE(SUM(CASE WHEN " + actionInboxApprovalsExpr + " THEN 1 ELSE 0 END), 0), " +
+		"COALESCE(SUM(CASE WHEN " + actionInboxPausedExpr + " THEN 1 ELSE 0 END), 0), " +
+		"COALESCE(SUM(CASE WHEN " + actionInboxExternalExpr + " THEN 1 ELSE 0 END), 0), " +
+		"MIN(updated_at) " +
+		"FROM runs WHERE " + baseWhere
+}
+
 func isActionInboxState(rec RunRecord) bool {
 	if strings.EqualFold(strings.TrimSpace(rec.State), "SHADOW_EVALUATED") {
 		return false
@@ -422,7 +546,11 @@ func deriveActionInboxItem(rec RunRecord) ActionInboxItem {
 	case "PAUSED":
 		required = "resume_or_abort"
 	case "ESCALATED":
-		required = "steer_or_abort"
+		if IsExternalAdoptionRun(rec) {
+			required = "review_mr"
+		} else {
+			required = "steer_or_abort"
+		}
 	case "FAILED":
 		required = "investigate"
 	case "REVIEWING":

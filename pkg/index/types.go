@@ -94,6 +94,31 @@ type ActionInboxItem struct {
 	Since           time.Time `json:"since"`
 }
 
+// ActionInboxFilter scopes, filters, and paginates Action Inbox queries.
+type ActionInboxFilter struct {
+	Filter    string `json:"filter,omitempty"` // "", "all", "escalated", "approvals", "paused", "external"
+	Limit     int    `json:"limit,omitempty"`
+	PageToken string `json:"pageToken,omitempty"`
+}
+
+// ActionInboxSummary aggregates full scoped inbox counts independent of pagination or active filter.
+type ActionInboxSummary struct {
+	TotalCount     int       `json:"totalCount"`
+	EscalatedCount int       `json:"escalatedCount"`
+	ApprovalsCount int       `json:"approvalsCount"`
+	PausedCount    int       `json:"pausedCount"`
+	ExternalCount  int       `json:"externalCount"`
+	OldestSince    time.Time `json:"oldestSince,omitempty"`
+}
+
+// ActionInboxPage returns a filtered, paginated Action Inbox slice plus full scoped summary counts.
+type ActionInboxPage struct {
+	Items         []ActionInboxItem  `json:"items"`
+	NextPageToken string             `json:"nextPageToken,omitempty"`
+	TotalCount    int                `json:"totalCount"`
+	Summary       ActionInboxSummary `json:"summary"`
+}
+
 // FactorySummary aggregates scoped fleet metrics over a rolling window.
 type FactorySummary struct {
 	ActiveRuns          int       `json:"activeRuns"`
