@@ -306,6 +306,10 @@ func (s *PostgresStore) ListRuns(ctx context.Context, scope auth.ReadScope, filt
 
 // BuildPostgresListActionInboxQuery builds parameterized summary and page SQL queries for ListActionInboxPage (testable offline).
 func BuildPostgresListActionInboxQuery(scope auth.ReadScope, filter ActionInboxFilter) (summarySQL string, summaryArgs []any, pageSQL string, pageArgs []any, normFilter string, err error) {
+	return buildPostgresListActionInboxQuery(scope, filter, true)
+}
+
+func buildPostgresListActionInboxQuery(scope auth.ReadScope, filter ActionInboxFilter, capPageSize bool) (summarySQL string, summaryArgs []any, pageSQL string, pageArgs []any, normFilter string, err error) {
 	normFilter, err = NormalizeActionInboxFilter(filter.Filter)
 	if err != nil {
 		return "", nil, "", nil, "", err
@@ -313,7 +317,15 @@ func BuildPostgresListActionInboxQuery(scope auth.ReadScope, filter ActionInboxF
 	baseWhere, filteredWhere, args, next := BuildActionInboxWhere(DialectPostgres, scope, normFilter, 1)
 	summarySQL = BuildActionInboxSummarySelect(baseWhere)
 	summaryArgs = slices.Clone(args)
-	limit := effectivePageSize(filter.Limit)
+	var limit int
+	if capPageSize {
+		limit = effectivePageSize(filter.Limit)
+	} else {
+		limit = filter.Limit
+		if limit <= 0 {
+			limit = 50
+		}
+	}
 	offset := parsePageOffset(filter.PageToken)
 	pageSQL = fmt.Sprintf(
 		"SELECT "+runSelectColumns+" FROM runs WHERE %s ORDER BY updated_at DESC, workflow_id DESC LIMIT %s OFFSET %s",
@@ -325,7 +337,7 @@ func BuildPostgresListActionInboxQuery(scope auth.ReadScope, filter ActionInboxF
 
 // ListActionInbox returns scoped runs currently awaiting human action.
 func (s *PostgresStore) ListActionInbox(ctx context.Context, scope auth.ReadScope, limit int) ([]ActionInboxItem, error) {
-	page, err := s.ListActionInboxPage(ctx, scope, ActionInboxFilter{Limit: limit})
+	page, err := s.listActionInboxPage(ctx, scope, ActionInboxFilter{Limit: limit}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +346,11 @@ func (s *PostgresStore) ListActionInbox(ctx context.Context, scope auth.ReadScop
 
 // ListActionInboxPage returns a filtered, paginated Action Inbox page plus full scoped summary counts.
 func (s *PostgresStore) ListActionInboxPage(ctx context.Context, scope auth.ReadScope, filter ActionInboxFilter) (ActionInboxPage, error) {
-	summarySQL, summaryArgs, pageSQL, pageArgs, normFilter, err := BuildPostgresListActionInboxQuery(scope, filter)
+	return s.listActionInboxPage(ctx, scope, filter, true)
+}
+
+func (s *PostgresStore) listActionInboxPage(ctx context.Context, scope auth.ReadScope, filter ActionInboxFilter, capPageSize bool) (ActionInboxPage, error) {
+	summarySQL, summaryArgs, pageSQL, pageArgs, normFilter, err := buildPostgresListActionInboxQuery(scope, filter, capPageSize)
 	if err != nil {
 		return ActionInboxPage{}, err
 	}

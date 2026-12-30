@@ -595,6 +595,9 @@ func (s *Server) ListActionInbox(ctx context.Context, req *connect.Request[conve
 			Summary:       pbSummary,
 		}), nil
 	}
+	if normFilter != "all" || strings.TrimSpace(req.Msg.GetPageToken()) != "" {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("action inbox filtering and pagination require ActionInboxPager support"))
+	}
 	items, err := s.cfg.RunIndex.ListActionInbox(ctx, scope, int(req.Msg.GetLimit()))
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)

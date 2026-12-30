@@ -1205,3 +1205,96 @@ func TestListActionInboxSummaryFilteringAndOrigin(t *testing.T) {
 		t.Fatalf("expected CodeInvalidArgument for invalid filter, got %v", err)
 	}
 }
+
+type legacyOnlyRunIndex struct {
+	inner index.RunIndex
+}
+
+func (l legacyOnlyRunIndex) UpsertRun(ctx context.Context, rec index.RunRecord) error {
+	return l.inner.UpsertRun(ctx, rec)
+}
+func (l legacyOnlyRunIndex) GetRun(ctx context.Context, scope auth.ReadScope, workflowID string) (index.RunRecord, error) {
+	return l.inner.GetRun(ctx, scope, workflowID)
+}
+func (l legacyOnlyRunIndex) ListRuns(ctx context.Context, scope auth.ReadScope, filter index.ListRunsFilter) (index.ListRunsPage, error) {
+	return l.inner.ListRuns(ctx, scope, filter)
+}
+func (l legacyOnlyRunIndex) ListActionInbox(ctx context.Context, scope auth.ReadScope, limit int) ([]index.ActionInboxItem, error) {
+	return l.inner.ListActionInbox(ctx, scope, limit)
+}
+func (l legacyOnlyRunIndex) GetFactorySummary(ctx context.Context, scope auth.ReadScope, window time.Duration) (index.FactorySummary, error) {
+	return l.inner.GetFactorySummary(ctx, scope, window)
+}
+func (l legacyOnlyRunIndex) AppendRunEvent(ctx context.Context, workflowID, eventType string, payload []byte) (index.RunEvent, error) {
+	return l.inner.AppendRunEvent(ctx, workflowID, eventType, payload)
+}
+func (l legacyOnlyRunIndex) ListRunEvents(ctx context.Context, scope auth.ReadScope, workflowID string, afterSeq int64, limit int) ([]index.RunEvent, error) {
+	return l.inner.ListRunEvents(ctx, scope, workflowID, afterSeq, limit)
+}
+func (l legacyOnlyRunIndex) AppendAuthzAudit(ctx context.Context, ev index.AuthzAuditEvent) error {
+	return l.inner.AppendAuthzAudit(ctx, ev)
+}
+func (l legacyOnlyRunIndex) RedactMissionContent(ctx context.Context, scope auth.ReadScope, targetID, actor, reason string) (index.RedactResult, error) {
+	return l.inner.RedactMissionContent(ctx, scope, targetID, actor, reason)
+}
+func (l legacyOnlyRunIndex) PurgeExpiredContent(ctx context.Context, now time.Time) (int64, error) {
+	return l.inner.PurgeExpiredContent(ctx, now)
+}
+func (l legacyOnlyRunIndex) Close() error {
+	return l.inner.Close()
+}
+
+func TestListActionInbox_LegacyNonPagerRejectsFilterAndPageToken(t *testing.T) {
+	ctx := context.Background()
+	store := index.NewMemoryStore()
+	t.Cleanup(func() { _ = store.Close() })
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	if err := store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-legacy-1",
+		RunID:      "r-1",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		RepoPath:   "org/api",
+		Visibility: auth.VisibilityTeamScoped,
+		State:      "WAITING_APPROVAL",
+		WaitingOn:  "lead",
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := auth.Principal{
+		ID:             "u-1",
+		Kind:           auth.PrincipalHuman,
+		Channel:        auth.ChannelWebInteractive,
+		GlobalRoles:    []string{"sre"},
+		AllowedRegions: []string{"us-central1"},
+	}
+	srv := NewServer(Config{
+		Authorizer: eng,
+		RunIndex:   legacyOnlyRunIndex{inner: store},
+		Authenticator: missionFnAuth{fn: func(_ context.Context, _ *http.Request) (auth.Principal, error) {
+			return p, nil
+		}},
+	})
+	pCtx := auth.WithPrincipal(ctx, p)
+
+	if _, err := srv.ListActionInbox(pCtx, connect.NewRequest(&convergev1.ListActionInboxRequest{Filter: "paused"})); connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("expected CodeUnimplemented for non-pager filter=paused, got %v", err)
+	}
+	if _, err := srv.ListActionInbox(pCtx, connect.NewRequest(&convergev1.ListActionInboxRequest{PageToken: "10"})); connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("expected CodeUnimplemented for non-pager page_token, got %v", err)
+	}
+	for _, filter := range []string{"", "all"} {
+		res, err := srv.ListActionInbox(pCtx, connect.NewRequest(&convergev1.ListActionInboxRequest{Filter: filter}))
+		if err != nil {
+			t.Fatalf("ListActionInbox(legacy, filter=%q): %v", filter, err)
+		}
+		if len(res.Msg.GetItems()) != 1 || res.Msg.GetItems()[0].GetRun().GetWorkflowId() != "wf-legacy-1" {
+			t.Fatalf("unexpected legacy items for filter=%q: %+v", filter, res.Msg.GetItems())
+		}
+	}
+}

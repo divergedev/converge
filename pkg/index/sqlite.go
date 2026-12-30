@@ -406,7 +406,7 @@ func (s *SQLiteStore) ListRuns(ctx context.Context, scope auth.ReadScope, filter
 
 // ListActionInbox returns scoped runs awaiting human action.
 func (s *SQLiteStore) ListActionInbox(ctx context.Context, scope auth.ReadScope, limit int) ([]ActionInboxItem, error) {
-	page, err := s.ListActionInboxPage(ctx, scope, ActionInboxFilter{Limit: limit})
+	page, err := s.listActionInboxPage(ctx, scope, ActionInboxFilter{Limit: limit}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -415,6 +415,10 @@ func (s *SQLiteStore) ListActionInbox(ctx context.Context, scope auth.ReadScope,
 
 // ListActionInboxPage returns a filtered, paginated Action Inbox page plus full scoped summary counts.
 func (s *SQLiteStore) ListActionInboxPage(ctx context.Context, scope auth.ReadScope, filter ActionInboxFilter) (ActionInboxPage, error) {
+	return s.listActionInboxPage(ctx, scope, filter, true)
+}
+
+func (s *SQLiteStore) listActionInboxPage(ctx context.Context, scope auth.ReadScope, filter ActionInboxFilter, capPageSize bool) (ActionInboxPage, error) {
 	normFilter, err := NormalizeActionInboxFilter(filter.Filter)
 	if err != nil {
 		return ActionInboxPage{}, err
@@ -439,7 +443,15 @@ func (s *SQLiteStore) ListActionInboxPage(ctx context.Context, scope auth.ReadSc
 	}
 
 	filteredTotal := actionInboxFilterTotal(summary, normFilter)
-	limit := effectivePageSize(filter.Limit)
+	var limit int
+	if capPageSize {
+		limit = effectivePageSize(filter.Limit)
+	} else {
+		limit = filter.Limit
+		if limit <= 0 {
+			limit = 50
+		}
+	}
 	offset := parsePageOffset(filter.PageToken)
 	pageArgs := append(slices.Clone(args), limit, offset)
 	query := "SELECT " + runSelectColumns + " FROM runs WHERE " + filteredWhere +

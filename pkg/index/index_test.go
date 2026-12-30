@@ -1767,5 +1767,66 @@ func TestActionInboxPaginationSummaryAndFiltering(t *testing.T) {
 		if _, _, _, _, _, err := BuildPostgresListActionInboxQuery(scope, ActionInboxFilter{Filter: "unknown"}); err == nil {
 			t.Fatal("expected error for unknown postgres inbox filter")
 		}
+		_, _, _, cappedArgs, _, err := BuildPostgresListActionInboxQuery(scope, ActionInboxFilter{Limit: 500})
+		if err != nil || cappedArgs[len(cappedArgs)-2] != 200 {
+			t.Fatalf("expected pager query limit capped at 200, got %v err=%v", cappedArgs, err)
+		}
+		_, _, _, legacyArgs, _, err := buildPostgresListActionInboxQuery(scope, ActionInboxFilter{Limit: 500}, false)
+		if err != nil || legacyArgs[len(legacyArgs)-2] != 500 {
+			t.Fatalf("expected legacy query limit preserved at 500, got %v err=%v", legacyArgs, err)
+		}
+	})
+
+	t.Run("legacy_limit_over_200_and_pager_cap", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			newStore func(t *testing.T) RunIndex
+		}{
+			{name: "memory", newStore: func(t *testing.T) RunIndex { return NewMemoryStore() }},
+			{name: "sqlite", newStore: func(t *testing.T) RunIndex {
+				s, err := NewSQLiteStore(ctx, filepath.Join(t.TempDir(), "legacy-limit.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = s.Close() })
+				return s
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				store := tc.newStore(t)
+				for i := 1; i <= 205; i++ {
+					if err := store.UpsertRun(ctx, RunRecord{
+						WorkflowID: fmt.Sprintf("wf-cap-%03d", i),
+						RunID:      fmt.Sprintf("run-cap-%03d", i),
+						Kind:       "repo_task",
+						Origin:     "factory",
+						DataRegion: "us",
+						Team:       "platform",
+						RepoPath:   "org/api",
+						Visibility: auth.VisibilityTeamScoped,
+						State:      "WAITING_APPROVAL",
+						WaitingOn:  "lead",
+						UpdatedAt:  baseTime.Add(time.Duration(i) * time.Second),
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				legacyItems, err := store.ListActionInbox(ctx, scope, 250)
+				if err != nil {
+					t.Fatalf("ListActionInbox(250): %v", err)
+				}
+				if len(legacyItems) != 205 {
+					t.Fatalf("expected legacy ListActionInbox(250) to return 205 items, got %d", len(legacyItems))
+				}
+				pager := store.(ActionInboxPager)
+				page, err := pager.ListActionInboxPage(ctx, scope, ActionInboxFilter{Limit: 250})
+				if err != nil {
+					t.Fatalf("ListActionInboxPage(250): %v", err)
+				}
+				if len(page.Items) != 200 || page.TotalCount != 205 || page.NextPageToken != "200" {
+					t.Fatalf("expected pager capped at 200/205 next=200, got len=%d total=%d next=%q", len(page.Items), page.TotalCount, page.NextPageToken)
+				}
+			})
+		}
 	})
 }

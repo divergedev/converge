@@ -156,8 +156,8 @@ func matchesFilter(rec RunRecord, f ListRunsFilter) bool {
 }
 
 // ListActionInbox returns scoped runs currently awaiting human action.
-func (s *MemoryStore) ListActionInbox(ctx context.Context, scope auth.ReadScope, limit int) ([]ActionInboxItem, error) {
-	page, err := s.ListActionInboxPage(ctx, scope, ActionInboxFilter{Limit: limit})
+func (s *MemoryStore) ListActionInbox(_ context.Context, scope auth.ReadScope, limit int) ([]ActionInboxItem, error) {
+	page, err := s.listActionInboxPage(scope, ActionInboxFilter{Limit: limit}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +166,10 @@ func (s *MemoryStore) ListActionInbox(ctx context.Context, scope auth.ReadScope,
 
 // ListActionInboxPage returns a filtered, paginated Action Inbox page plus full scoped summary counts.
 func (s *MemoryStore) ListActionInboxPage(_ context.Context, scope auth.ReadScope, filter ActionInboxFilter) (ActionInboxPage, error) {
+	return s.listActionInboxPage(scope, filter, true)
+}
+
+func (s *MemoryStore) listActionInboxPage(scope auth.ReadScope, filter ActionInboxFilter, capPageSize bool) (ActionInboxPage, error) {
 	normFilter, err := NormalizeActionInboxFilter(filter.Filter)
 	if err != nil {
 		return ActionInboxPage{}, err
@@ -194,7 +198,15 @@ func (s *MemoryStore) ListActionInboxPage(_ context.Context, scope auth.ReadScop
 	})
 
 	total := actionInboxFilterTotal(summary, normFilter)
-	limit := effectivePageSize(filter.Limit)
+	var limit int
+	if capPageSize {
+		limit = effectivePageSize(filter.Limit)
+	} else {
+		limit = filter.Limit
+		if limit <= 0 {
+			limit = 50
+		}
+	}
 	offset := parsePageOffset(filter.PageToken)
 	if offset >= len(items) {
 		return ActionInboxPage{TotalCount: total, Summary: summary}, nil
