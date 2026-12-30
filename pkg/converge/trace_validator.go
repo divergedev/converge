@@ -111,12 +111,13 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 			return fmt.Errorf("event %d (%s): illegal transition from %s (allowed: %s)", i, ev.Action, state, strings.Join(rule.from, ", "))
 		}
 		wantState := rule.to
-		if ev.Action == "ResumeRun" || ev.Action == "ResumeRunArchive" {
+		switch ev.Action {
+		case "ResumeRun", "ResumeRunArchive":
 			if pausedFrom == "" {
 				return fmt.Errorf("event %d (%s): %s without prior PauseRun", i, ev.Action, ev.Action)
 			}
 			wantState = pausedFrom
-		} else if ev.Action == "LateVerdictOverwrite" {
+		case "LateVerdictOverwrite":
 			wantState = state
 		}
 		if ev.State != wantState {

@@ -175,7 +175,7 @@ func RepoWriteLeaseWorkflow(ctx workflow.Context, in RepoWriteLeaseInput) error 
 			matchRequester := w.RequesterWorkflowID == sig.RequesterWorkflowID
 			matchAcquire := sig.AcquireID == "" || w.AcquireID == "" || sig.AcquireID == w.AcquireID
 			matchSeq := sig.WaiterSeq == 0 || w.WaiterSeq == 0 || sig.WaiterSeq == w.WaiterSeq
-			if !(matchRequester && matchAcquire && matchSeq) {
+			if !matchRequester || !matchAcquire || !matchSeq {
 				filtered = append(filtered, w)
 			}
 		}
