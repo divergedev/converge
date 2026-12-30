@@ -21,6 +21,8 @@ type LeaseWaiter struct {
 	Priority            converge.Priority `json:"priority"`
 	Purpose             string            `json:"purpose"`
 	Seq                 uint64            `json:"seq"`
+	AcquireID           string            `json:"acquireId,omitempty"`
+	WaiterSeq           uint64            `json:"waiterSeq,omitempty"`
 }
 
 // LeaseHolder records the active short-lived lease owner.
@@ -28,6 +30,8 @@ type LeaseHolder struct {
 	RequesterWorkflowID string `json:"requesterWorkflowId"`
 	Epoch               uint64 `json:"epoch"`
 	Purpose             string `json:"purpose"`
+	AcquireID           string `json:"acquireId,omitempty"`
+	WaiterSeq           uint64 `json:"waiterSeq,omitempty"`
 }
 
 // RepoWriteLeaseInput initializes or continues-as-new a RepoWriteLeaseWorkflow.
@@ -118,11 +122,15 @@ func RepoWriteLeaseWorkflow(ctx workflow.Context, in RepoWriteLeaseInput) error 
 			RequesterWorkflowID: next.RequesterWorkflowID,
 			Epoch:               state.Epoch,
 			Purpose:             next.Purpose,
+			AcquireID:           next.AcquireID,
+			WaiterSeq:           next.WaiterSeq,
 		}
 		_ = workflow.SignalExternalWorkflow(ctx, next.RequesterWorkflowID, "", SignalLeaseGranted, LeaseGrant{
-			RepoPath: state.RepoPath,
-			Epoch:    state.Epoch,
-			Purpose:  next.Purpose,
+			RepoPath:  state.RepoPath,
+			Epoch:     state.Epoch,
+			Purpose:   next.Purpose,
+			AcquireID: next.AcquireID,
+			WaiterSeq: next.WaiterSeq,
 		}).Get(ctx, nil)
 		armTTL()
 	}
@@ -146,6 +154,8 @@ func RepoWriteLeaseWorkflow(ctx workflow.Context, in RepoWriteLeaseInput) error 
 			Priority:            normalizePriority(sig.Priority),
 			Purpose:             sig.Purpose,
 			Seq:                 state.NextSeq,
+			AcquireID:           sig.AcquireID,
+			WaiterSeq:           sig.WaiterSeq,
 		})
 		grantNext()
 	}
@@ -154,7 +164,9 @@ func RepoWriteLeaseWorkflow(ctx workflow.Context, in RepoWriteLeaseInput) error 
 		eventsProcessed++
 		if state.Holder != nil &&
 			state.Holder.RequesterWorkflowID == sig.RequesterWorkflowID &&
-			(sig.Epoch == 0 || sig.Epoch == state.Holder.Epoch) {
+			(sig.Epoch == 0 || sig.Epoch == state.Holder.Epoch) &&
+			(sig.AcquireID == "" || state.Holder.AcquireID == "" || sig.AcquireID == state.Holder.AcquireID) &&
+			(sig.WaiterSeq == 0 || state.Holder.WaiterSeq == 0 || sig.WaiterSeq == state.Holder.WaiterSeq) {
 			state.Holder = nil
 			clearTTL()
 			grantNext()
@@ -162,7 +174,10 @@ func RepoWriteLeaseWorkflow(ctx workflow.Context, in RepoWriteLeaseInput) error 
 		}
 		filtered := state.Waiters[:0]
 		for _, w := range state.Waiters {
-			if w.RequesterWorkflowID != sig.RequesterWorkflowID {
+			matchRequester := w.RequesterWorkflowID == sig.RequesterWorkflowID
+			matchAcquire := sig.AcquireID == "" || w.AcquireID == "" || sig.AcquireID == w.AcquireID
+			matchSeq := sig.WaiterSeq == 0 || w.WaiterSeq == 0 || sig.WaiterSeq == w.WaiterSeq
+			if !matchRequester || !matchAcquire || !matchSeq {
 				filtered = append(filtered, w)
 			}
 		}

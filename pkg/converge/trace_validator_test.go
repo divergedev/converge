@@ -266,3 +266,100 @@ func TestValidateControlPlaneTrace_ExternalAdoption(t *testing.T) {
 		t.Fatalf("expected terminal state error after SHADOW_EVALUATED, got %v", err)
 	}
 }
+
+func TestExternalLLMRepaired_UnconditionalHumanMergeRejection(t *testing.T) {
+	in := converge.AutoMergeInput{
+		EffectiveTier: converge.AutonomyTier0Automated,
+		Policy: converge.RepoPolicy{
+			AllowAutoMerge:         true,
+			AllowLLMAutoMerge:      true,
+			AllowExternalAutoMerge: true,
+			MinConfidence:          4,
+			AllowedExternalAuthors: []converge.ExternalAuthorRule{
+				{Username: "renovate-bot", DeterministicBot: false},
+			},
+			RequiredCriteria: []string{"ci"},
+		},
+		Order: converge.WorkOrder{AllowAutoMerge: true},
+		Proof: converge.ProofBundle{
+			Origin:              converge.OriginExternal,
+			HeadSHA:             "abc123",
+			MainBaseSHA:         "main-1",
+			CISourceSHA:         "abc123",
+			CommitAuthors:       []string{"renovate-bot"},
+			ExternalLLMRepaired: true,
+			Results:             []converge.CriterionProof{{CriterionID: "ci", Status: converge.ProofProven}},
+		},
+		Review: converge.ReviewDecision{
+			Verdict:         converge.VerdictApproved,
+			ApprovedSHA:     "abc123",
+			MergeConfidence: 5,
+		},
+		LiveChange: converge.MergeState{
+			ChangeHeadSHA:   "abc123",
+			CISourceSHA:     "abc123",
+			LiveMainHeadSHA: "main-1",
+		},
+	}
+
+	dec := converge.EvaluateAutoMerge(in)
+	if dec.Allowed || dec.Reason != "external_llm_repaired_requires_human_review" {
+		t.Fatalf("expected external_llm_repaired_requires_human_review, got %+v", dec)
+	}
+	if norm, ok := converge.NormalizeAutoMergeDenialReason(dec.Reason); !ok || norm != dec.Reason {
+		t.Fatalf("expected denial reason normalized, got (%q, %v)", norm, ok)
+	}
+	expl := converge.ExplainAutoMerge(in)
+	if expl.Allowed {
+		t.Fatalf("expected ExplainAutoMerge Allowed=false, got %+v", expl)
+	}
+	found := false
+	for _, c := range expl.Checks {
+		if c.Name == "external_llm_repaired" && !c.Passed && c.ReasonCode == "external_llm_repaired_requires_human_review" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected failed external_llm_repaired check in explanation, got %+v", expl.Checks)
+	}
+}
+
+func TestValidateControlPlaneTrace_Phase2Transitions(t *testing.T) {
+	// ExternalRepair blocks auto-merge unconditionally.
+	extRepairAutoMerge := []converge.TraceEvent{
+		{Action: "AdoptExternalMR", State: "PUBLISHED"},
+		{Action: "ExternalRepair", State: "BUILDING"},
+		{Action: "FinishBuildAndTriggerCI", State: "VERIFYING"},
+		{Action: "BeginPublishMR", State: "PUBLISHING", Epoch: 1},
+		{Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 1},
+		{Action: "VerifyProofs", State: "PUBLISHED"},
+		{Action: "RecordReview", State: "PUBLISHED", Metadata: map[string]string{"verdict": "APPROVED", "verdictSeq": "1"}},
+		{Action: "BeginAutoMerge", State: "MERGING", Epoch: 2},
+	}
+	if err := converge.ValidateControlPlaneTrace(extRepairAutoMerge); err == nil || !strings.Contains(err.Error(), "ExternalRepair") {
+		t.Fatalf("expected ExternalRepair auto-merge rejection, got %v", err)
+	}
+
+	// LateVerdictOverwrite accepts stale sequence numbers without changing state, rejects non-stale.
+	staleOK := []converge.TraceEvent{
+		{Action: "AdoptExternalMR", State: "PUBLISHED"},
+		{Action: "RecordReview", State: "PUBLISHED", Metadata: map[string]string{"verdict": "APPROVED", "verdictSeq": "3"}},
+		{Action: "LateVerdictOverwrite", State: "PUBLISHED", Metadata: map[string]string{"verdictSeq": "2"}},
+	}
+	if err := converge.ValidateControlPlaneTrace(staleOK); err != nil {
+		t.Fatalf("expected stale LateVerdictOverwrite accepted, got %v", err)
+	}
+
+	// LateReviewRejectionBeforeMerge clears reviewApproved and blocks CommitAutoMerge.
+	lateReject := []converge.TraceEvent{
+		{Action: "AdoptExternalMR", State: "PUBLISHED"},
+		{Action: "VerifyProofs", State: "PUBLISHED"},
+		{Action: "RecordReview", State: "PUBLISHED", Metadata: map[string]string{"verdict": "APPROVED", "verdictSeq": "1"}},
+		{Action: "BeginAutoMerge", State: "MERGING", Epoch: 1},
+		{Action: "LateReviewRejectionBeforeMerge", State: "MERGING", Epoch: 1, Metadata: map[string]string{"verdictSeq": "2"}},
+		{Action: "CommitAutoMerge", State: "MERGED", Epoch: 1},
+	}
+	if err := converge.ValidateControlPlaneTrace(lateReject); err == nil || !strings.Contains(err.Error(), "APPROVED") {
+		t.Fatalf("expected CommitAutoMerge blocked after LateReviewRejectionBeforeMerge, got %v", err)
+	}
+}

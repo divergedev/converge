@@ -220,16 +220,28 @@ func TestDivergeAgentTaskExecutor_WarmPoolAndCodemodAirgapped(t *testing.T) {
 		Driver:  "claude",
 		Command: "claude -p 'fix'",
 	})
-	if len(claudeCR.Spec.Sandbox.SecretEnv) != 0 {
-		t.Fatalf("expected empty SecretEnv when PoolRef is set, got %+v", claudeCR.Spec.Sandbox.SecretEnv)
+	if claudeCR.Spec.Sandbox.SecretEnv["ANTHROPIC_API_KEY"] != "secret-nonce" ||
+		claudeCR.Spec.Sandbox.SecretEnv["CONVERGE_EGRESS_TOKEN"] != "secret-nonce" {
+		t.Fatalf("expected SecretEnv populated even when PoolRef is set, got %+v", claudeCR.Spec.Sandbox.SecretEnv)
+	}
+	if claudeCR.Spec.Sandbox.AutomountServiceAccountToken == nil || *claudeCR.Spec.Sandbox.AutomountServiceAccountToken {
+		t.Fatalf("expected AutomountServiceAccountToken=false, got %v", claudeCR.Spec.Sandbox.AutomountServiceAccountToken)
+	}
+	if claudeCR.Spec.Sandbox.ReadOnlyRootFilesystem == nil || !*claudeCR.Spec.Sandbox.ReadOnlyRootFilesystem {
+		t.Fatalf("expected ReadOnlyRootFilesystem=true, got %v", claudeCR.Spec.Sandbox.ReadOnlyRootFilesystem)
 	}
 	claudeEnv := map[string]string{}
 	for _, ev := range claudeCR.Spec.Sandbox.Env {
 		claudeEnv[ev.Name] = ev.Value
 	}
-	if claudeEnv["ANTHROPIC_BASE_URL"] != "http://forwarder.factory-system:8080/proxy/anthropic" ||
-		claudeEnv["ANTHROPIC_API_KEY"] != "secret-nonce" {
-		t.Fatalf("expected Anthropic proxy env on template claude run, got %+v", claudeEnv)
+	if claudeEnv["ANTHROPIC_BASE_URL"] != "http://forwarder.factory-system:8080/proxy/anthropic" {
+		t.Fatalf("expected Anthropic proxy base URL on template claude run, got %+v", claudeEnv)
+	}
+	if _, leaked := claudeEnv["ANTHROPIC_API_KEY"]; leaked {
+		t.Fatalf("expected ANTHROPIC_API_KEY omitted from plaintext Env when UseSecretEnv is enabled, got %+v", claudeEnv)
+	}
+	if claudeEnv["GOTOOLCHAIN"] != "local" {
+		t.Fatalf("expected GOTOOLCHAIN=local, got %q", claudeEnv["GOTOOLCHAIN"])
 	}
 }
 
@@ -417,6 +429,9 @@ func TestDivergeAgentTaskExecutor_WatchStreamFallbackCacheAndPreview(t *testing.
 		if len(cr.Spec.Sandbox.CacheVolumes) != 1 || cr.Spec.Sandbox.CacheVolumes[0].ClaimName != "shared-gomod-pvc" {
 			t.Fatalf("expected CacheVolumes in manifest, got %+v", cr.Spec.Sandbox.CacheVolumes)
 		}
+		if cr.Spec.Sandbox.CacheVolumes[0].ReadOnly == nil || !*cr.Spec.Sandbox.CacheVolumes[0].ReadOnly {
+			t.Fatalf("expected CacheVolumes[0].ReadOnly=true, got %+v", cr.Spec.Sandbox.CacheVolumes[0].ReadOnly)
+		}
 		if cr.Spec.Preview == nil || !cr.Spec.Preview.Enabled || cr.Spec.Preview.Port != 8080 {
 			t.Fatalf("expected Preview spec in manifest, got %+v", cr.Spec.Preview)
 		}
@@ -572,8 +587,9 @@ func TestDivergeAgentTaskExecutor_PoolRefOverride(t *testing.T) {
 	if promotedCR.Spec.Sandbox.Image != "" || promotedCR.Spec.Sandbox.RuntimeClassName != "" || promotedCR.Spec.Sandbox.EphemeralWorkspace {
 		t.Fatalf("expected inline pod fields omitted when req.PoolRef promotes to template, got %+v", promotedCR.Spec.Sandbox)
 	}
-	if len(promotedCR.Spec.Sandbox.SecretEnv) != 0 {
-		t.Fatalf("expected SecretEnv omitted when req.PoolRef promotes to template, got %+v", promotedCR.Spec.Sandbox.SecretEnv)
+	if promotedCR.Spec.Sandbox.SecretEnv["GEMINI_API_KEY"] != "secret-nonce" ||
+		promotedCR.Spec.Sandbox.SecretEnv["CONVERGE_EGRESS_TOKEN"] != "secret-nonce" {
+		t.Fatalf("expected SecretEnv populated even when req.PoolRef promotes to template, got %+v", promotedCR.Spec.Sandbox.SecretEnv)
 	}
 }
 
@@ -1173,5 +1189,30 @@ func TestDivergeAgentTaskExecutor_EvaluateTerminalStateUsesCanonicalRefs(t *test
 	}
 	if !strings.HasPrefix(resFB.PatchURI, "staging/t/cvg2.secret/") {
 		t.Fatalf("expected fallback relativeObjectKey, got %q", resFB.PatchURI)
+	}
+}
+
+func TestDivergeAgentTaskExecutor_CacheVolumeReadOnlyPreserved(t *testing.T) {
+	rw := false
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL: "https://k8s.example.invalid",
+		Image:        "ghcr.io/divergedev/agent-runner:v0.35.0",
+		CacheVolumes: []CacheVolumeConfig{
+			{Name: "writable-cache", ClaimName: "pvc-rw", MountPath: "/cache-rw", ReadOnly: &rw},
+			{Name: "default-cache", ClaimName: "pvc-ro", MountPath: "/cache-ro"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDivergeAgentTaskExecutor: %v", err)
+	}
+	cr := exec.buildManifest("at-cache", converge.SandboxRequest{RunID: "r1", BaseSHA: "sha1"})
+	if len(cr.Spec.Sandbox.CacheVolumes) != 2 {
+		t.Fatalf("expected 2 cache volumes, got %d", len(cr.Spec.Sandbox.CacheVolumes))
+	}
+	if cr.Spec.Sandbox.CacheVolumes[0].ReadOnly == nil || *cr.Spec.Sandbox.CacheVolumes[0].ReadOnly {
+		t.Fatalf("expected explicit ReadOnly=false preserved, got %+v", cr.Spec.Sandbox.CacheVolumes[0].ReadOnly)
+	}
+	if cr.Spec.Sandbox.CacheVolumes[1].ReadOnly == nil || !*cr.Spec.Sandbox.CacheVolumes[1].ReadOnly {
+		t.Fatalf("expected nil ReadOnly defaulted to true, got %+v", cr.Spec.Sandbox.CacheVolumes[1].ReadOnly)
 	}
 }

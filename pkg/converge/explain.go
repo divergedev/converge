@@ -78,6 +78,13 @@ func ExplainAutoMerge(in AutoMergeInput) AutoMergeExplanation {
 	// 6. Origin-specific author/shadow checks and LLM-edit gate.
 	if in.Proof.Origin == OriginExternal {
 		add(AutoMergeCheck{
+			Name:        "external_llm_repaired",
+			Passed:      !in.Proof.ExternalLLMRepaired,
+			ReasonCode:  reasonIfFailed(!in.Proof.ExternalLLMRepaired, "external_llm_repaired_requires_human_review"),
+			Remediation: remediationIfFailed(!in.Proof.ExternalLLMRepaired, "External MRs repaired by an LLM sandbox always require human approval and merge."),
+		})
+
+		add(AutoMergeCheck{
 			Name:        "external_auto_merge_enabled",
 			Passed:      in.Policy.AllowExternalAutoMerge,
 			ReasonCode:  reasonIfFailed(in.Policy.AllowExternalAutoMerge, "external_auto_merge_disabled"),

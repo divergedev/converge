@@ -286,8 +286,10 @@ type agentTaskManifest struct {
 			Image                  string            `json:"image,omitempty"`
 			RuntimeClassName       string            `json:"runtimeClassName,omitempty"`
 			PriorityClassName      string            `json:"priorityClassName,omitempty"`
-			EphemeralWorkspace     bool              `json:"ephemeralWorkspace,omitempty"`
-			TimeoutSeconds         int32             `json:"timeoutSeconds,omitempty"`
+			EphemeralWorkspace           bool              `json:"ephemeralWorkspace,omitempty"`
+			AutomountServiceAccountToken *bool             `json:"automountServiceAccountToken,omitempty"`
+			ReadOnlyRootFilesystem       *bool             `json:"readOnlyRootFilesystem,omitempty"`
+			TimeoutSeconds               int32             `json:"timeoutSeconds,omitempty"`
 			Env                    []envVarJSON      `json:"env,omitempty"`
 			SecretEnv              map[string]string `json:"secretEnv,omitempty"`
 			NetworkProfile         string            `json:"networkProfile,omitempty"`
@@ -679,6 +681,10 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	cr.Spec.Sandbox.Provider = e.provider
 	cr.Spec.Sandbox.PoolRef = poolRef
 	cr.Spec.Sandbox.TemplateRef = e.templateRef
+	automountSA := false
+	readOnlyRoot := true
+	cr.Spec.Sandbox.AutomountServiceAccountToken = &automountSA
+	cr.Spec.Sandbox.ReadOnlyRootFilesystem = &readOnlyRoot
 	if !usesTemplate {
 		cr.Spec.Sandbox.Image = e.image
 		cr.Spec.Sandbox.RuntimeClassName = e.runtimeClass
@@ -686,7 +692,12 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 		if len(e.cacheVolumes) > 0 {
 			vols := make([]cacheVolumeJSON, 0, len(e.cacheVolumes))
 			for _, cv := range e.cacheVolumes {
-				vols = append(vols, cacheVolumeJSON(cv))
+				v := cacheVolumeJSON(cv)
+				if v.ReadOnly == nil {
+					ro := true
+					v.ReadOnly = &ro
+				}
+				vols = append(vols, v)
 			}
 			cr.Spec.Sandbox.CacheVolumes = vols
 		}
@@ -718,6 +729,7 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 		{Name: "CONVERGE_RUN_ID", Value: req.RunID},
 		{Name: "CONVERGE_CODEMOD_ONLY", Value: fmt.Sprintf("%t", req.CodemodOnly)},
 		{Name: "DIVERGE_CODEMOD_ONLY", Value: fmt.Sprintf("%t", req.CodemodOnly)},
+		{Name: "GOTOOLCHAIN", Value: "local"},
 	}
 	if req.DispatchSeq > 0 {
 		envs = append(envs, envVarJSON{Name: "CONVERGE_DISPATCH_SEQ", Value: fmt.Sprintf("%d", req.DispatchSeq)})
@@ -779,7 +791,7 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 			)
 			secretEnv := map[string]string{}
 			setSecretOrPlainEnv := func(name, val string) {
-				if e.useSecretEnv && !usesTemplate {
+				if e.useSecretEnv {
 					secretEnv[name] = val
 					return
 				}

@@ -718,6 +718,9 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 		headSHA, err = p.Pusher.ApplyAndPush(ctx, pushReq)
 	}
 	if err != nil {
+		if errors.Is(err, ErrHumanPushConflict) {
+			return res, temporal.NewNonRetryableApplicationError(err.Error(), "HumanPushConflict", err)
+		}
 		return res, err
 	}
 	if len(cumulativePatch) > 0 {
@@ -818,13 +821,34 @@ func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPus
 	); err != nil {
 		return "", nil, fmt.Errorf("git commit: %w", err)
 	}
+	expectedHead := strings.TrimSpace(req.ExpectedHeadSHA)
+	if !req.ReplaceBranch && expectedHead != "" {
+		lsOut, lsErr := runGitOutputWithProtocol(ctx, tmpDir, authorName, authorEmail, l.HTTPAuthHeader, allowFileProtocol, "ls-remote", "origin", "refs/heads/"+normBranch)
+		if lsErr != nil {
+			return "", nil, fmt.Errorf("git ls-remote %s: %w", normBranch, lsErr)
+		}
+		if fields := strings.Fields(lsOut); len(fields) > 0 && fields[0] != "" && !strings.EqualFold(fields[0], expectedHead) {
+			return "", nil, &HumanPushConflictError{
+				Branch:      normBranch,
+				ExpectedSHA: expectedHead,
+				Cause:       fmt.Errorf("remote head is %s", fields[0]),
+			}
+		}
+	}
 	refSpec := "HEAD:refs/heads/" + normBranch
 	pushArgs := []string{"push"}
 	if req.ReplaceBranch {
-		pushArgs = append(pushArgs, fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", normBranch, strings.TrimSpace(req.ExpectedHeadSHA)))
+		pushArgs = append(pushArgs, fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", normBranch, expectedHead))
 	}
 	pushArgs = append(pushArgs, "origin", refSpec)
 	if err := runGitWithProtocol(ctx, tmpDir, nil, authorName, authorEmail, l.HTTPAuthHeader, allowFileProtocol, pushArgs...); err != nil {
+		if (req.ReplaceBranch || expectedHead != "") && isPushCASMismatch(err) {
+			return "", nil, &HumanPushConflictError{
+				Branch:      normBranch,
+				ExpectedSHA: expectedHead,
+				Cause:       err,
+			}
+		}
 		return "", nil, fmt.Errorf("git push %s: %w", refSpec, err)
 	}
 
@@ -840,6 +864,36 @@ func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPus
 		}
 	}
 	return strings.TrimSpace(out), cumulative, nil
+}
+
+// ErrHumanPushConflict is returned when a lease-protected branch push fails
+// because a human or external automation advanced the branch concurrently.
+var ErrHumanPushConflict = errors.New("human push conflict: remote branch head diverged from expected SHA")
+
+// HumanPushConflictError wraps a branch CAS mismatch so workflow callers can
+// fail fast without retrying against a human-modified branch.
+type HumanPushConflictError struct {
+	Branch      string
+	ExpectedSHA string
+	Cause       error
+}
+
+func (e *HumanPushConflictError) Error() string {
+	return fmt.Sprintf("human push conflict on branch %s (expected %s): %v", e.Branch, e.ExpectedSHA, e.Cause)
+}
+
+func (e *HumanPushConflictError) Unwrap() error {
+	return ErrHumanPushConflict
+}
+
+func isPushCASMismatch(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "stale info") ||
+		strings.Contains(msg, "non-fast-forward") ||
+		strings.Contains(msg, "fetch first")
 }
 
 func validateDiffModeHeader(line string) error {
@@ -963,7 +1017,11 @@ func runGitWithProtocol(ctx context.Context, dir string, stdin []byte, authorNam
 }
 
 func runGitOutput(ctx context.Context, dir, authorName, authorEmail, httpAuthHeader string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", safeGitArgs(false, args...)...)
+	return runGitOutputWithProtocol(ctx, dir, authorName, authorEmail, httpAuthHeader, false, args...)
+}
+
+func runGitOutputWithProtocol(ctx context.Context, dir, authorName, authorEmail, httpAuthHeader string, allowFileProtocol bool, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", safeGitArgs(allowFileProtocol, args...)...)
 	if dir != "" {
 		cmd.Dir = dir
 	}

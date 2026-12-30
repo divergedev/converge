@@ -14,13 +14,17 @@ CONSTANTS
   MaxAttempts,       \* e.g. 1 (or 2 for retry config)
   BudgetCents,       \* e.g. 50 (or 100 for retry config)
   StepCost,          \* e.g. 50
-  MaxPauses          \* e.g. 0, 1, or 2
+  MaxPauses,         \* e.g. 0, 1, or 2
+  MaxVerdictSeq      \* e.g. 1 or 2 (bounds monotonic verdictSeq for model checking)
 
 SHAs == 1..MaxSHA
 Regions == {"cell", "remote"}
 CellRegion == "cell"
 MutatingStates == {"PUBLISHING", "MERGING"}
 TerminalStates == {"MERGED", "ESCALATED", "CANCELLED"}
+VerdictValues == {"APPROVED", "CHANGES_REQUESTED", "NEEDS_HUMAN", "INCOMPLETE"}
+
+Max(a, b) == IF a >= b THEN a ELSE b
 
 VARIABLES
   runState,             \* [Runs -> {"INIT","BUILDING","VERIFYING","PUBLISHING","PUBLISHED","MERGING","ZOMBIE_MERGING","MERGED","ESCALATED","CANCELLED"}]
@@ -38,9 +42,10 @@ VARIABLES
   mrHeadSHA,            \* [Runs -> {0} \cup SHAs]
   ciSourceSHA,          \* [Runs -> {0} \cup SHAs]
   reviewSHA,            \* [Runs -> {0} \cup SHAs]
-  reviewVerdict,        \* [Runs -> {"NONE","APPROVED","CHANGES_REQUESTED"}]
+  reviewVerdict,        \* [Runs -> {"NONE","APPROVED","CHANGES_REQUESTED","NEEDS_HUMAN","INCOMPLETE"}]
   reviewConf,           \* [Runs -> {0} \cup ConfValues]
   reviewTruncated,      \* [Runs -> BOOLEAN]
+  verdictSeq,           \* [Runs -> 0..MaxVerdictSeq] (globally monotonic across retries)
   attempts,             \* [Runs -> 0..MaxAttempts]
   spend,                \* [Runs -> 0..BudgetCents]
   protectedTouch,       \* [Runs -> BOOLEAN]
@@ -54,6 +59,8 @@ VARIABLES
   pauseCount,           \* [Runs -> 0..MaxPauses]
   origin,               \* [Runs -> Origins]
   externalDeterministic,\* [Runs -> BOOLEAN]
+  externalLLMRepaired,  \* [Runs -> BOOLEAN]
+  externalMRClosed,     \* [Runs -> BOOLEAN]
   criteriaSHA,          \* [Runs -> {0} \cup SHAs]
   requiredCriteriaMet,  \* [Runs -> BOOLEAN]
   externalAuthorsValid  \* [Runs -> BOOLEAN]
@@ -61,11 +68,11 @@ VARIABLES
 vars == <<runState, runRepo, runTier, autoMergePolicyAllows, upstreamRun,
           repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
           mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
-          reviewSHA, reviewVerdict, reviewConf, reviewTruncated, attempts,
+          reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq, attempts,
           spend, protectedTouch, authorActor, approverActor, mergedBy, sandboxes,
           runRegion, repoRegion, pausedFrom, pauseCount,
-          origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-          externalAuthorsValid>>
+          origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+          criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 Terminal(r) == runState[r] \in TerminalStates
 
@@ -79,7 +86,8 @@ AutoMergeCoreEligible(r) ==
   /\ runTier[r] = 0
   /\ ~protectedTouch[r]
   /\ (IF origin[r] = "external"
-      THEN /\ externalAuthorsValid[r]
+      THEN /\ ~externalLLMRepaired[r]
+           /\ externalAuthorsValid[r]
            /\ requiredCriteriaMet[r]
            /\ criteriaSHA[r] = mrHeadSHA[r]
            /\ (externalDeterministic[r] \/ autoMergePolicyAllows[r])
@@ -118,6 +126,7 @@ Init ==
   /\ reviewVerdict = [r \in Runs |-> "NONE"]
   /\ reviewConf = [r \in Runs |-> 0]
   /\ reviewTruncated = [r \in Runs |-> FALSE]
+  /\ verdictSeq = [r \in Runs |-> 0]
   /\ attempts = [r \in Runs |-> 0]
   /\ spend = [r \in Runs |-> 0]
   /\ protectedTouch = [r \in Runs |-> FALSE]
@@ -131,6 +140,8 @@ Init ==
   /\ pauseCount = [r \in Runs |-> 0]
   /\ origin \in [Runs -> Origins]
   /\ externalDeterministic = [r \in Runs |-> FALSE]
+  /\ externalLLMRepaired = [r \in Runs |-> FALSE]
+  /\ externalMRClosed = [r \in Runs |-> FALSE]
   /\ criteriaSHA = [r \in Runs |-> 0]
   /\ requiredCriteriaMet = [r \in Runs |-> FALSE]
   /\ externalAuthorsValid = [r \in Runs |-> FALSE]
@@ -151,11 +162,11 @@ StartBuild(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
-                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq,
                  protectedTouch, authorActor, approverActor, mergedBy,
                  runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 AdoptExternalMR(r, touched, detBot, authorsOK) ==
   /\ origin[r] = "external"
@@ -180,8 +191,9 @@ AdoptExternalMR(r, touched, detBot, authorsOK) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mergedAtMainSHA, reviewSHA, reviewVerdict, reviewConf,
-                 reviewTruncated, attempts, spend, approverActor, mergedBy,
-                 runRegion, repoRegion, pausedFrom, pauseCount, origin>>
+                 reviewTruncated, verdictSeq, attempts, spend, approverActor, mergedBy,
+                 runRegion, repoRegion, pausedFrom, pauseCount, origin,
+                 externalLLMRepaired, externalMRClosed>>
 
 RecordExternalCIPass(r) ==
   /\ origin[r] = "external"
@@ -193,11 +205,11 @@ RecordExternalCIPass(r) ==
   /\ UNCHANGED <<runState, runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mrBaseSHA, mergedAtMainSHA, mrHeadSHA, reviewSHA,
-                 reviewVerdict, reviewConf, reviewTruncated, attempts, spend,
+                 reviewVerdict, reviewConf, reviewTruncated, verdictSeq, attempts, spend,
                  protectedTouch, authorActor, approverActor, mergedBy, sandboxes,
                  runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 VerifyProofs(r, met) ==
   /\ origin[r] = "external"
@@ -209,10 +221,11 @@ VerifyProofs(r, met) ==
   /\ UNCHANGED <<runState, runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
-                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq,
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 externalAuthorsValid>>
 
 RejectOutOfRegion(r) ==
   /\ runState[r] = "INIT"
@@ -221,15 +234,15 @@ RejectOutOfRegion(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
-                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, attempts,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq, attempts,
                  spend, protectedTouch, authorActor, approverActor, mergedBy,
                  sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 FinishBuildAndTriggerCI(r, touched) ==
   /\ runState[r] = "BUILDING"
-  /\ LET s == attempts[r] + 1
+  /\ LET s == Max(attempts[r] + 1, mrHeadSHA[r] + 1)
      IN /\ s \in SHAs
         /\ verifiedSHA' = [verifiedSHA EXCEPT ![r] = s]
         /\ ciSourceSHA' = [ciSourceSHA EXCEPT ![r] = s]
@@ -239,10 +252,10 @@ FinishBuildAndTriggerCI(r, touched) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mrBaseSHA, mergedAtMainSHA, mrHeadSHA, reviewSHA,
-                 reviewVerdict, reviewConf, reviewTruncated, attempts, spend,
+                 reviewVerdict, reviewConf, reviewTruncated, verdictSeq, attempts, spend,
                  authorActor, approverActor, mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 RetryBuild(r) ==
   /\ origin[r] = "factory"
@@ -259,10 +272,10 @@ RetryBuild(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mergedAtMainSHA, mrHeadSHA, reviewSHA, reviewVerdict,
-                 reviewConf, reviewTruncated, protectedTouch, authorActor,
+                 reviewConf, reviewTruncated, verdictSeq, protectedTouch, authorActor,
                  approverActor, mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 BeginPublishMR(r) ==
   /\ runState[r] = "VERIFYING"
@@ -278,10 +291,10 @@ BeginPublishMR(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  mainHeadSHA, mrBaseSHA, mergedAtMainSHA, verifiedSHA,
                  mrHeadSHA, ciSourceSHA, reviewSHA, reviewVerdict, reviewConf,
-                 reviewTruncated, attempts, spend, protectedTouch, authorActor,
+                 reviewTruncated, verdictSeq, attempts, spend, protectedTouch, authorActor,
                  approverActor, mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 CommitPublishMR(r) ==
   /\ runState[r] = "PUBLISHING"
@@ -295,11 +308,11 @@ CommitPublishMR(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseEpoch, runLeaseEpoch, mainHeadSHA, mrBaseSHA,
                  mergedAtMainSHA, verifiedSHA, ciSourceSHA, reviewSHA,
-                 reviewVerdict, reviewConf, reviewTruncated, attempts, spend,
+                 reviewVerdict, reviewConf, reviewTruncated, verdictSeq, attempts, spend,
                  protectedTouch, approverActor, mergedBy, sandboxes,
                  runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 MainBranchAdvances(p) ==
   /\ \E r \in Runs : ~Terminal(r)
@@ -308,11 +321,11 @@ MainBranchAdvances(p) ==
   /\ UNCHANGED <<runState, runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mrBaseSHA,
                  mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
-                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq,
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 ConcurrentPushInvalidatesMR(r, s) ==
   /\ runState[r] \in {"PUBLISHED", "MERGING"}
@@ -323,16 +336,19 @@ ConcurrentPushInvalidatesMR(r, s) ==
   /\ UNCHANGED <<runState, runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, ciSourceSHA,
-                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq,
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 externalAuthorsValid>>
 
 RecordReview(r, judge, verdict, conf, trunc) ==
   /\ runState[r] = "PUBLISHED"
-  /\ reviewSHA[r] # mrHeadSHA[r]
+  /\ mrHeadSHA[r] # 0
+  /\ verdictSeq[r] < MaxVerdictSeq
+  /\ (reviewSHA[r] # mrHeadSHA[r] \/ verdict # reviewVerdict[r])
   /\ judge \in Actors
-  /\ verdict \in {"APPROVED", "CHANGES_REQUESTED"}
+  /\ verdict \in VerdictValues
   /\ conf \in ConfValues
   /\ trunc \in BOOLEAN
   /\ (~trunc \/ conf <= MaxTruncatedConf) \* Clamped confidence when diff is truncated
@@ -341,13 +357,101 @@ RecordReview(r, judge, verdict, conf, trunc) ==
   /\ reviewVerdict' = [reviewVerdict EXCEPT ![r] = verdict]
   /\ reviewConf' = [reviewConf EXCEPT ![r] = conf]
   /\ reviewTruncated' = [reviewTruncated EXCEPT ![r] = trunc]
+  /\ verdictSeq' = [verdictSeq EXCEPT ![r] = @ + 1]
   /\ UNCHANGED <<runState, runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA,
                  ciSourceSHA, attempts, spend, protectedTouch, authorActor,
                  mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+
+\* Models a delayed/stale review signal with seq <= verdictSeq[r]; rejected by monotonic guard.
+LateVerdictOverwrite(r, judge, verdict, conf, trunc, seq) ==
+  /\ runState[r] \in {"PUBLISHED", "MERGING"}
+  /\ verdictSeq[r] > 0
+  /\ seq \in 1..verdictSeq[r]
+  /\ judge \in Actors
+  /\ verdict \in VerdictValues
+  /\ conf \in ConfValues
+  /\ trunc \in BOOLEAN
+  /\ (~trunc \/ conf <= MaxTruncatedConf)
+  /\ UNCHANGED vars
+
+\* Models a newer CHANGES_REQUESTED arriving while MERGING (after lease acquire, before AtomicMerge).
+LateReviewRejectionBeforeMerge(r, judge) ==
+  /\ runState[r] = "MERGING"
+  /\ mrHeadSHA[r] # 0
+  /\ verdictSeq[r] < MaxVerdictSeq
+  /\ judge \in Actors
+  /\ reviewSHA' = [reviewSHA EXCEPT ![r] = mrHeadSHA[r]]
+  /\ approverActor' = [approverActor EXCEPT ![r] = judge]
+  /\ reviewVerdict' = [reviewVerdict EXCEPT ![r] = "CHANGES_REQUESTED"]
+  /\ verdictSeq' = [verdictSeq EXCEPT ![r] = @ + 1]
+  /\ UNCHANGED <<runState, runRepo, runTier, autoMergePolicyAllows, upstreamRun,
+                 repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
+                 mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA,
+                 ciSourceSHA, reviewConf, reviewTruncated, attempts, spend,
+                 protectedTouch, authorActor, mergedBy, sandboxes, runRegion,
+                 repoRegion, pausedFrom, pauseCount, origin, externalDeterministic,
+                 externalLLMRepaired, externalMRClosed, criteriaSHA,
+                 requiredCriteriaMet, externalAuthorsValid>>
+
+RetryAfterReviewRejection(r) ==
+  /\ origin[r] = "factory"
+  /\ runState[r] = "PUBLISHED"
+  /\ reviewVerdict[r] = "CHANGES_REQUESTED"
+  /\ repoLeaseHolder[runRepo[r]] # r
+  /\ attempts[r] < MaxAttempts
+  /\ spend[r] + StepCost <= BudgetCents
+  /\ verifiedSHA[r] # 0
+  /\ reviewSHA[r] = mrHeadSHA[r]
+  /\ mrHeadSHA[r] = verifiedSHA[r]
+  /\ runState' = [runState EXCEPT ![r] = "BUILDING"]
+  /\ attempts' = [attempts EXCEPT ![r] = @ + 1]
+  /\ spend' = [spend EXCEPT ![r] = @ + StepCost]
+  /\ verifiedSHA' = [verifiedSHA EXCEPT ![r] = 0]
+  /\ ciSourceSHA' = [ciSourceSHA EXCEPT ![r] = 0]
+  /\ reviewSHA' = [reviewSHA EXCEPT ![r] = 0]
+  /\ reviewVerdict' = [reviewVerdict EXCEPT ![r] = "NONE"]
+  /\ reviewConf' = [reviewConf EXCEPT ![r] = 0]
+  /\ reviewTruncated' = [reviewTruncated EXCEPT ![r] = FALSE]
+  /\ approverActor' = [approverActor EXCEPT ![r] = "NONE"]
+  /\ mrBaseSHA' = [mrBaseSHA EXCEPT ![r] = mainHeadSHA[runRepo[r]]]
+  /\ sandboxes' = [sandboxes EXCEPT ![r] = {"builder"}]
+  /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
+                 repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
+                 mergedAtMainSHA, mrHeadSHA, verdictSeq, protectedTouch, authorActor,
+                 mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+
+ExternalRepair(r) ==
+  /\ origin[r] = "external"
+  /\ runState[r] = "PUBLISHED"
+  /\ repoLeaseHolder[runRepo[r]] # r
+  /\ attempts[r] < MaxAttempts
+  /\ spend[r] + StepCost <= BudgetCents
+  /\ runState' = [runState EXCEPT ![r] = "BUILDING"]
+  /\ externalLLMRepaired' = [externalLLMRepaired EXCEPT ![r] = TRUE]
+  /\ attempts' = [attempts EXCEPT ![r] = @ + 1]
+  /\ spend' = [spend EXCEPT ![r] = @ + StepCost]
+  /\ verifiedSHA' = [verifiedSHA EXCEPT ![r] = 0]
+  /\ ciSourceSHA' = [ciSourceSHA EXCEPT ![r] = 0]
+  /\ criteriaSHA' = [criteriaSHA EXCEPT ![r] = 0]
+  /\ requiredCriteriaMet' = [requiredCriteriaMet EXCEPT ![r] = FALSE]
+  /\ reviewSHA' = [reviewSHA EXCEPT ![r] = 0]
+  /\ reviewVerdict' = [reviewVerdict EXCEPT ![r] = "NONE"]
+  /\ reviewConf' = [reviewConf EXCEPT ![r] = 0]
+  /\ reviewTruncated' = [reviewTruncated EXCEPT ![r] = FALSE]
+  /\ approverActor' = [approverActor EXCEPT ![r] = "NONE"]
+  /\ mrBaseSHA' = [mrBaseSHA EXCEPT ![r] = mainHeadSHA[runRepo[r]]]
+  /\ sandboxes' = [sandboxes EXCEPT ![r] = {"builder"}]
+  /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
+                 repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
+                 mergedAtMainSHA, mrHeadSHA, verdictSeq, protectedTouch, authorActor,
+                 mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
+                 origin, externalDeterministic, externalMRClosed, externalAuthorsValid>>
 
 BeginAutoMerge(r) ==
   /\ runState[r] = "PUBLISHED"
@@ -363,10 +467,10 @@ BeginAutoMerge(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  mainHeadSHA, mrBaseSHA, mergedAtMainSHA, verifiedSHA,
                  mrHeadSHA, ciSourceSHA, reviewSHA, reviewVerdict, reviewConf,
-                 reviewTruncated, attempts, spend, protectedTouch, authorActor,
+                 reviewTruncated, verdictSeq, attempts, spend, protectedTouch, authorActor,
                  approverActor, mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 CommitAutoMerge(r) ==
   /\ runState[r] = "MERGING"
@@ -383,10 +487,10 @@ CommitAutoMerge(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseEpoch, runLeaseEpoch, mrBaseSHA,
                  verifiedSHA, mrHeadSHA, ciSourceSHA, reviewSHA, reviewVerdict,
-                 reviewConf, reviewTruncated, attempts, spend, protectedTouch,
+                 reviewConf, reviewTruncated, verdictSeq, attempts, spend, protectedTouch,
                  authorActor, approverActor, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 LeaseExpires(r) ==
   /\ runState[r] = "MERGING"
@@ -397,11 +501,11 @@ LeaseExpires(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseEpoch, runLeaseEpoch, mainHeadSHA, mrBaseSHA,
                  mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
-                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq,
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 ZombieCommitAutoMerge(r) ==
   /\ runState[r] = "ZOMBIE_MERGING"
@@ -415,11 +519,11 @@ ZombieCommitAutoMerge(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch,
                  mrBaseSHA, verifiedSHA, mrHeadSHA, ciSourceSHA, reviewSHA,
-                 reviewVerdict, reviewConf, reviewTruncated, attempts, spend,
+                 reviewVerdict, reviewConf, reviewTruncated, verdictSeq, attempts, spend,
                  protectedTouch, authorActor, approverActor, sandboxes,
                  runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 AbortStaleMerge(r) ==
   /\ runState[r] \in {"MERGING", "ZOMBIE_MERGING"}
@@ -431,11 +535,11 @@ AbortStaleMerge(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseEpoch, runLeaseEpoch, mainHeadSHA, mrBaseSHA,
                  mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
-                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq,
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 EscalateDraft(r) ==
   /\ runState[r] \in {"BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED"}
@@ -447,11 +551,11 @@ EscalateDraft(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseEpoch, runLeaseEpoch, mainHeadSHA, mrBaseSHA,
                  mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
-                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq,
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 CancelRun(r) ==
   /\ runState[r] \in {"INIT", "BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED", "PAUSED", "MERGING", "ZOMBIE_MERGING"}
@@ -464,11 +568,11 @@ CancelRun(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseEpoch, runLeaseEpoch, mainHeadSHA, mrBaseSHA,
                  mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
-                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq,
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, runRegion, repoRegion, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 PauseRun(r) ==
   /\ runState[r] \in {"INIT", "BUILDING", "VERIFYING", "PUBLISHED"}
@@ -482,11 +586,11 @@ PauseRun(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
-                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq,
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, runRegion, repoRegion,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 ResumeRun(r) ==
   /\ runState[r] = "PAUSED"
@@ -497,11 +601,11 @@ ResumeRun(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
-                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq,
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, runRegion, repoRegion, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 PreemptSteer(r) ==
   /\ origin[r] = "factory"
@@ -523,10 +627,10 @@ PreemptSteer(r) ==
   /\ sandboxes' = [sandboxes EXCEPT ![r] = {"builder"}]
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
-                 mergedAtMainSHA, mrHeadSHA, protectedTouch, authorActor,
+                 mergedAtMainSHA, mrHeadSHA, verdictSeq, protectedTouch, authorActor,
                  mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 PauseTimeoutCancel(r) ==
   /\ runState[r] = "PAUSED"
@@ -536,11 +640,11 @@ PauseTimeoutCancel(r) ==
   /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
-                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, verdictSeq,
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, runRegion, repoRegion, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 CancelBlockedDownstream(r) ==
   /\ runState[r] = "INIT"
@@ -550,10 +654,10 @@ CancelBlockedDownstream(r) ==
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA,
                  ciSourceSHA, reviewSHA, reviewVerdict, reviewConf,
-                 reviewTruncated, attempts, spend, protectedTouch, authorActor,
+                 reviewTruncated, verdictSeq, attempts, spend, protectedTouch, authorActor,
                  approverActor, mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 HumanMergeEscalated(r) ==
   /\ runState[r] = "ESCALATED"
@@ -566,10 +670,10 @@ HumanMergeEscalated(r) ==
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch,
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA,
                  ciSourceSHA, reviewSHA, reviewVerdict, reviewConf,
-                 reviewTruncated, attempts, spend, protectedTouch, authorActor,
+                 reviewTruncated, verdictSeq, attempts, spend, protectedTouch, authorActor,
                  approverActor, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, criteriaSHA, requiredCriteriaMet,
-                 externalAuthorsValid>>
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
 
 Done ==
   /\ \A r \in Runs : Terminal(r)
@@ -588,8 +692,14 @@ Next ==
        \/ BeginPublishMR(r)
        \/ CommitPublishMR(r)
        \/ \E s \in SHAs : ConcurrentPushInvalidatesMR(r, s)
-       \/ \E j \in Actors, v \in {"APPROVED","CHANGES_REQUESTED"},
+       \/ \E j \in Actors, v \in VerdictValues,
              c \in ConfValues, t \in BOOLEAN : RecordReview(r, j, v, c, t)
+       \/ \E j \in Actors, v \in VerdictValues,
+             c \in ConfValues, t \in BOOLEAN, q \in 1..MaxVerdictSeq :
+             LateVerdictOverwrite(r, j, v, c, t, q)
+       \/ \E j \in Actors : LateReviewRejectionBeforeMerge(r, j)
+       \/ RetryAfterReviewRejection(r)
+       \/ ExternalRepair(r)
        \/ BeginAutoMerge(r)
        \/ CommitAutoMerge(r)
        \/ LeaseExpires(r)
@@ -666,8 +776,18 @@ RegionPinned ==
     (runState[r] \notin {"INIT", "CANCELLED"} \/ sandboxes[r] # {}) =>
       (runRegion[r] = CellRegion /\ repoRegion[runRepo[r]] = CellRegion)
 
-NoSandboxOnExternalRun ==
-  \A r \in Runs : origin[r] = "external" => sandboxes[r] = {}
+ExternalSandboxOnlyDuringRepair ==
+  \A r \in Runs :
+    (origin[r] = "external" /\ sandboxes[r] # {}) =>
+      (runState[r] = "BUILDING" /\ externalLLMRepaired[r])
+
+NoAutoMergeAfterExternalRepair ==
+  \A r \in Runs :
+    (origin[r] = "external" /\ externalLLMRepaired[r] /\ runState[r] = "MERGED") =>
+      mergedBy[r] = "human"
+
+NoExternalMRClosed ==
+  \A r \in Runs : origin[r] = "external" => ~externalMRClosed[r]
 
 NoStaleExternalCriteria ==
   \A r \in Runs :
@@ -679,7 +799,10 @@ NoExternalMergeWithoutRequiredCriteria ==
     (origin[r] = "external" /\ runState[r] = "MERGED" /\ mergedBy[r] = "bot") =>
       (requiredCriteriaMet[r] /\ externalAuthorsValid[r])
 
-\* --- Liveness ---
+\* --- Liveness & Temporal Safety ---
 EventuallyTerminates ==
   \A r \in Runs : <> Terminal(r)
+
+MonotonicVerdictSeq ==
+  [][\A r \in Runs : verdictSeq'[r] >= verdictSeq[r]]_vars
 =============================================================================
