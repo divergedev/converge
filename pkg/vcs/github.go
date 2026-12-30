@@ -55,8 +55,9 @@ var (
 	_ CASRebaser                    = (*GitHubProvider)(nil)
 	_ BlobReader                    = (*GitHubProvider)(nil)
 	_ RevertCreator                 = (*GitHubProvider)(nil)
-	_ ExternalChangeLister          = (*GitHubProvider)(nil)
-	_ ExternalChangeHydrator        = (*GitHubProvider)(nil)
+	_ ExternalChangeLister        = (*GitHubProvider)(nil)
+	_ ExternalChangeHydrator      = (*GitHubProvider)(nil)
+	_ converge.ChangeStateChecker = (*GitHubProvider)(nil)
 )
 
 // NewGitHubProvider constructs a validated GitHubProvider.
@@ -153,12 +154,40 @@ func (g *GitHubProvider) GetMainHeadSHA(ctx context.Context, repoPath string) (s
 }
 
 type githubPRResp struct {
-	Head struct {
+	State  string `json:"state"`
+	Merged bool   `json:"merged"`
+	Head   struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
 	User struct {
 		Login string `json:"login"`
 	} `json:"user"`
+}
+
+// GetChangeState returns "open", "merged", or "closed" for a GitHub pull request.
+func (g *GitHubProvider) GetChangeState(ctx context.Context, repoPath, changeID string) (string, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return "", err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return "", err
+	}
+	endpoint := g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID))
+	var pr githubPRResp
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, endpoint, g.headers(), nil, &pr); err != nil {
+		return "", err
+	}
+	switch strings.ToLower(strings.TrimSpace(pr.State)) {
+	case "open":
+		return "open", nil
+	case "closed":
+		if pr.Merged {
+			return "merged", nil
+		}
+		return "closed", nil
+	default:
+		return "", fmt.Errorf("vcs/github: unexpected pull request state %q", pr.State)
+	}
 }
 
 type githubCheckSuitesResp struct {

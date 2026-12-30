@@ -373,3 +373,66 @@ func TestTemporalWorkflowResolver_CacheMissFallbackAndWarm(t *testing.T) {
 		t.Fatal("expected error for unmatched repo/change")
 	}
 }
+
+func TestRouter_TerminationErrorsReturn502AndCIFailedInvalidates(t *testing.T) {
+	sig := &stubSignaler{}
+	var ciFailed []string
+	boom := context.DeadlineExceeded
+	r := NewRouter(RouterConfig{
+		GitLabSecret: "gl-token",
+		Signaler:     sig,
+		Resolver:     stubResolver{wfID: "wf-active"},
+		OnChangeTerminated: func(_ context.Context, _, _, _ string) error {
+			return boom
+		},
+		OnCIFailed: func(_ context.Context, repoPath, changeID, headSHA, diagnostic string) error {
+			ciFailed = append(ciFailed, repoPath+"!"+changeID+":"+headSHA+":"+diagnostic)
+			return nil
+		},
+	})
+
+	// Merge failure returns 502 instead of 202.
+	mergePayload := []byte(`{"object_kind":"merge_request","project":{"path_with_namespace":"org/infra"},"user":{"username":"alice"},"object_attributes":{"iid":42,"action":"merge","author_id":1,"last_commit":{"id":"abc"}}}`)
+	reqMerge := httptest.NewRequest(http.MethodPost, "/webhooks/gitlab", bytes.NewReader(mergePayload))
+	reqMerge.Header.Set("X-Gitlab-Token", "gl-token")
+	recMerge := httptest.NewRecorder()
+	r.ServeHTTP(recMerge, reqMerge)
+	if recMerge.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 when merge termination callback fails, got %d", recMerge.Code)
+	}
+
+	// Close failure with active workflow still dispatches SignalAbort AND returns 502.
+	closePayload := []byte(`{"object_kind":"merge_request","project":{"path_with_namespace":"org/infra"},"user":{"username":"alice"},"object_attributes":{"iid":42,"action":"close","author_id":1,"last_commit":{"id":"abc"}}}`)
+	reqClose := httptest.NewRequest(http.MethodPost, "/webhooks/gitlab", bytes.NewReader(closePayload))
+	reqClose.Header.Set("X-Gitlab-Token", "gl-token")
+	recClose := httptest.NewRecorder()
+	r.ServeHTTP(recClose, reqClose)
+	if recClose.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 when close termination callback fails, got %d", recClose.Code)
+	}
+	if len(sig.signals) != 1 || sig.signals[0].signal != workflows.SignalAbort {
+		t.Fatalf("expected SignalAbort dispatched even when OnChangeTerminated fails, got %+v", sig.signals)
+	}
+
+	// Failed pipeline when no workflow resolves invokes OnCIFailed and returns 202.
+	rNoWf := NewRouter(RouterConfig{
+		GitLabSecret: "gl-token",
+		Signaler:     sig,
+		Resolver:     stubResolver{},
+		OnCIFailed: func(_ context.Context, repoPath, changeID, headSHA, diagnostic string) error {
+			ciFailed = append(ciFailed, repoPath+"!"+changeID+":"+headSHA+":"+diagnostic)
+			return nil
+		},
+	})
+	pipePayload := []byte(`{"object_kind":"pipeline","project":{"path_with_namespace":"org/infra"},"object_attributes":{"status":"failed","sha":"sha-9"},"merge_request":{"iid":42}}`)
+	reqPipe := httptest.NewRequest(http.MethodPost, "/webhooks/gitlab", bytes.NewReader(pipePayload))
+	reqPipe.Header.Set("X-Gitlab-Token", "gl-token")
+	recPipe := httptest.NewRecorder()
+	rNoWf.ServeHTTP(recPipe, reqPipe)
+	if recPipe.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for OnCIFailed invalidation, got %d (%s)", recPipe.Code, recPipe.Body.String())
+	}
+	if len(ciFailed) != 1 || ciFailed[0] != "org/infra!42:sha-9:failed" {
+		t.Fatalf("unexpected OnCIFailed calls: %+v", ciFailed)
+	}
+}

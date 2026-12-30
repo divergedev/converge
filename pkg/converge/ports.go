@@ -276,6 +276,11 @@ type ExternalChangeHydrator interface {
 	HydrateExternalChange(ctx context.Context, repoPath, changeID string) (ExternalChangeDetails, error)
 }
 
+// ChangeStateChecker inspects whether a specific PR/MR is still open, merged, or closed.
+type ChangeStateChecker interface {
+	GetChangeState(ctx context.Context, repoPath, changeID string) (string, error)
+}
+
 // ChildTaskRouter overrides the child workflow type name and optional ID prefix
 // used when orchestrators dispatch per-repository tasks.
 //

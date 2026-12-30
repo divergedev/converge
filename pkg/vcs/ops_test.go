@@ -728,3 +728,76 @@ func TestGetFileAtRef_WrapsNotFoundOnly(t *testing.T) {
 		}
 	})
 }
+
+func TestGetChangeStateAndGitHubPagination(t *testing.T) {
+	t.Run("gitlab GetChangeState", func(t *testing.T) {
+		states := map[string]string{"1": "opened", "2": "merged", "3": "closed"}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			parts := strings.Split(r.URL.Path, "/")
+			id := parts[len(parts)-1]
+			_ = json.NewEncoder(w).Encode(map[string]string{"state": states[id]})
+		}))
+		defer srv.Close()
+		gl, err := NewGitLabProvider(GitLabConfig{BaseURL: srv.URL, Token: "tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, want := range map[string]string{"1": "open", "2": "merged", "3": "closed"} {
+			got, err := gl.GetChangeState(t.Context(), "org/svc", id)
+			if err != nil || got != want {
+				t.Fatalf("GetChangeState(%s) = (%q, %v), want %q", id, got, err, want)
+			}
+		}
+	})
+
+	t.Run("github GetChangeState and paginated ListOpenExternalChanges", func(t *testing.T) {
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/search/issues":
+				page := r.URL.Query().Get("page")
+				if page == "1" {
+					w.Header().Set("Link", `<`+srv.URL+`/search/issues?page=2>; rel="next"`)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"items": []map[string]any{
+							{"number": 10, "title": "PR 10", "repository_url": srv.URL + "/repos/org/svc", "user": map[string]string{"login": "renovate"}},
+						},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"items": []map[string]any{
+						{"number": 11, "title": "PR 11", "repository_url": srv.URL + "/repos/org/svc", "user": map[string]string{"login": "renovate"}},
+					},
+				})
+			case r.URL.Path == "/repos/org/svc/pulls/1":
+				_ = json.NewEncoder(w).Encode(map[string]any{"state": "open", "merged": false})
+			case r.URL.Path == "/repos/org/svc/pulls/2":
+				_ = json.NewEncoder(w).Encode(map[string]any{"state": "closed", "merged": true})
+			case r.URL.Path == "/repos/org/svc/pulls/3":
+				_ = json.NewEncoder(w).Encode(map[string]any{"state": "closed", "merged": false})
+			case strings.HasPrefix(r.URL.Path, "/repos/org/svc/pulls/") && strings.HasSuffix(r.URL.Path, "/commits"):
+				_ = json.NewEncoder(w).Encode([]map[string]any{{"commit": map[string]any{"author": map[string]string{"email": "bot@example.com"}}}})
+			case strings.HasPrefix(r.URL.Path, "/repos/org/svc/pulls/"):
+				_ = json.NewEncoder(w).Encode(map[string]any{"head": map[string]string{"ref": "b", "sha": "s"}, "base": map[string]string{"ref": "main", "sha": "m"}})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		gh, err := NewGitHubProvider(GitHubConfig{BaseURL: srv.URL, Token: "tok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, want := range map[string]string{"1": "open", "2": "merged", "3": "closed"} {
+			got, err := gh.GetChangeState(t.Context(), "org/svc", id)
+			if err != nil || got != want {
+				t.Fatalf("GetChangeState(%s) = (%q, %v), want %q", id, got, err, want)
+			}
+		}
+		changes, err := gh.ListOpenExternalChanges(t.Context(), []string{"org"}, []string{"renovate"})
+		if err != nil || len(changes) != 2 {
+			t.Fatalf("expected 2 PRs across 2 pages, got len=%d err=%v", len(changes), err)
+		}
+	})
+}

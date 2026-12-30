@@ -43,6 +43,10 @@ func NormalizeAuditReason(reason string) string {
 		"human_commit_detected_on_bot_branch",
 		"human_handback",
 		"human_review_required",
+		"human_merge_ready",
+		"human_merge_ready:verify_only_policy",
+		"human_merge_ready:high_assurance_excluded",
+		"verify_only_policy",
 		"manual_review_required",
 		"upstream_dependency_not_merged",
 		"superseded",
@@ -115,6 +119,12 @@ func NormalizeAuditReason(reason string) string {
 		return "wave_failure_threshold_exceeded"
 	case strings.HasPrefix(lower, "human_review_wip_cap_reached"):
 		return "human_review_wip_cap_reached"
+	case strings.HasPrefix(lower, "human_merge_ready:"):
+		suffix := strings.TrimPrefix(lower, "human_merge_ready:")
+		if code, ok := converge.NormalizeAutoMergeDenialReason(suffix); ok {
+			return "human_merge_ready:" + code
+		}
+		return "human_merge_ready"
 	default:
 		return "other"
 	}

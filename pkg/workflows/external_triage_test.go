@@ -451,6 +451,12 @@ func TestExternalTriageWorkflow_VerifyOnlyHighAssuranceNoHOLAndReconcile(t *test
 	env.OnWorkflow(AdoptChangeWorkflow, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 		captured = append(captured, args.Get(1).(AdoptChangeInput))
 	}).Return(AdoptChangeResult{Outcome: "ESCALATED", Reason: converge.NormalizedReasonHumanMergeReady, ProofsVerified: true}, nil)
+	env.OnActivity(actRef.ListUnseenExternalAlertChanges, mock.Anything, mock.Anything).Return([]activities.OpenChangeRef{
+		{RepoPath: "org/empty", ChangeID: "99"},
+	}, nil)
+	env.OnActivity(actRef.CheckExternalChangesState, mock.Anything, mock.Anything).Return([]activities.ClosedChangeRef{
+		{RepoPath: "org/empty", ChangeID: "99", State: "merged"},
+	}, nil)
 	env.OnActivity(actRef.ReconcileClosedExternalAlerts, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 		reconcileCalled = true
 		reconcileReq = args.Get(1).(activities.ReconcileClosedExternalAlertsRequest)
@@ -478,7 +484,7 @@ func TestExternalTriageWorkflow_VerifyOnlyHighAssuranceNoHOLAndReconcile(t *test
 			t.Fatalf("expected VerifyOnly=true and AllowAutoMerge=false, got %+v", in)
 		}
 	}
-	if !reconcileCalled || len(reconcileReq.OpenChanges) != 2 || len(reconcileReq.ScannedRepos) != 1 || reconcileReq.ScannedRepos[0] != "org/infra" {
+	if !reconcileCalled || len(reconcileReq.ConfirmedClosed) != 1 || reconcileReq.ConfirmedClosed[0].RepoPath != "org/empty" || reconcileReq.ConfirmedClosed[0].ChangeID != "99" {
 		t.Fatalf("unexpected ReconcileClosedExternalAlerts call: called=%v req=%+v", reconcileCalled, reconcileReq)
 	}
 }

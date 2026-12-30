@@ -51,7 +51,7 @@ type AlertSink interface {
 // so rebases update the existing alert instead of opening duplicates.
 func PerItemDedupKey(region, repoPath, changeID string) string {
 	return fmt.Sprintf("converge:%s:%s!%s",
-		sanitizeMarkerToken(region),
+		encodeDedupToken(region),
 		strings.Trim(strings.TrimSpace(repoPath), "/"),
 		strings.TrimSpace(changeID),
 	)
@@ -59,13 +59,13 @@ func PerItemDedupKey(region, repoPath, changeID string) string {
 
 // BatchDedupKey returns a deterministic dedup key scoped to one (region, sink, team) batch.
 func BatchDedupKey(region, sinkKey, team string) string {
-	t := sanitizeMarkerToken(team)
+	t := encodeDedupToken(team)
 	if t == "" {
 		t = "all"
 	}
 	return fmt.Sprintf("converge:%s:batch:%s:%s",
-		sanitizeMarkerToken(region),
-		sanitizeMarkerToken(sinkKey),
+		encodeDedupToken(region),
+		encodeDedupToken(sinkKey),
 		t,
 	)
 }
@@ -622,6 +622,20 @@ func sanitizeMarkerToken(raw string) string {
 	for _, r := range s {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
 			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func encodeDedupToken(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02x", c)
 		}
 	}
 	return b.String()

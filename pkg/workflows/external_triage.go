@@ -119,7 +119,6 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 		controlFlags    activities.ControlFlags
 		controlFlagsErr error
 		openChanges     []activities.OpenChangeRef
-		scannedRepos    []string
 	)
 	getControlFlags := func() (activities.ControlFlags, error) {
 		if !checkedFlags {
@@ -170,7 +169,6 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 		}
 
 		verifyOnly := triageVerifyOnly && (policy.HighAssuranceExcluded || !policy.AllowExternalAutoMerge)
-		scannedRepos = append(scannedRepos, repo)
 		for _, item := range items {
 			openChanges = append(openChanges, activities.OpenChangeRef{
 				RepoPath: item.change.RepoPath,
@@ -368,13 +366,26 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 		var cal activities.ReconcileShadowDecisionsResult
 		_ = workflow.ExecuteActivity(shortCtx, actRef.ReconcileShadowDecisions, activities.ReconcileShadowDecisionsRequest{}).Get(ctx, &cal)
 	}
-	if triageVerifyOnly && len(scannedRepos) > 0 {
-		_ = workflow.ExecuteActivity(shortCtx, actRef.ReconcileClosedExternalAlerts, activities.ReconcileClosedExternalAlertsRequest{
-			DataRegion:   in.DataRegion,
-			OpenChanges:  openChanges,
-			ScannedRepos: scannedRepos,
-			Now:          now,
-		}).Get(shortCtx, nil)
+	if triageVerifyOnly {
+		var unseen []activities.OpenChangeRef
+		_ = workflow.ExecuteActivity(shortCtx, actRef.ListUnseenExternalAlertChanges, activities.ListUnseenAlertChangesRequest{
+			DataRegion:  in.DataRegion,
+			Groups:      in.Groups,
+			OpenChanges: openChanges,
+		}).Get(shortCtx, &unseen)
+		if len(unseen) > 0 {
+			var closed []activities.ClosedChangeRef
+			_ = workflow.ExecuteActivity(vcsCtx, actRef.CheckExternalChangesState, activities.CheckExternalChangesStateRequest{
+				Changes: unseen,
+			}).Get(vcsCtx, &closed)
+			if len(closed) > 0 {
+				_ = workflow.ExecuteActivity(shortCtx, actRef.ReconcileClosedExternalAlerts, activities.ReconcileClosedExternalAlertsRequest{
+					DataRegion:      in.DataRegion,
+					ConfirmedClosed: closed,
+					Now:             now,
+				}).Get(shortCtx, nil)
+			}
+		}
 	}
 	if recordTriageMetrics {
 		_ = workflow.ExecuteActivity(shortCtx, actRef.RecordExternalTriageMetrics, activities.RecordExternalTriageMetricsRequest{

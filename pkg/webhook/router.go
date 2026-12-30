@@ -39,6 +39,7 @@ type RouterConfig struct {
 	Signaler           WorkflowSignaler
 	Resolver           WorkflowResolver
 	OnChangeTerminated func(ctx context.Context, repoPath, changeID, action string) error
+	OnCIFailed         func(ctx context.Context, repoPath, changeID, headSHA, diagnostic string) error
 }
 
 // Router verifies signed webhooks from VCS providers and internal judges and routes them
@@ -167,6 +168,14 @@ func (r *Router) handleGitHub(w http.ResponseWriter, req *http.Request) {
 		}
 		wfID, err := r.resolveWorkflow(req.Context(), req, p.Repository.FullName, changeID)
 		if err != nil {
+			if p.CheckSuite.Conclusion != "success" && r.cfg.OnCIFailed != nil && p.Repository.FullName != "" && changeID != "" {
+				if invErr := r.cfg.OnCIFailed(req.Context(), p.Repository.FullName, changeID, p.CheckSuite.HeadSHA, p.CheckSuite.Conclusion); invErr != nil {
+					http.Error(w, "failed to process ci failure", http.StatusBadGateway)
+					return
+				}
+				writeJSON(w, http.StatusAccepted, map[string]string{"status": "invalidated"})
+				return
+			}
 			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 			return
 		}
@@ -175,6 +184,26 @@ func (r *Router) handleGitHub(w http.ResponseWriter, req *http.Request) {
 			SourceSHA:  p.CheckSuite.HeadSHA,
 			Passed:     p.CheckSuite.Conclusion == "success",
 			Diagnostic: p.CheckSuite.Conclusion,
+		}
+		if p.CheckSuite.Conclusion != "success" && r.cfg.OnCIFailed != nil && p.Repository.FullName != "" && changeID != "" {
+			if r.cfg.Signaler == nil {
+				http.Error(w, "workflow signaler not configured", http.StatusServiceUnavailable)
+				return
+			}
+			if sigErr := r.cfg.Signaler.SignalWorkflow(req.Context(), wfID, "", workflows.SignalCIResult, sig); sigErr != nil {
+				if invErr := r.cfg.OnCIFailed(req.Context(), p.Repository.FullName, changeID, p.CheckSuite.HeadSHA, p.CheckSuite.Conclusion); invErr != nil {
+					http.Error(w, "failed to signal workflow or invalidate verification", http.StatusBadGateway)
+					return
+				}
+				writeJSON(w, http.StatusAccepted, map[string]string{"status": "invalidated"})
+				return
+			}
+			writeJSON(w, http.StatusAccepted, map[string]string{
+				"status":     "dispatched",
+				"workflowId": wfID,
+				"signal":     workflows.SignalCIResult,
+			})
+			return
 		}
 		r.dispatchSignal(w, req, wfID, workflows.SignalCIResult, sig)
 
@@ -281,6 +310,14 @@ func (r *Router) handleGitLab(w http.ResponseWriter, req *http.Request) {
 		}
 		wfID, err := r.resolveWorkflow(req.Context(), req, envelope.Project.PathWithNamespace, changeID)
 		if err != nil {
+			if status == "failed" && r.cfg.OnCIFailed != nil && envelope.Project.PathWithNamespace != "" && changeID != "" {
+				if invErr := r.cfg.OnCIFailed(req.Context(), envelope.Project.PathWithNamespace, changeID, p.ObjectAttributes.SHA, status); invErr != nil {
+					http.Error(w, "failed to process ci failure", http.StatusBadGateway)
+					return
+				}
+				writeJSON(w, http.StatusAccepted, map[string]string{"status": "invalidated"})
+				return
+			}
 			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 			return
 		}
@@ -289,6 +326,26 @@ func (r *Router) handleGitLab(w http.ResponseWriter, req *http.Request) {
 			SourceSHA:  p.ObjectAttributes.SHA,
 			Passed:     status == "success",
 			Diagnostic: status,
+		}
+		if status == "failed" && r.cfg.OnCIFailed != nil && envelope.Project.PathWithNamespace != "" && changeID != "" {
+			if r.cfg.Signaler == nil {
+				http.Error(w, "workflow signaler not configured", http.StatusServiceUnavailable)
+				return
+			}
+			if sigErr := r.cfg.Signaler.SignalWorkflow(req.Context(), wfID, "", workflows.SignalCIResult, sig); sigErr != nil {
+				if invErr := r.cfg.OnCIFailed(req.Context(), envelope.Project.PathWithNamespace, changeID, p.ObjectAttributes.SHA, status); invErr != nil {
+					http.Error(w, "failed to signal workflow or invalidate verification", http.StatusBadGateway)
+					return
+				}
+				writeJSON(w, http.StatusAccepted, map[string]string{"status": "invalidated"})
+				return
+			}
+			writeJSON(w, http.StatusAccepted, map[string]string{
+				"status":     "dispatched",
+				"workflowId": wfID,
+				"signal":     workflows.SignalCIResult,
+			})
+			return
 		}
 		r.dispatchSignal(w, req, wfID, workflows.SignalCIResult, sig)
 
@@ -321,17 +378,25 @@ func (r *Router) handleGitLab(w http.ResponseWriter, req *http.Request) {
 		action := strings.ToLower(strings.TrimSpace(p.ObjectAttributes.Action))
 		if action == "merge" {
 			if r.cfg.OnChangeTerminated != nil {
-				_ = r.cfg.OnChangeTerminated(req.Context(), repoPath, changeID, "merge")
+				if err := r.cfg.OnChangeTerminated(req.Context(), repoPath, changeID, "merge"); err != nil {
+					http.Error(w, "failed to process change termination", http.StatusBadGateway)
+					return
+				}
 			}
 			writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 			return
 		}
+		var termErr error
 		if action == "close" && r.cfg.OnChangeTerminated != nil {
-			_ = r.cfg.OnChangeTerminated(req.Context(), repoPath, changeID, "close")
+			termErr = r.cfg.OnChangeTerminated(req.Context(), repoPath, changeID, "close")
 		}
 		wfID, err := r.resolveWorkflow(req.Context(), req, repoPath, changeID)
 		if err != nil {
 			if action == "close" && r.cfg.OnChangeTerminated != nil {
+				if termErr != nil {
+					http.Error(w, "failed to process change termination", http.StatusBadGateway)
+					return
+				}
 				writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 				return
 			}
@@ -375,7 +440,23 @@ func (r *Router) handleGitLab(w http.ResponseWriter, req *http.Request) {
 				Reason: "merge_request_closed",
 				Actor:  p.User.Username,
 			}
-			r.dispatchSignal(w, req, wfID, workflows.SignalAbort, sig)
+			if r.cfg.Signaler == nil {
+				http.Error(w, "workflow signaler not configured", http.StatusServiceUnavailable)
+				return
+			}
+			if err := r.cfg.Signaler.SignalWorkflow(req.Context(), wfID, "", workflows.SignalAbort, sig); err != nil {
+				http.Error(w, "failed to signal workflow", http.StatusBadGateway)
+				return
+			}
+			if termErr != nil {
+				http.Error(w, "failed to process change termination", http.StatusBadGateway)
+				return
+			}
+			writeJSON(w, http.StatusAccepted, map[string]string{
+				"status":     "dispatched",
+				"workflowId": wfID,
+				"signal":     workflows.SignalAbort,
+			})
 		default:
 			writeJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
 		}

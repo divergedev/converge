@@ -69,18 +69,36 @@ type OpenChangeRef struct {
 	ChangeID string `json:"changeId"`
 }
 
-// ReconcileClosedExternalAlertsRequest closes active external alerts for changes no longer open.
+// ClosedChangeRef identifies an external PR/MR confirmed merged or closed via live VCS check.
+type ClosedChangeRef struct {
+	RepoPath string `json:"repoPath"`
+	ChangeID string `json:"changeId"`
+	State    string `json:"state"`
+}
+
+// ListUnseenAlertChangesRequest queries active alerts or verified human-gate runs omitted from OpenChanges.
+type ListUnseenAlertChangesRequest struct {
+	DataRegion  string          `json:"dataRegion,omitempty"`
+	Groups      []string        `json:"groups,omitempty"`
+	OpenChanges []OpenChangeRef `json:"openChanges,omitempty"`
+}
+
+// ReconcileClosedExternalAlertsRequest closes active external alerts for confirmed-closed changes
+// (or omitted changes only when CompleteInventory is explicitly guaranteed).
 type ReconcileClosedExternalAlertsRequest struct {
-	DataRegion   string          `json:"dataRegion,omitempty"`
-	OpenChanges  []OpenChangeRef `json:"openChanges,omitempty"`
-	ScannedRepos []string        `json:"scannedRepos,omitempty"`
-	Now          time.Time       `json:"now,omitempty"`
+	DataRegion        string            `json:"dataRegion,omitempty"`
+	OpenChanges       []OpenChangeRef   `json:"openChanges,omitempty"`
+	ScannedRepos      []string          `json:"scannedRepos,omitempty"`
+	ConfirmedClosed   []ClosedChangeRef `json:"confirmedClosed,omitempty"`
+	CompleteInventory bool              `json:"completeInventory,omitempty"`
+	Now               time.Time         `json:"now,omitempty"`
 }
 
 // AlertResolver resolves stateful alerts when changes merge, close, rebase, or regress.
 type AlertResolver interface {
 	ResolveChangeAlerts(ctx context.Context, req ResolveChangeAlertsRequest) error
 	ReconcileClosedExternalAlerts(ctx context.Context, req ReconcileClosedExternalAlertsRequest) error
+	ListUnseenAlertChanges(ctx context.Context, req ListUnseenAlertChangesRequest) ([]OpenChangeRef, error)
 }
 
 // SyncChangeReasonLabelsRequest updates reason labels under Prefix on a pull/merge request.
@@ -189,4 +207,12 @@ func (a *Activities) ReconcileClosedExternalAlerts(ctx context.Context, req Reco
 		return nil
 	}
 	return a.AlertResolver.ReconcileClosedExternalAlerts(ctx, req)
+}
+
+// ListUnseenExternalAlertChanges delegates unseen alert/verified-run lookup to AlertResolver (no-op when nil).
+func (a *Activities) ListUnseenExternalAlertChanges(ctx context.Context, req ListUnseenAlertChangesRequest) ([]OpenChangeRef, error) {
+	if a.AlertResolver == nil {
+		return nil, nil
+	}
+	return a.AlertResolver.ListUnseenAlertChanges(ctx, req)
 }

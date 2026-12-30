@@ -217,3 +217,12 @@ func TestGoAlertSink_CreateCloseDLPAndGranularity(t *testing.T) {
 		t.Fatal("expected DLP to block secret token in GoAlert summary")
 	}
 }
+
+func TestBatchDedupKey_CollisionFreeEncoding(t *testing.T) {
+	if a, b := BatchDedupKey("us", "queue", "ops.eu"), BatchDedupKey("us", "queue", "opseu"); a == b {
+		t.Fatalf("expected distinct batch keys for ops.eu and opseu, both got %q", a)
+	}
+	if a, b := BatchDedupKey("us", "a.b", "t"), BatchDedupKey("us", "ab", "t"); a == b {
+		t.Fatalf("expected distinct batch keys for sink a.b and ab, both got %q", a)
+	}
+}

@@ -21,6 +21,7 @@ const (
 	defaultAdoptMergeableTimeout = 30 * time.Second
 	defaultExternalManagedLabel  = "converge-managed"
 	defaultDeferredReevaluate    = 15 * time.Minute
+	humanGateReevaluateInterval  = 2 * time.Hour
 )
 
 // AdoptChangeInput configures a zero-sandbox AdoptChangeWorkflow execution for an external PR/MR.
@@ -938,9 +939,14 @@ adoptLoop:
 			}
 			reason := gateSubReason
 			receiptReason := gateSubReason
+			reevalAfter := verRes.ReevaluateAfter
 			if proofsVerified {
 				reason = converge.NormalizedReasonHumanMergeReady
 				receiptReason = converge.NormalizedReasonHumanMergeReady + ":" + gateSubReason
+				if reevalAfter == nil {
+					t := workflow.Now(ctx).UTC().Add(humanGateReevaluateInterval)
+					reevalAfter = &t
+				}
 			} else {
 				dec := converge.EvaluateAutoMerge(converge.AutoMergeInput{
 					EffectiveTier: in.EffectiveTier,
@@ -957,7 +963,7 @@ adoptLoop:
 			}
 			emitTrace("EscalateDraft", "ESCALATED", 0)
 			postReceipt("ESCALATED", receiptReason, proof.Results)
-			upsertIndexWithProofs("ESCALATED", "ESCALATED", reason, verRes.ReevaluateAfter, proofsVerified)
+			upsertIndexWithProofs("ESCALATED", "ESCALATED", reason, reevalAfter, proofsVerified)
 			archiveAudit("ESCALATED", receiptReason, proof)
 			finalizeExternalOutcomeWithProofs("ESCALATED", reason, proofsVerified)
 			return AdoptChangeResult{
@@ -969,7 +975,7 @@ adoptLoop:
 				Reason:          reason,
 				ProofsVerified:  proofsVerified,
 				Rebases:         rebases,
-				ReevaluateAfter: verRes.ReevaluateAfter,
+				ReevaluateAfter: reevalAfter,
 				Proof:           proof,
 			}, nil
 		}
@@ -1094,6 +1100,18 @@ adoptLoop:
 			}
 		}
 
+		// Recompute after signal drain so a late review verdict cannot leave ProofsVerified stale.
+		if verifyOnlyV1 {
+			proofsVerified = converge.EvaluateProofsVerified(converge.AutoMergeInput{
+				EffectiveTier: in.EffectiveTier,
+				Policy:        policy,
+				Order:         in.Order,
+				Proof:         proof,
+				Review:        reviewDecision,
+				LiveChange:    liveState,
+			})
+		}
+
 		decision := converge.EvaluateAutoMerge(converge.AutoMergeInput{
 			EffectiveTier: in.EffectiveTier,
 			Policy:        policy,
@@ -1162,12 +1180,17 @@ adoptLoop:
 			emitTrace("EscalateDraft", "ESCALATED", 0)
 			escReason := decision.Reason
 			receiptReason := decision.Reason
+			reevalAfter := verRes.ReevaluateAfter
 			if verifyOnlyV1 && proofsVerified && converge.IsHumanGateReason(decision.Reason, true) {
 				escReason = converge.NormalizedReasonHumanMergeReady
 				receiptReason = converge.NormalizedReasonHumanMergeReady + ":" + decision.Reason
+				if reevalAfter == nil {
+					t := workflow.Now(ctx).UTC().Add(humanGateReevaluateInterval)
+					reevalAfter = &t
+				}
 			}
 			postReceipt("ESCALATED", receiptReason, proof.Results)
-			upsertIndexWithProofs("ESCALATED", "ESCALATED", escReason, verRes.ReevaluateAfter, proofsVerified)
+			upsertIndexWithProofs("ESCALATED", "ESCALATED", escReason, reevalAfter, proofsVerified)
 			archiveAudit("ESCALATED", receiptReason, proof)
 			finalizeExternalOutcomeWithProofs("ESCALATED", escReason, proofsVerified)
 			return AdoptChangeResult{
@@ -1179,7 +1202,7 @@ adoptLoop:
 				Reason:          escReason,
 				ProofsVerified:  proofsVerified,
 				Rebases:         rebases,
-				ReevaluateAfter: verRes.ReevaluateAfter,
+				ReevaluateAfter: reevalAfter,
 				Proof:           proof,
 			}, nil
 		}

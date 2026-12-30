@@ -1215,6 +1215,8 @@ func (g *GitHubProvider) GetChangeCommits(ctx context.Context, repoPath, changeI
 	return out, nil
 }
 
+const maxGitHubExternalChangesPages = 10
+
 // ListOpenExternalChanges lists open GitHub pull requests authored by authors across orgs/groups.
 func (g *GitHubProvider) ListOpenExternalChanges(ctx context.Context, groups []string, authors []string) ([]ExternalChange, error) {
 	cleanAuthors := cleanLabels(authors)
@@ -1231,82 +1233,95 @@ func (g *GitHubProvider) ListOpenExternalChanges(ctx context.Context, groups []s
 	for _, org := range cleanGroups {
 		for _, author := range cleanAuthors {
 			q := fmt.Sprintf("is:pr is:open org:%s author:%s", org, author)
-			endpoint := fmt.Sprintf("%s/search/issues?q=%s&per_page=100", g.baseURL, url.QueryEscape(q))
-			var resp struct {
-				Items []struct {
-					Number        int64  `json:"number"`
-					Title         string `json:"title"`
-					Body          string `json:"body"`
-					HTMLURL       string `json:"html_url"`
-					RepositoryURL string `json:"repository_url"`
-					UpdatedAt     string `json:"updated_at"`
-					User          struct {
-						Login string `json:"login"`
-					} `json:"user"`
-					Labels []struct {
-						Name string `json:"name"`
-					} `json:"labels"`
-				} `json:"items"`
-			}
-			if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, endpoint, g.headers(), nil, &resp); err != nil {
-				return out, err
-			}
-			for _, item := range resp.Items {
-				repoPath := repoPathFromGitHubRepositoryURL(item.RepositoryURL)
-				if repoPath == "" {
-					continue
+			for page := 1; page <= maxGitHubExternalChangesPages; page++ {
+				endpoint := fmt.Sprintf("%s/search/issues?q=%s&per_page=100&page=%d", g.baseURL, url.QueryEscape(q), page)
+				var resp struct {
+					Items []struct {
+						Number        int64  `json:"number"`
+						Title         string `json:"title"`
+						Body          string `json:"body"`
+						HTMLURL       string `json:"html_url"`
+						RepositoryURL string `json:"repository_url"`
+						UpdatedAt     string `json:"updated_at"`
+						User          struct {
+							Login string `json:"login"`
+						} `json:"user"`
+						Labels []struct {
+							Name string `json:"name"`
+						} `json:"labels"`
+					} `json:"items"`
 				}
-				changeID := strconv.FormatInt(item.Number, 10)
-				key := repoPath + "#" + changeID
-				if _, dup := seen[key]; dup {
-					continue
-				}
-				seen[key] = struct{}{}
-
-				var detail struct {
-					Draft bool `json:"draft"`
-					Head  struct {
-						Ref string `json:"ref"`
-						SHA string `json:"sha"`
-					} `json:"head"`
-					Base struct {
-						Ref string `json:"ref"`
-						SHA string `json:"sha"`
-					} `json:"base"`
-				}
-				if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)), g.headers(), nil, &detail); err != nil {
-					return out, err
-				}
-				commitAuthors, err := g.GetChangeCommits(ctx, repoPath, changeID)
+				respHeaders, err := doJSONRequestWithHeaders(ctx, g.client, "github", http.MethodGet, endpoint, g.headers(), nil, &resp)
 				if err != nil {
 					return out, err
 				}
-				var labels []string
-				for _, l := range item.Labels {
-					if name := strings.TrimSpace(l.Name); name != "" {
-						labels = append(labels, name)
+				for _, item := range resp.Items {
+					repoPath := repoPathFromGitHubRepositoryURL(item.RepositoryURL)
+					if repoPath == "" {
+						continue
 					}
+					changeID := strconv.FormatInt(item.Number, 10)
+					key := repoPath + "#" + changeID
+					if _, dup := seen[key]; dup {
+						continue
+					}
+					seen[key] = struct{}{}
+
+					var detail struct {
+						Draft bool `json:"draft"`
+						Head  struct {
+							Ref string `json:"ref"`
+							SHA string `json:"sha"`
+						} `json:"head"`
+						Base struct {
+							Ref string `json:"ref"`
+							SHA string `json:"sha"`
+						} `json:"base"`
+					}
+					if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)), g.headers(), nil, &detail); err != nil {
+						return out, err
+					}
+					commitAuthors, err := g.GetChangeCommits(ctx, repoPath, changeID)
+					if err != nil {
+						return out, err
+					}
+					var labels []string
+					for _, l := range item.Labels {
+						if name := strings.TrimSpace(l.Name); name != "" {
+							labels = append(labels, name)
+						}
+					}
+					out = append(out, ExternalChange{
+						RepoPath:      repoPath,
+						ChangeID:      changeID,
+						Title:         item.Title,
+						Description:   item.Body,
+						SourceBranch:  detail.Head.Ref,
+						TargetBranch:  detail.Base.Ref,
+						HeadSHA:       detail.Head.SHA,
+						BaseSHA:       detail.Base.SHA,
+						Author:        item.User.Login,
+						CommitAuthors: commitAuthors,
+						Labels:        labels,
+						WebURL:        item.HTMLURL,
+						Draft:         detail.Draft,
+						UpdatedAt:     item.UpdatedAt,
+					})
 				}
-				out = append(out, ExternalChange{
-					RepoPath:      repoPath,
-					ChangeID:      changeID,
-					Title:         item.Title,
-					Description:   item.Body,
-					SourceBranch:  detail.Head.Ref,
-					TargetBranch:  detail.Base.Ref,
-					HeadSHA:       detail.Head.SHA,
-					BaseSHA:       detail.Base.SHA,
-					Author:        item.User.Login,
-					CommitAuthors: commitAuthors,
-					Labels:        labels,
-					WebURL:        item.HTMLURL,
-					Draft:         detail.Draft,
-					UpdatedAt:     item.UpdatedAt,
-				})
+				if len(resp.Items) < 100 && !hasGitHubNextLink(respHeaders.Get("Link")) {
+					break
+				}
+				if link := respHeaders.Get("Link"); link != "" && !hasGitHubNextLink(link) {
+					break
+				}
 			}
 		}
 	}
 	return out, nil
+}
+
+func hasGitHubNextLink(linkHeader string) bool {
+	return strings.Contains(linkHeader, `rel="next"`)
 }
 
 // HydrateExternalChange fetches SHAs, changed file paths, and commit authors for a single GitHub PR.

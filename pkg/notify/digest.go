@@ -77,20 +77,31 @@ type ClusterSummary struct {
 	Teams            []string `json:"teams,omitempty"`
 }
 
+// RetiredBatchAlert tracks a change that moved off a previous GoAlert batch dedup key
+// so the caller can close the old batch alert if no other active members remain before
+// overwriting the delivery checkpoint.
+type RetiredBatchAlert struct {
+	SinkKey          string
+	RepoPath         string
+	ChangeID         string
+	OldAlertDedupKey string
+}
+
 // DigestBatch is the deterministic payload delivered to one logical sink (optionally scoped to one team).
 type DigestBatch struct {
-	SinkKey       string                       `json:"sinkKey"`
-	DataRegion    string                       `json:"dataRegion"`
-	Team          string                       `json:"team,omitempty"`
-	FaultDomain   FaultDomain                  `json:"faultDomain,omitempty"`
-	AlertDedupKey string                       `json:"alertDedupKey,omitempty"`
-	Immediate     bool                         `json:"immediate,omitempty"`
-	GeneratedAt   time.Time                    `json:"generatedAt"`
-	StudioURL     string                       `json:"studioUrl,omitempty"`
-	TotalItems    int                          `json:"totalItems"`
-	Clusters      []ClusterSummary             `json:"clusters,omitempty"`
-	Items         []DigestItem                 `json:"items,omitempty"`
-	Checkpoints   []index.DigestDeliveryRecord `json:"-"`
+	SinkKey            string                       `json:"sinkKey"`
+	DataRegion         string                       `json:"dataRegion"`
+	Team               string                       `json:"team,omitempty"`
+	FaultDomain        FaultDomain                  `json:"faultDomain,omitempty"`
+	AlertDedupKey      string                       `json:"alertDedupKey,omitempty"`
+	Immediate          bool                         `json:"immediate,omitempty"`
+	GeneratedAt        time.Time                    `json:"generatedAt"`
+	StudioURL          string                       `json:"studioUrl,omitempty"`
+	TotalItems         int                          `json:"totalItems"`
+	Clusters           []ClusterSummary             `json:"clusters,omitempty"`
+	Items              []DigestItem                 `json:"items,omitempty"`
+	Checkpoints        []index.DigestDeliveryRecord `json:"-"`
+	RetiredBatchAlerts []RetiredBatchAlert          `json:"-"`
 }
 
 // DigestPlanRequest configures a single BuildDigestPlan computation.
@@ -242,11 +253,16 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 			Leads:            leads,
 		}
 		ck := changeKey{repoPath: item.RepoPath, changeID: item.ChangeID}
-		ageAnchor := earliestActiveByChange[ck]
-		if ageAnchor.IsZero() && !run.CreatedAt.IsZero() {
+		var ageAnchor time.Time
+		if !run.CreatedAt.IsZero() {
 			ageAnchor = run.CreatedAt.UTC()
-		} else if ageAnchor.IsZero() && !run.UpdatedAt.IsZero() {
+		} else if !run.UpdatedAt.IsZero() {
 			ageAnchor = run.UpdatedAt.UTC()
+		}
+		if prevFirst := earliestActiveByChange[ck]; !prevFirst.IsZero() {
+			if ageAnchor.IsZero() || prevFirst.Before(ageAnchor) {
+				ageAnchor = prevFirst
+			}
 		}
 		candidates = append(candidates, candidateEntry{item: item, ageAnchor: ageAnchor})
 	}
@@ -343,6 +359,12 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 			plan.SuppressedSilent++
 			continue
 		}
+		// Retain still-ESCALATED alerts matched by immediate routes so digests never auto-close them.
+		immMatches, _ := matchRouteSinksWithSLA(req.Policy.Routes, RouteModeImmediate, effectiveItem, policySLA, ce.ageAnchor, now)
+		for _, im := range immMatches {
+			idk := deliveryKey{sinkKey: im.sinkKey, repoPath: effectiveItem.RepoPath, changeID: effectiveItem.ChangeID}
+			matchedActiveKeys[idk] = struct{}{}
+		}
 		if len(matches) == 0 {
 			continue
 		}
@@ -351,14 +373,36 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 			// Mark active before dedup skip so still-open SLA-escalated alerts are never auto-closed.
 			matchedActiveKeys[dk] = struct{}{}
 
+			teamScope := effectiveItem.Team
+			if effectiveItem.FaultDomain == FaultDomainSystemic ||
+				effectiveItem.FaultDomain == FaultDomainGovernance ||
+				effectiveItem.FaultDomain == FaultDomainHumanGate {
+				if def := strings.TrimSpace(req.Policy.DefaultTeam); def != "" {
+					teamScope = def
+				}
+			}
+			alertDedup := ""
+			isGoAlertBatch := false
+			if sinkCfg, ok := req.Policy.Sinks[m.sinkKey]; ok && strings.EqualFold(strings.TrimSpace(sinkCfg.Type), SinkTypeGoAlert) {
+				if strings.ToLower(strings.TrimSpace(sinkCfg.Granularity)) == GranularityPerItem {
+					alertDedup = PerItemDedupKey(region, effectiveItem.RepoPath, effectiveItem.ChangeID)
+				} else {
+					alertDedup = BatchDedupKey(region, m.sinkKey, teamScope)
+					isGoAlertBatch = true
+				}
+			}
+
 			prev, hasPrev := prevMap[dk]
+			prevDedup := strings.TrimSpace(prev.AlertDedupKey)
+			alertKeyChanged := hasPrev && prevDedup != "" && alertDedup != "" && prevDedup != alertDedup
+
 			slaBreached := m.slaBreached
 			firstNotified := now
 			if hasPrev {
 				firstNotified = prev.FirstNotifiedAt
 				sameState := strings.EqualFold(strings.TrimSpace(prev.LastHeadSHA), effectiveItem.HeadSHA) &&
 					strings.EqualFold(strings.TrimSpace(prev.LastReasonCode), effectiveItem.ReasonCode)
-				if sameState {
+				if sameState && !alertKeyChanged {
 					if m.slaDur <= 0 || now.Sub(prev.LastNotifiedAt) < m.slaDur {
 						plan.SuppressedDedup++
 						continue
@@ -372,24 +416,15 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 			if !slaBreached && outItem.FaultDomain != FaultDomainSecurity {
 				outItem.Leads = nil
 			}
-			teamScope := effectiveItem.Team
-			if effectiveItem.FaultDomain == FaultDomainSystemic ||
-				effectiveItem.FaultDomain == FaultDomainGovernance ||
-				effectiveItem.FaultDomain == FaultDomainHumanGate {
-				if def := strings.TrimSpace(req.Policy.DefaultTeam); def != "" {
-					teamScope = def
-				}
-			}
 			batch := getBatch(m.sinkKey, teamScope, effectiveItem.FaultDomain)
 			batch.Items = append(batch.Items, outItem)
-
-			alertDedup := ""
-			if sinkCfg, ok := req.Policy.Sinks[m.sinkKey]; ok && strings.EqualFold(strings.TrimSpace(sinkCfg.Type), SinkTypeGoAlert) {
-				if strings.ToLower(strings.TrimSpace(sinkCfg.Granularity)) == GranularityPerItem {
-					alertDedup = PerItemDedupKey(region, effectiveItem.RepoPath, effectiveItem.ChangeID)
-				} else {
-					alertDedup = BatchDedupKey(region, m.sinkKey, teamScope)
-				}
+			if isGoAlertBatch && alertKeyChanged {
+				batch.RetiredBatchAlerts = append(batch.RetiredBatchAlerts, RetiredBatchAlert{
+					SinkKey:          m.sinkKey,
+					RepoPath:         effectiveItem.RepoPath,
+					ChangeID:         effectiveItem.ChangeID,
+					OldAlertDedupKey: prevDedup,
+				})
 			}
 			batch.Checkpoints = append(batch.Checkpoints, index.DigestDeliveryRecord{
 				DataRegion:      region,

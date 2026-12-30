@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/auth"
 	"github.com/divergedev/converge/pkg/index"
 )
 
@@ -261,12 +262,11 @@ func TestEscalationService_HumanGateSLABreachAndAutoResolve(t *testing.T) {
 		t.Fatalf("expected batch alert to stay open while mr 2 active, got %+v", queue.resolved)
 	}
 
-	// Reconcile with empty open set closes MR #2 and finally resolves the batch alert!
+	// Reconcile with confirmed closed MR #2 finally resolves the batch alert!
 	if err := svc.ReconcileClosedExternalAlerts(ctx, activities.ReconcileClosedExternalAlertsRequest{
-		DataRegion:   "us",
-		ScannedRepos: []string{"org/infra"},
-		OpenChanges:  nil,
-		Now:          t26,
+		DataRegion:      "us",
+		ConfirmedClosed: []activities.ClosedChangeRef{{RepoPath: "org/infra", ChangeID: "2", State: "merged"}},
+		Now:             t26,
 	}); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
@@ -276,4 +276,281 @@ func TestEscalationService_HumanGateSLABreachAndAutoResolve(t *testing.T) {
 	if len(resolutions) != 1 || resolutions[0] != "platform-goalert-queue:ok" {
 		t.Fatalf("unexpected resolution metrics: %+v", resolutions)
 	}
+}
+
+type failingItemAlertSink struct {
+	name      string
+	failID    string
+	delivered []string
+	resolved  []string
+	failClose bool
+}
+
+func (s *failingItemAlertSink) Name() string        { return s.name }
+func (s *failingItemAlertSink) Granularity() string { return GranularityPerItem }
+func (s *failingItemAlertSink) DeliverDigest(_ context.Context, b DigestBatch) error {
+	for _, it := range b.Items {
+		if it.ChangeID == s.failID {
+			return errors.New("delivery failed for " + it.ChangeID)
+		}
+		s.delivered = append(s.delivered, it.ChangeID)
+	}
+	return nil
+}
+func (s *failingItemAlertSink) FireAlert(_ context.Context, _ AlertPayload) error { return nil }
+func (s *failingItemAlertSink) ResolveAlert(_ context.Context, dedupKey string) error {
+	if s.failClose {
+		return errors.New("close failed")
+	}
+	s.resolved = append(s.resolved, dedupKey)
+	return nil
+}
+
+type flakeyBatchAlertSink struct {
+	name      string
+	batches   []DigestBatch
+	resolved  []string
+	failClose bool
+}
+
+func (s *flakeyBatchAlertSink) Name() string        { return s.name }
+func (s *flakeyBatchAlertSink) Granularity() string { return GranularityBatch }
+func (s *flakeyBatchAlertSink) DeliverDigest(_ context.Context, b DigestBatch) error {
+	s.batches = append(s.batches, b)
+	return nil
+}
+func (s *flakeyBatchAlertSink) FireAlert(_ context.Context, _ AlertPayload) error { return nil }
+func (s *flakeyBatchAlertSink) ResolveAlert(_ context.Context, dedupKey string) error {
+	if s.failClose {
+		return errors.New("batch close failed")
+	}
+	s.resolved = append(s.resolved, dedupKey)
+	return nil
+}
+
+func TestEscalationService_ReviewRegressions(t *testing.T) {
+	t.Run("SLA-only GoAlert route stays active at 25h and 26h", func(t *testing.T) {
+		ctx := context.Background()
+		t0 := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+		store := index.NewMemoryStore()
+		_ = store.UpsertRun(ctx, index.RunRecord{
+			WorkflowID: "wf-sla", RunID: "r-sla", DataRegion: "us", Team: "platform",
+			RepoPath: "org/infra", ChangeID: "1", HeadSHA: "sha-1",
+			State: "ESCALATED", Outcome: "ESCALATED", ReasonCode: "human_merge_ready",
+			ProofsVerified: true, Origin: "external", CreatedAt: t0, UpdatedAt: t0,
+		})
+		slaTrue := true
+		queue := &spyAlertSink{name: "queue", granularity: GranularityBatch}
+		svc := &EscalationService{
+			RunIndex: store, Deliveries: store,
+			Policy: NotificationPolicy{
+				APIVersion: NotificationPolicyAPIVersion, Kind: NotificationPolicyKind, DefaultTeam: "platform",
+				Sinks: map[string]SinkConfig{"queue": {Type: SinkTypeGoAlert, URLEnv: "G", Granularity: GranularityBatch}},
+				Routes: []NotificationRoute{
+					{Match: RouteMatch{Origin: "external", FaultDomains: []string{"human_gate"}, SLABreached: &slaTrue}, Mode: RouteModeDigest, SLARemindAfter: "24h", RouteTo: "queue"},
+				},
+			},
+			Sinks: map[string]DigestSink{"queue": queue},
+		}
+		if _, err := svc.RunEscalationDigest(ctx, activities.RunEscalationDigestRequest{DataRegion: "us", Origin: "external", Now: t0.Add(25 * time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.RunEscalationDigest(ctx, activities.RunEscalationDigestRequest{DataRegion: "us", Origin: "external", Now: t0.Add(26 * time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		if len(queue.batches) != 1 || len(queue.resolved) != 0 {
+			t.Fatalf("expected 1 fire and 0 premature resolves, got batches=%d resolved=%v", len(queue.batches), queue.resolved)
+		}
+	})
+
+	t.Run("immediate-only GoAlert route is retained by subsequent digest", func(t *testing.T) {
+		ctx := context.Background()
+		t0 := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+		store := index.NewMemoryStore()
+		_ = store.UpsertRun(ctx, index.RunRecord{
+			WorkflowID: "wf-p0", RunID: "r-p0", DataRegion: "us", Team: "platform",
+			RepoPath: "org/svc", ChangeID: "9", HeadSHA: "sha-9", Priority: "PRIORITY_P0_SECURITY",
+			State: "ESCALATED", Outcome: "ESCALATED", ReasonCode: "ci_failed",
+			Origin: "external", CreatedAt: t0, UpdatedAt: t0,
+		})
+		oncall := &spyAlertSink{name: "oncall", granularity: GranularityPerItem}
+		svc := &EscalationService{
+			RunIndex: store, Deliveries: store,
+			Policy: NotificationPolicy{
+				APIVersion: NotificationPolicyAPIVersion, Kind: NotificationPolicyKind, DefaultTeam: "platform",
+				Sinks: map[string]SinkConfig{"oncall": {Type: SinkTypeGoAlert, URLEnv: "O", Granularity: GranularityPerItem}},
+				Routes: []NotificationRoute{
+					{Match: RouteMatch{Origin: "external", FaultDomains: []string{"security"}}, Mode: RouteModeImmediate, RouteTo: "oncall"},
+				},
+			},
+			Sinks: map[string]DigestSink{"oncall": oncall},
+		}
+		if err := svc.SendImmediateEscalation(ctx, activities.ImmediateEscalationRequest{
+			WorkflowID: "wf-p0", DataRegion: "us", Team: "platform", RepoPath: "org/svc", ChangeID: "9",
+			HeadSHA: "sha-9", Origin: "external", Priority: "PRIORITY_P0_SECURITY", ReasonCode: "ci_failed", Timestamp: t0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.RunEscalationDigest(ctx, activities.RunEscalationDigestRequest{DataRegion: "us", Origin: "external", Now: t0.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		if len(oncall.resolved) != 0 {
+			t.Fatalf("expected immediate P0 alert to remain open, got resolved=%v", oncall.resolved)
+		}
+	})
+
+	t.Run("moved batch change retires old batch key and failed close stays retryable", func(t *testing.T) {
+		ctx := context.Background()
+		t0 := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+		store := index.NewMemoryStore()
+		_ = store.UpsertRun(ctx, index.RunRecord{
+			WorkflowID: "wf-m", RunID: "r-m", DataRegion: "us", Team: "product",
+			RepoPath: "org/app", ChangeID: "5", HeadSHA: "sha-5",
+			State: "ESCALATED", Outcome: "ESCALATED", ReasonCode: "ci_failed",
+			Origin: "external", CreatedAt: t0, UpdatedAt: t0,
+		})
+		queue := &flakeyBatchAlertSink{name: "queue"}
+		svc := &EscalationService{
+			RunIndex: store, Deliveries: store,
+			Policy: NotificationPolicy{
+				APIVersion: NotificationPolicyAPIVersion, Kind: NotificationPolicyKind, DefaultTeam: "platform",
+				Sinks: map[string]SinkConfig{"queue": {Type: SinkTypeGoAlert, URLEnv: "G", Granularity: GranularityBatch}},
+				Routes: []NotificationRoute{
+					{Match: RouteMatch{Origin: "external", FaultDomains: []string{"repo_local", "governance"}}, Mode: RouteModeDigest, RouteTo: "queue"},
+				},
+			},
+			Sinks: map[string]DigestSink{"queue": queue},
+		}
+		if _, err := svc.RunEscalationDigest(ctx, activities.RunEscalationDigestRequest{DataRegion: "us", Origin: "external", Now: t0}); err != nil {
+			t.Fatal(err)
+		}
+		oldKey := BatchDedupKey("us", "queue", "product")
+		newKey := BatchDedupKey("us", "queue", "platform")
+
+		// Transition from repo_local (product batch) to governance (platform batch).
+		_ = store.UpsertRun(ctx, index.RunRecord{
+			WorkflowID: "wf-m", RunID: "r-m", DataRegion: "us", Team: "product",
+			RepoPath: "org/app", ChangeID: "5", HeadSHA: "sha-5",
+			State: "ESCALATED", Outcome: "ESCALATED", ReasonCode: "not_mergeable:not_approved",
+			Origin: "external", CreatedAt: t0, UpdatedAt: t0.Add(time.Minute),
+		})
+		if _, err := svc.RunEscalationDigest(ctx, activities.RunEscalationDigestRequest{DataRegion: "us", Origin: "external", Now: t0.Add(2 * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if len(queue.resolved) != 1 || queue.resolved[0] != oldKey {
+			t.Fatalf("expected old batch %q retired, got %v", oldKey, queue.resolved)
+		}
+
+		// Failed close MUST keep checkpoint active for retry.
+		queue.failClose = true
+		if err := svc.ResolveChangeAlerts(ctx, activities.ResolveChangeAlertsRequest{
+			DataRegion: "us", RepoPath: "org/app", ChangeID: "5", Reason: "merge", Now: t0.Add(3 * time.Minute),
+		}); err == nil {
+			t.Fatal("expected error when batch close fails")
+		}
+		active, _ := store.ListActiveDigestDeliveries(ctx, "us")
+		if len(active) != 1 || active[0].AlertDedupKey != newKey {
+			t.Fatalf("expected active checkpoint retained for retry, got %+v", active)
+		}
+		// Run itself must already have transitioned to MERGED.
+		runs, _ := store.ListRuns(ctx, auth.ReadScope{GlobalRead: true}, index.ListRunsFilter{Origin: "external", DataRegion: "us"})
+		if len(runs.Runs) != 1 || runs.Runs[0].State != "MERGED" {
+			t.Fatalf("expected run transitioned to MERGED, got %+v", runs.Runs)
+		}
+		// Retry succeeds and marks checkpoint resolved.
+		queue.failClose = false
+		if err := svc.ResolveChangeAlerts(ctx, activities.ResolveChangeAlertsRequest{
+			DataRegion: "us", RepoPath: "org/app", ChangeID: "5", Reason: "merge", Now: t0.Add(4 * time.Minute),
+		}); err != nil {
+			t.Fatalf("retry ResolveChangeAlerts: %v", err)
+		}
+		active, _ = store.ListActiveDigestDeliveries(ctx, "us")
+		if len(active) != 0 {
+			t.Fatalf("expected 0 active checkpoints after retry, got %+v", active)
+		}
+	})
+
+	t.Run("per-item partial delivery persists succeeded checkpoint", func(t *testing.T) {
+		ctx := context.Background()
+		t0 := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+		store := index.NewMemoryStore()
+		for _, id := range []string{"1", "2"} {
+			_ = store.UpsertRun(ctx, index.RunRecord{
+				WorkflowID: "wf-" + id, RunID: "r-" + id, DataRegion: "us", Team: "platform",
+				RepoPath: "org/svc", ChangeID: id, HeadSHA: "sha-" + id,
+				State: "ESCALATED", Outcome: "ESCALATED", ReasonCode: "human_merge_ready",
+				ProofsVerified: true, Origin: "external", CreatedAt: t0, UpdatedAt: t0,
+			})
+		}
+		sink := &failingItemAlertSink{name: "items", failID: "2"}
+		svc := &EscalationService{
+			RunIndex: store, Deliveries: store,
+			Policy: NotificationPolicy{
+				APIVersion: NotificationPolicyAPIVersion, Kind: NotificationPolicyKind, DefaultTeam: "platform",
+				Sinks: map[string]SinkConfig{"items": {Type: SinkTypeGoAlert, URLEnv: "I", Granularity: GranularityPerItem}},
+				Routes: []NotificationRoute{
+					{Match: RouteMatch{Origin: "external", FaultDomains: []string{"human_gate"}}, Mode: RouteModeDigest, RouteTo: "items"},
+				},
+			},
+			Sinks: map[string]DigestSink{"items": sink},
+		}
+		if _, err := svc.RunEscalationDigest(ctx, activities.RunEscalationDigestRequest{DataRegion: "us", Origin: "external", Now: t0}); err == nil {
+			t.Fatal("expected partial failure error")
+		}
+		active, _ := store.ListActiveDigestDeliveries(ctx, "us")
+		if len(active) != 1 || active[0].ChangeID != "1" {
+			t.Fatalf("expected item 1 checkpoint persisted despite item 2 failure, got %+v", active)
+		}
+	})
+
+	t.Run("ci_failed invalidates ProofsVerified and omission without CompleteInventory is ignored", func(t *testing.T) {
+		ctx := context.Background()
+		t0 := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+		store := index.NewMemoryStore()
+		_ = store.UpsertRun(ctx, index.RunRecord{
+			WorkflowID: "wf-ci", RunID: "r-ci", DataRegion: "us", Team: "platform",
+			RepoPath: "org/infra", ChangeID: "7", HeadSHA: "sha-7", LastEvaluatedHeadSHA: "sha-7",
+			State: "ESCALATED", Outcome: "ESCALATED", ReasonCode: "human_merge_ready",
+			ProofsVerified: true, Origin: "external", StateVersion: 1, CreatedAt: t0, UpdatedAt: t0,
+		})
+		_ = store.UpsertDigestDeliveries(ctx, []index.DigestDeliveryRecord{{
+			DataRegion: "us", SinkKey: "queue", RepoPath: "org/infra", ChangeID: "7",
+			LastHeadSHA: "sha-7", LastReasonCode: "human_merge_ready", AlertDedupKey: "k7",
+			FirstNotifiedAt: t0, LastNotifiedAt: t0,
+		}})
+		queue := &spyAlertSink{name: "queue", granularity: GranularityBatch}
+		svc := &EscalationService{RunIndex: store, Deliveries: store, Sinks: map[string]DigestSink{"queue": queue}}
+
+		// Omission without CompleteInventory MUST NOT close alerts.
+		if err := svc.ReconcileClosedExternalAlerts(ctx, activities.ReconcileClosedExternalAlertsRequest{
+			DataRegion: "us", ScannedRepos: []string{"org/infra"}, OpenChanges: nil, Now: t0.Add(time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(queue.resolved) != 0 {
+			t.Fatalf("expected omission without CompleteInventory ignored, got %v", queue.resolved)
+		}
+
+		// ListUnseenAlertChanges returns unseen change even when OpenChanges is empty.
+		unseen, err := svc.ListUnseenAlertChanges(ctx, activities.ListUnseenAlertChangesRequest{
+			DataRegion: "us", Groups: []string{"org"}, OpenChanges: nil,
+		})
+		if err != nil || len(unseen) != 1 || unseen[0].ChangeID != "7" {
+			t.Fatalf("expected unseen change 7, got %+v err=%v", unseen, err)
+		}
+
+		// CI failure invalidates ProofsVerified and clears LastEvaluatedHeadSHA.
+		if err := svc.ResolveChangeAlerts(ctx, activities.ResolveChangeAlertsRequest{
+			DataRegion: "us", RepoPath: "org/infra", ChangeID: "7", Reason: "ci_failed", Now: t0.Add(2 * time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		runs, _ := store.ListRuns(ctx, auth.ReadScope{GlobalRead: true}, index.ListRunsFilter{Origin: "external", DataRegion: "us"})
+		if len(runs.Runs) != 1 || runs.Runs[0].ProofsVerified || runs.Runs[0].ReasonCode != "ci_failed" || runs.Runs[0].LastEvaluatedHeadSHA != "" {
+			t.Fatalf("expected ProofsVerified invalidated and reason=ci_failed, got %+v", runs.Runs)
+		}
+		if len(queue.resolved) != 1 {
+			t.Fatalf("expected alert resolved on ci_failed, got %v", queue.resolved)
+		}
+	})
 }

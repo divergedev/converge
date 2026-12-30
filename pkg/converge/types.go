@@ -594,6 +594,7 @@ func NormalizeAutoMergeDenialReason(reason string) (string, bool) {
 		"sha_mismatch_across_change_ci_or_review",
 		"main_branch_drifted",
 		"external_auto_merge_disabled",
+		"verify_only_policy",
 		"shadow_mode",
 		"missing_commit_authors",
 		"disallowed_external_author",
