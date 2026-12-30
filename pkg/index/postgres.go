@@ -304,19 +304,76 @@ func (s *PostgresStore) ListRuns(ctx context.Context, scope auth.ReadScope, filt
 	return ListRunsPage{Runs: out, NextPageToken: nextToken, TotalCount: total}, nil
 }
 
+// BuildPostgresListActionInboxQuery builds parameterized summary and page SQL queries for ListActionInboxPage (testable offline).
+func BuildPostgresListActionInboxQuery(scope auth.ReadScope, filter ActionInboxFilter) (summarySQL string, summaryArgs []any, pageSQL string, pageArgs []any, normFilter string, err error) {
+	return buildPostgresListActionInboxQuery(scope, filter, true)
+}
+
+func buildPostgresListActionInboxQuery(scope auth.ReadScope, filter ActionInboxFilter, capPageSize bool) (summarySQL string, summaryArgs []any, pageSQL string, pageArgs []any, normFilter string, err error) {
+	normFilter, err = NormalizeActionInboxFilter(filter.Filter)
+	if err != nil {
+		return "", nil, "", nil, "", err
+	}
+	baseWhere, filteredWhere, args, next := BuildActionInboxWhere(DialectPostgres, scope, normFilter, 1)
+	summarySQL = BuildActionInboxSummarySelect(baseWhere)
+	summaryArgs = slices.Clone(args)
+	var limit int
+	if capPageSize {
+		limit = effectivePageSize(filter.Limit)
+	} else {
+		limit = filter.Limit
+		if limit <= 0 {
+			limit = 50
+		}
+	}
+	offset := parsePageOffset(filter.PageToken)
+	pageSQL = fmt.Sprintf(
+		"SELECT "+runSelectColumns+" FROM runs WHERE %s ORDER BY updated_at DESC, workflow_id DESC LIMIT %s OFFSET %s",
+		filteredWhere, DialectPostgres.placeholder(next), DialectPostgres.placeholder(next+1),
+	)
+	pageArgs = append(slices.Clone(args), limit, offset)
+	return summarySQL, summaryArgs, pageSQL, pageArgs, normFilter, nil
+}
+
 // ListActionInbox returns scoped runs currently awaiting human action.
 func (s *PostgresStore) ListActionInbox(ctx context.Context, scope auth.ReadScope, limit int) ([]ActionInboxItem, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	scopeWhere, args, next := BuildRunScopeWhere(DialectPostgres, scope, 1)
-	args = append(args, limit)
-	query := "SELECT " + runSelectColumns + " FROM runs WHERE " + scopeWhere +
-		" AND UPPER(state) <> 'SHADOW_EVALUATED' AND (waiting_on <> '' OR UPPER(state) IN ('ESCALATED','WAITING_APPROVAL','PAUSED')) ORDER BY updated_at DESC LIMIT " +
-		DialectPostgres.placeholder(next)
-	rows, err := s.pool.Query(ctx, query, args...)
+	page, err := s.listActionInboxPage(ctx, scope, ActionInboxFilter{Limit: limit}, false)
 	if err != nil {
-		return nil, fmt.Errorf("index/postgres: action inbox: %w", err)
+		return nil, err
+	}
+	return page.Items, nil
+}
+
+// ListActionInboxPage returns a filtered, paginated Action Inbox page plus full scoped summary counts.
+func (s *PostgresStore) ListActionInboxPage(ctx context.Context, scope auth.ReadScope, filter ActionInboxFilter) (ActionInboxPage, error) {
+	return s.listActionInboxPage(ctx, scope, filter, true)
+}
+
+func (s *PostgresStore) listActionInboxPage(ctx context.Context, scope auth.ReadScope, filter ActionInboxFilter, capPageSize bool) (ActionInboxPage, error) {
+	summarySQL, summaryArgs, pageSQL, pageArgs, normFilter, err := buildPostgresListActionInboxQuery(scope, filter, capPageSize)
+	if err != nil {
+		return ActionInboxPage{}, err
+	}
+	var summary ActionInboxSummary
+	var oldest sql.NullTime
+	if err := s.pool.QueryRow(ctx, summarySQL, summaryArgs...).Scan(
+		&summary.TotalCount,
+		&summary.EscalatedCount,
+		&summary.ApprovalsCount,
+		&summary.PausedCount,
+		&summary.ExternalCount,
+		&oldest,
+	); err != nil {
+		return ActionInboxPage{}, fmt.Errorf("index/postgres: action inbox summary: %w", err)
+	}
+	if oldest.Valid {
+		summary.OldestSince = oldest.Time.UTC()
+	}
+
+	filteredTotal := actionInboxFilterTotal(summary, normFilter)
+	rows, err := s.pool.Query(ctx, pageSQL, pageArgs...)
+	if err != nil {
+		return ActionInboxPage{}, fmt.Errorf("index/postgres: action inbox: %w", err)
 	}
 	defer rows.Close()
 
@@ -324,11 +381,24 @@ func (s *PostgresStore) ListActionInbox(ctx context.Context, scope auth.ReadScop
 	for rows.Next() {
 		rec, err := scanPostgresRun(rows)
 		if err != nil {
-			return nil, err
+			return ActionInboxPage{}, err
 		}
 		out = append(out, deriveActionInboxItem(rec))
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return ActionInboxPage{}, err
+	}
+	offset := parsePageOffset(filter.PageToken)
+	var nextToken string
+	if offset+len(out) < filteredTotal {
+		nextToken = strconv.Itoa(offset + len(out))
+	}
+	return ActionInboxPage{
+		Items:         out,
+		NextPageToken: nextToken,
+		TotalCount:    filteredTotal,
+		Summary:       summary,
+	}, nil
 }
 
 // GetFactorySummary aggregates scoped run metrics over window.

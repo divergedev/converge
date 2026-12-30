@@ -1101,3 +1101,200 @@ func TestListRunsAndMissions_ActionSpecificReadScope(t *testing.T) {
 		t.Fatalf("expected TotalRuns=1 from GetFactorySummary, got %d", cSummaryRes.Msg.GetSummary().GetTotalRuns())
 	}
 }
+
+func TestListActionInboxSummaryFilteringAndOrigin(t *testing.T) {
+	ctx := context.Background()
+	store := index.NewMemoryStore()
+	t.Cleanup(func() { _ = store.Close() })
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+
+	if err := store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "adopt-org-api-mr-1",
+		RunID:      "ext-1",
+		Kind:       "adopt_external_change",
+		Origin:     "external",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		RepoPath:   "org/api",
+		Visibility: auth.VisibilityTeamScoped,
+		State:      "ESCALATED",
+		ReasonCode: "ci_failed",
+		ChangeURL:  "https://example.com/org/api/-/merge_requests/1",
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "adopt-org-api-mr-2",
+		RunID:      "ext-2",
+		Kind:       "adopt_external_change",
+		Origin:     "external",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		RepoPath:   "org/api",
+		Visibility: auth.VisibilityTeamScoped,
+		State:      "ESCALATED",
+		ReasonCode: "review_timeout",
+		UpdatedAt:  now.Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-factory-paused-1",
+		RunID:      "fp-1",
+		Kind:       "repo_task",
+		Origin:     "factory",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		RepoPath:   "org/api",
+		Visibility: auth.VisibilityTeamScoped,
+		State:      "PAUSED",
+		UpdatedAt:  now.Add(-3 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	eng, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := auth.Principal{
+		ID:             "u-1",
+		Kind:           auth.PrincipalHuman,
+		Channel:        auth.ChannelWebInteractive,
+		GlobalRoles:    []string{"sre"},
+		AllowedRegions: []string{"us-central1"},
+	}
+	srv := NewServer(Config{
+		Authorizer: eng,
+		RunIndex:   store,
+		Authenticator: missionFnAuth{fn: func(_ context.Context, _ *http.Request) (auth.Principal, error) {
+			return p, nil
+		}},
+	})
+	pCtx := auth.WithPrincipal(ctx, p)
+
+	res, err := srv.ListActionInbox(pCtx, connect.NewRequest(&convergev1.ListActionInboxRequest{Limit: 1}))
+	if err != nil {
+		t.Fatalf("ListActionInbox(all): %v", err)
+	}
+	if len(res.Msg.GetItems()) != 1 || res.Msg.GetTotalCount() != 3 || res.Msg.GetNextPageToken() != "1" {
+		t.Fatalf("unexpected paging metadata: len=%d total=%d next=%q", len(res.Msg.GetItems()), res.Msg.GetTotalCount(), res.Msg.GetNextPageToken())
+	}
+	item := res.Msg.GetItems()[0]
+	if item.GetRun().GetOrigin() != "external" || item.GetRequiredAction() != "review_mr" {
+		t.Fatalf("unexpected external item metadata: origin=%q action=%q", item.GetRun().GetOrigin(), item.GetRequiredAction())
+	}
+	sum := res.Msg.GetSummary()
+	if sum == nil || sum.GetTotalCount() != 3 || sum.GetExternalCount() != 2 || sum.GetPausedCount() != 1 || sum.GetEscalatedCount() != 0 {
+		t.Fatalf("unexpected summary: %+v", sum)
+	}
+	if !sum.GetOldestSince().AsTime().Equal(now.Add(-3 * time.Hour)) {
+		t.Fatalf("unexpected oldest_since: %v", sum.GetOldestSince().AsTime())
+	}
+
+	pausedRes, err := srv.ListActionInbox(pCtx, connect.NewRequest(&convergev1.ListActionInboxRequest{Filter: "paused", Limit: 10}))
+	if err != nil {
+		t.Fatalf("ListActionInbox(paused): %v", err)
+	}
+	if len(pausedRes.Msg.GetItems()) != 1 || pausedRes.Msg.GetItems()[0].GetRun().GetWorkflowId() != "wf-factory-paused-1" {
+		t.Fatalf("unexpected paused items: %+v", pausedRes.Msg.GetItems())
+	}
+
+	if _, err := srv.ListActionInbox(pCtx, connect.NewRequest(&convergev1.ListActionInboxRequest{Filter: "invalid"})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected CodeInvalidArgument for invalid filter, got %v", err)
+	}
+}
+
+type legacyOnlyRunIndex struct {
+	inner index.RunIndex
+}
+
+func (l legacyOnlyRunIndex) UpsertRun(ctx context.Context, rec index.RunRecord) error {
+	return l.inner.UpsertRun(ctx, rec)
+}
+func (l legacyOnlyRunIndex) GetRun(ctx context.Context, scope auth.ReadScope, workflowID string) (index.RunRecord, error) {
+	return l.inner.GetRun(ctx, scope, workflowID)
+}
+func (l legacyOnlyRunIndex) ListRuns(ctx context.Context, scope auth.ReadScope, filter index.ListRunsFilter) (index.ListRunsPage, error) {
+	return l.inner.ListRuns(ctx, scope, filter)
+}
+func (l legacyOnlyRunIndex) ListActionInbox(ctx context.Context, scope auth.ReadScope, limit int) ([]index.ActionInboxItem, error) {
+	return l.inner.ListActionInbox(ctx, scope, limit)
+}
+func (l legacyOnlyRunIndex) GetFactorySummary(ctx context.Context, scope auth.ReadScope, window time.Duration) (index.FactorySummary, error) {
+	return l.inner.GetFactorySummary(ctx, scope, window)
+}
+func (l legacyOnlyRunIndex) AppendRunEvent(ctx context.Context, workflowID, eventType string, payload []byte) (index.RunEvent, error) {
+	return l.inner.AppendRunEvent(ctx, workflowID, eventType, payload)
+}
+func (l legacyOnlyRunIndex) ListRunEvents(ctx context.Context, scope auth.ReadScope, workflowID string, afterSeq int64, limit int) ([]index.RunEvent, error) {
+	return l.inner.ListRunEvents(ctx, scope, workflowID, afterSeq, limit)
+}
+func (l legacyOnlyRunIndex) AppendAuthzAudit(ctx context.Context, ev index.AuthzAuditEvent) error {
+	return l.inner.AppendAuthzAudit(ctx, ev)
+}
+func (l legacyOnlyRunIndex) RedactMissionContent(ctx context.Context, scope auth.ReadScope, targetID, actor, reason string) (index.RedactResult, error) {
+	return l.inner.RedactMissionContent(ctx, scope, targetID, actor, reason)
+}
+func (l legacyOnlyRunIndex) PurgeExpiredContent(ctx context.Context, now time.Time) (int64, error) {
+	return l.inner.PurgeExpiredContent(ctx, now)
+}
+func (l legacyOnlyRunIndex) Close() error {
+	return l.inner.Close()
+}
+
+func TestListActionInbox_LegacyNonPagerRejectsFilterAndPageToken(t *testing.T) {
+	ctx := context.Background()
+	store := index.NewMemoryStore()
+	t.Cleanup(func() { _ = store.Close() })
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	if err := store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-legacy-1",
+		RunID:      "r-1",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		RepoPath:   "org/api",
+		Visibility: auth.VisibilityTeamScoped,
+		State:      "WAITING_APPROVAL",
+		WaitingOn:  "lead",
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := auth.Principal{
+		ID:             "u-1",
+		Kind:           auth.PrincipalHuman,
+		Channel:        auth.ChannelWebInteractive,
+		GlobalRoles:    []string{"sre"},
+		AllowedRegions: []string{"us-central1"},
+	}
+	srv := NewServer(Config{
+		Authorizer: eng,
+		RunIndex:   legacyOnlyRunIndex{inner: store},
+		Authenticator: missionFnAuth{fn: func(_ context.Context, _ *http.Request) (auth.Principal, error) {
+			return p, nil
+		}},
+	})
+	pCtx := auth.WithPrincipal(ctx, p)
+
+	if _, err := srv.ListActionInbox(pCtx, connect.NewRequest(&convergev1.ListActionInboxRequest{Filter: "paused"})); connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("expected CodeUnimplemented for non-pager filter=paused, got %v", err)
+	}
+	if _, err := srv.ListActionInbox(pCtx, connect.NewRequest(&convergev1.ListActionInboxRequest{PageToken: "10"})); connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("expected CodeUnimplemented for non-pager page_token, got %v", err)
+	}
+	for _, filter := range []string{"", "all"} {
+		res, err := srv.ListActionInbox(pCtx, connect.NewRequest(&convergev1.ListActionInboxRequest{Filter: filter}))
+		if err != nil {
+			t.Fatalf("ListActionInbox(legacy, filter=%q): %v", filter, err)
+		}
+		if len(res.Msg.GetItems()) != 1 || res.Msg.GetItems()[0].GetRun().GetWorkflowId() != "wf-legacy-1" {
+			t.Fatalf("unexpected legacy items for filter=%q: %+v", filter, res.Msg.GetItems())
+		}
+	}
+}

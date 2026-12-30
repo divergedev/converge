@@ -157,26 +157,71 @@ func matchesFilter(rec RunRecord, f ListRunsFilter) bool {
 
 // ListActionInbox returns scoped runs currently awaiting human action.
 func (s *MemoryStore) ListActionInbox(_ context.Context, scope auth.ReadScope, limit int) ([]ActionInboxItem, error) {
+	page, err := s.listActionInboxPage(scope, ActionInboxFilter{Limit: limit}, false)
+	if err != nil {
+		return nil, err
+	}
+	return page.Items, nil
+}
+
+// ListActionInboxPage returns a filtered, paginated Action Inbox page plus full scoped summary counts.
+func (s *MemoryStore) ListActionInboxPage(_ context.Context, scope auth.ReadScope, filter ActionInboxFilter) (ActionInboxPage, error) {
+	return s.listActionInboxPage(scope, filter, true)
+}
+
+func (s *MemoryStore) listActionInboxPage(scope auth.ReadScope, filter ActionInboxFilter, capPageSize bool) (ActionInboxPage, error) {
+	normFilter, err := NormalizeActionInboxFilter(filter.Filter)
+	if err != nil {
+		return ActionInboxPage{}, err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if limit <= 0 {
-		limit = 50
-	}
+
+	var summary ActionInboxSummary
 	var items []ActionInboxItem
 	for _, rec := range s.runs {
 		if !ScopeAllows(scope, rec) || !isActionInboxState(rec) {
+			continue
+		}
+		AccumulateActionInboxSummary(&summary, rec)
+		if !ActionInboxMatchesFilter(rec, normFilter) {
 			continue
 		}
 		rec.SnapshotJSON = slices.Clone(rec.SnapshotJSON)
 		items = append(items, deriveActionInboxItem(rec))
 	}
 	sort.Slice(items, func(i, j int) bool {
-		return items[i].Since.After(items[j].Since)
+		if !items[i].Since.Equal(items[j].Since) {
+			return items[i].Since.After(items[j].Since)
+		}
+		return items[i].Run.WorkflowID > items[j].Run.WorkflowID
 	})
-	if len(items) > limit {
-		items = items[:limit]
+
+	total := actionInboxFilterTotal(summary, normFilter)
+	var limit int
+	if capPageSize {
+		limit = effectivePageSize(filter.Limit)
+	} else {
+		limit = filter.Limit
+		if limit <= 0 {
+			limit = 50
+		}
 	}
-	return items, nil
+	offset := parsePageOffset(filter.PageToken)
+	if offset >= len(items) {
+		return ActionInboxPage{TotalCount: total, Summary: summary}, nil
+	}
+	end := min(offset+limit, len(items))
+	var nextToken string
+	if end < len(items) {
+		nextToken = strconv.Itoa(end)
+	}
+	return ActionInboxPage{
+		Items:         items[offset:end],
+		NextPageToken: nextToken,
+		TotalCount:    total,
+		Summary:       summary,
+	}, nil
 }
 
 // GetFactorySummary aggregates scoped run counts and spend over window.

@@ -291,6 +291,7 @@ func runRecordToProto(rec index.RunRecord) *convergev1.RunSummary {
 		BudgetLimitCentsUsd: int32(rec.BudgetLimitCentsUSD),
 		ContentRedacted:     rec.ContentRedacted,
 		StateVersion:        rec.StateVersion,
+		Origin:              rec.Origin,
 	}
 	if !rec.CreatedAt.IsZero() {
 		out.CreatedAt = timestamppb.New(rec.CreatedAt)
@@ -547,25 +548,61 @@ func (s *Server) ListActionInbox(ctx context.Context, req *connect.Request[conve
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
+	normFilter, err := index.NormalizeActionInboxFilter(req.Msg.GetFilter())
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	mapInboxItems := func(items []index.ActionInboxItem) []*convergev1.ActionInboxItem {
+		out := make([]*convergev1.ActionInboxItem, 0, len(items))
+		for _, it := range items {
+			pbItem := &convergev1.ActionInboxItem{
+				Run:             runRecordToProto(it.Run),
+				RequiredAction:  it.RequiredAction,
+				WaitingOn:       it.WaitingOn,
+				ReasonCode:      it.ReasonCode,
+				ConfirmationUrl: it.ConfirmationURL,
+			}
+			if !it.Since.IsZero() {
+				pbItem.Since = timestamppb.New(it.Since)
+			}
+			out = append(out, pbItem)
+		}
+		return out
+	}
+	if pager, ok := s.cfg.RunIndex.(index.ActionInboxPager); ok {
+		page, err := pager.ListActionInboxPage(ctx, scope, index.ActionInboxFilter{
+			Filter:    normFilter,
+			Limit:     int(req.Msg.GetLimit()),
+			PageToken: req.Msg.GetPageToken(),
+		})
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
+		pbSummary := &convergev1.ActionInboxSummary{
+			TotalCount:     int32(page.Summary.TotalCount),
+			EscalatedCount: int32(page.Summary.EscalatedCount),
+			ApprovalsCount: int32(page.Summary.ApprovalsCount),
+			PausedCount:    int32(page.Summary.PausedCount),
+			ExternalCount:  int32(page.Summary.ExternalCount),
+		}
+		if !page.Summary.OldestSince.IsZero() {
+			pbSummary.OldestSince = timestamppb.New(page.Summary.OldestSince)
+		}
+		return connect.NewResponse(&convergev1.ListActionInboxResponse{
+			Items:         mapInboxItems(page.Items),
+			NextPageToken: page.NextPageToken,
+			TotalCount:    int32(page.TotalCount),
+			Summary:       pbSummary,
+		}), nil
+	}
+	if normFilter != "all" || strings.TrimSpace(req.Msg.GetPageToken()) != "" {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("action inbox filtering and pagination require ActionInboxPager support"))
+	}
 	items, err := s.cfg.RunIndex.ListActionInbox(ctx, scope, int(req.Msg.GetLimit()))
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
-	out := make([]*convergev1.ActionInboxItem, 0, len(items))
-	for _, it := range items {
-		pbItem := &convergev1.ActionInboxItem{
-			Run:             runRecordToProto(it.Run),
-			RequiredAction:  it.RequiredAction,
-			WaitingOn:       it.WaitingOn,
-			ReasonCode:      it.ReasonCode,
-			ConfirmationUrl: it.ConfirmationURL,
-		}
-		if !it.Since.IsZero() {
-			pbItem.Since = timestamppb.New(it.Since)
-		}
-		out = append(out, pbItem)
-	}
-	return connect.NewResponse(&convergev1.ListActionInboxResponse{Items: out}), nil
+	return connect.NewResponse(&convergev1.ListActionInboxResponse{Items: mapInboxItems(items)}), nil
 }
 
 // ListLeases lists active repository write leases filtered by caller ReadScope.

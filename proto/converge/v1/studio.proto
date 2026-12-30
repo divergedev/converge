@@ -52,6 +52,7 @@ message RunSummary {
   int64 state_version = 26;
   google.protobuf.Timestamp created_at = 27;
   google.protobuf.Timestamp updated_at = 28;
+  string origin = 29;
 }
 
 message RunDetail {
@@ -71,6 +72,15 @@ message ActionInboxItem {
   string reason_code = 4;
   string confirmation_url = 5;
   google.protobuf.Timestamp since = 6;
+}
+
+message ActionInboxSummary {
+  int32 total_count = 1;
+  int32 escalated_count = 2;
+  int32 approvals_count = 3;
+  int32 paused_count = 4;
+  int32 external_count = 5;
+  google.protobuf.Timestamp oldest_since = 6;
 }
 
 message LeaseInfo {
@@ -175,10 +185,15 @@ message GetRunDetailResponse {
 
 message ListActionInboxRequest {
   int32 limit = 1;
+  string page_token = 2;
+  string filter = 3; // "", "all", "escalated", "approvals", "paused", "external"
 }
 
 message ListActionInboxResponse {
   repeated ActionInboxItem items = 1;
+  string next_page_token = 2;
+  int32 total_count = 3;
+  ActionInboxSummary summary = 4;
 }
 
 message ListLeasesRequest {

@@ -119,7 +119,7 @@ var ConvergeService_GetRunDetailSchema = []byte("{\"type\":\"object\",\"properti
 const ConvergeService_ListActionInboxName = "ConvergeService_ListActionInbox"
 const ConvergeService_ListActionInboxDescription = ""
 
-var ConvergeService_ListActionInboxSchema = []byte("{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\"}},\"additionalProperties\":false}")
+var ConvergeService_ListActionInboxSchema = []byte("{\"type\":\"object\",\"properties\":{\"filter\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"pageToken\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 const ConvergeService_ListLeasesName = "ConvergeService_ListLeases"
 const ConvergeService_ListLeasesDescription = ""
