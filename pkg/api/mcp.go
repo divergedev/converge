@@ -166,7 +166,11 @@ func (b *serverMCPBridge) GetRunDiff(ctx context.Context, req *convergev1.GetRun
 }
 
 func (b *serverMCPBridge) GetRunArtifact(ctx context.Context, req *convergev1.GetRunArtifactRequest) (*convergev1.GetRunArtifactResponse, error) {
-	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetRunArtifact)
+	resp, err := callMCP(ctx, b.srv, b.authToken, req, b.srv.GetRunArtifact)
+	if err == nil && resp != nil && resp.GetArtifact() != nil {
+		resp.Artifact.Data = nil
+	}
+	return resp, err
 }
 
 func (b *serverMCPBridge) SetControlFlags(ctx context.Context, req *convergev1.SetControlFlagsRequest) (*convergev1.SetControlFlagsResponse, error) {

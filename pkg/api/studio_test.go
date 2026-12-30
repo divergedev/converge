@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -96,6 +98,10 @@ func newStudioTestServer(t *testing.T, now time.Time) (*Server, *index.MemorySto
 	t.Helper()
 	store := index.NewMemoryStore()
 	broker := index.NewMemoryBroker(store)
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	pngSum := sha256.Sum256(pngBytes)
+	pngSHA := hex.EncodeToString(pngSum[:])
+
 	deps := &stubStudioDeps{
 		canaryOpen: true,
 		diff: RunDiff{
@@ -112,9 +118,9 @@ func newStudioTestServer(t *testing.T, now time.Time) (*Server, *index.MemorySto
 				ArtifactID:  "shot-png",
 				Name:        "preview.png",
 				ContentType: "image/png",
-				Data:        []byte{0x89, 0x50, 0x4e, 0x47},
-				SHA256:      "abc",
-				SizeBytes:   4,
+				Data:        pngBytes,
+				SHA256:      pngSHA,
+				SizeBytes:   int64(len(pngBytes)),
 				CreatedAt:   now,
 			},
 			"bad-svg": {

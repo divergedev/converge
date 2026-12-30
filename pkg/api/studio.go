@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -248,6 +250,35 @@ func (s *Server) recordAuthzAudit(ctx context.Context, p auth.Principal, action 
 		ev.Reason = "OK"
 	}
 	_ = s.cfg.RunIndex.AppendAuthzAudit(ctx, ev)
+}
+
+// MaxRunArtifactBytes bounds the maximum binary artifact size served by GetRunArtifact (1 MiB).
+const MaxRunArtifactBytes = 1 << 20
+
+var artifactIDPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+func validateArtifactID(id string) error {
+	if id == "" || strings.Contains(id, "..") || !artifactIDPattern.MatchString(id) {
+		return errors.New("invalid artifact_id")
+	}
+	return nil
+}
+
+func sniffRasterMagic(contentType string, data []byte) error {
+	switch contentType {
+	case "image/png":
+		if !bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")) {
+			return errors.New("artifact content does not match image/png magic bytes")
+		}
+		return nil
+	case "image/webp":
+		if len(data) < 12 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+			return errors.New("artifact content does not match image/webp magic bytes")
+		}
+		return nil
+	default:
+		return fmt.Errorf("disallowed artifact content type %q: only image/png and image/webp are permitted", contentType)
+	}
 }
 
 func requireRasterContentType(raw string) (string, error) {
@@ -837,7 +868,8 @@ func (s *Server) GetRunDiff(ctx context.Context, req *connect.Request[convergev1
 	}), nil
 }
 
-// GetRunArtifact fetches a scoped run artifact, strictly enforcing the raster-only allowlist (image/png, image/webp).
+// GetRunArtifact fetches a scoped run artifact, strictly enforcing the raster-only allowlist (image/png, image/webp),
+// magic-byte sniffing, size bounds, integrity checks, and Cache-Control: no-store.
 func (s *Server) GetRunArtifact(ctx context.Context, req *connect.Request[convergev1.GetRunArtifactRequest]) (*connect.Response[convergev1.GetRunArtifactResponse], error) {
 	var hdr http.Header
 	if req != nil {
@@ -845,12 +877,18 @@ func (s *Server) GetRunArtifact(ctx context.Context, req *connect.Request[conver
 	}
 	wfID := strings.TrimSpace(req.Msg.GetWorkflowId())
 	artID := strings.TrimSpace(req.Msg.GetArtifactId())
-	if wfID == "" || artID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("workflow_id and artifact_id are required"))
+	if wfID == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("workflow_id is required"))
+	}
+	if err := validateArtifactID(artID); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 	_, _, rec, err := s.getScopedRunAndAuthorize(ctx, hdr, wfID, auth.ActionArtifactRead)
 	if err != nil {
 		return nil, err
+	}
+	if rec.ContentRedacted {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("artifact not found"))
 	}
 	if s.cfg.ArtifactReader == nil {
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("artifact reader not configured"))
@@ -866,19 +904,39 @@ func (s *Server) GetRunArtifact(ctx context.Context, req *connect.Request[conver
 	if err != nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, err)
 	}
+	if len(art.Data) == 0 {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("artifact data is empty"))
+	}
+	if len(art.Data) > MaxRunArtifactBytes {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("artifact exceeds maximum size of %d bytes", MaxRunArtifactBytes))
+	}
+	if err := sniffRasterMagic(ct, art.Data); err != nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, err)
+	}
+	sum := sha256.Sum256(art.Data)
+	computedSHA := hex.EncodeToString(sum[:])
+	computedSize := int64(len(art.Data))
+	if declaredSHA := strings.ToLower(strings.TrimSpace(art.SHA256)); declaredSHA != "" && declaredSHA != computedSHA {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("artifact sha256 mismatch"))
+	}
+	if art.SizeBytes > 0 && art.SizeBytes != computedSize {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("artifact size_bytes mismatch"))
+	}
 	pbArt := &convergev1.RunArtifact{
 		WorkflowId:  art.WorkflowID,
 		ArtifactId:  art.ArtifactID,
 		Name:        art.Name,
 		ContentType: ct,
 		Data:        art.Data,
-		Sha256:      art.SHA256,
-		SizeBytes:   art.SizeBytes,
+		Sha256:      computedSHA,
+		SizeBytes:   computedSize,
 	}
 	if !art.CreatedAt.IsZero() {
 		pbArt.CreatedAt = timestamppb.New(art.CreatedAt)
 	}
-	return connect.NewResponse(&convergev1.GetRunArtifactResponse{Artifact: pbArt}), nil
+	resp := connect.NewResponse(&convergev1.GetRunArtifactResponse{Artifact: pbArt})
+	resp.Header().Set("Cache-Control", "no-store")
+	return resp, nil
 }
 
 // WatchRunEvents server-streams missed and live workflow execution events until context cancellation.

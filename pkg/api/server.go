@@ -321,6 +321,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 func (s *Server) withHTTPContext(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth.StripUntrustedGatewayHeaders(r)
+		if r.URL != nil && r.URL.Path == convergev1connect.ConvergeServiceGetRunArtifactProcedure {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		ctx := context.WithValue(r.Context(), httpRequestContextKey{}, r)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
