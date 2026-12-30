@@ -60,6 +60,7 @@ var sqliteMigrationFiles = []string{
 	"migrations/0004_push_devices_sqlite.sql",
 	"migrations/0005_failure_memories_sqlite.sql",
 	"migrations/0006_digest_deliveries_sqlite.sql",
+	"migrations/0007_human_gate_and_alert_state_sqlite.sql",
 }
 
 func applySQLiteMigrations(ctx context.Context, db *sql.DB, now time.Time) error {
@@ -82,6 +83,12 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		}
 		if mig == "migrations/0003_external_adoption_sqlite.sql" {
 			if err := applySQLiteMigration0003(ctx, db, mig, appliedAt); err != nil {
+				return err
+			}
+			continue
+		}
+		if mig == "migrations/0007_human_gate_and_alert_state_sqlite.sql" {
+			if err := applySQLiteMigration0007(ctx, db, mig, appliedAt); err != nil {
 				return err
 			}
 			continue
@@ -146,6 +153,59 @@ func applySQLiteMigration0003(ctx context.Context, db *sql.DB, version, appliedA
 			_ = tx.Rollback()
 			return fmt.Errorf("index/sqlite: apply migration %s index: %w", version, err)
 		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+		version, appliedAt,
+	); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("index/sqlite: record migration %s: %w", version, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("index/sqlite: commit migration %s: %w", version, err)
+	}
+	return nil
+}
+
+func applySQLiteMigration0007(ctx context.Context, db *sql.DB, version, appliedAt string) error {
+	runsCols, err := sqliteTableColumns(ctx, db, "runs")
+	if err != nil {
+		return fmt.Errorf("index/sqlite: inspect runs columns for %s: %w", version, err)
+	}
+	digestCols, err := sqliteTableColumns(ctx, db, "digest_deliveries")
+	if err != nil {
+		return fmt.Errorf("index/sqlite: inspect digest_deliveries columns for %s: %w", version, err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("index/sqlite: begin migration %s: %w", version, err)
+	}
+	if !runsCols["proofs_verified"] {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE runs ADD COLUMN proofs_verified INTEGER NOT NULL DEFAULT 0;"); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("index/sqlite: apply migration %s column proofs_verified: %w", version, err)
+		}
+	}
+	for _, col := range []struct {
+		name string
+		ddl  string
+	}{
+		{"alert_dedup_key", "ALTER TABLE digest_deliveries ADD COLUMN alert_dedup_key TEXT NOT NULL DEFAULT '';"},
+		{"resolved_at", "ALTER TABLE digest_deliveries ADD COLUMN resolved_at TEXT;"},
+	} {
+		if digestCols[col.name] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, col.ddl); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("index/sqlite: apply migration %s column %s: %w", version, col.name, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		"CREATE INDEX IF NOT EXISTS idx_digest_deliveries_active_lookup ON digest_deliveries (data_region, repo_path, change_id) WHERE resolved_at IS NULL;",
+	); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("index/sqlite: apply migration %s index: %w", version, err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
@@ -233,7 +293,7 @@ INSERT INTO runs (
   workflow_id, mission_id, run_id, kind, data_region, team, environment, tenant_id,
   repo_path, visibility, tier, priority, state, outcome, active_step, reason_code,
   attempts, max_attempts, change_id, change_url, preview_url, head_sha, ci_source_sha,
-  codemod_only, touched_protected_paths, merge_confidence, spend_cents_usd, budget_limit_cents_usd,
+  codemod_only, touched_protected_paths, proofs_verified, merge_confidence, spend_cents_usd, budget_limit_cents_usd,
   waiting_on, actor, intent_summary_sha256, snapshot_json, content_redacted, state_version,
   origin, last_evaluated_head_sha, reevaluate_after,
   content_expires_at, created_at, updated_at
@@ -241,7 +301,7 @@ INSERT INTO runs (
   ?, ?, ?, ?, ?, ?, ?, ?,
   ?, ?, ?, ?, ?, ?, ?, ?,
   ?, ?, ?, ?, ?, ?, ?,
-  ?, ?, ?, ?, ?,
+  ?, ?, ?, ?, ?, ?,
   ?, ?, ?, ?, ?, ?,
   ?, ?, ?,
   ?, ?, ?
@@ -271,6 +331,7 @@ ON CONFLICT(workflow_id) DO UPDATE SET
   ci_source_sha = excluded.ci_source_sha,
   codemod_only = excluded.codemod_only,
   touched_protected_paths = excluded.touched_protected_paths,
+  proofs_verified = excluded.proofs_verified,
   merge_confidence = excluded.merge_confidence,
   spend_cents_usd = excluded.spend_cents_usd,
   budget_limit_cents_usd = excluded.budget_limit_cents_usd,
@@ -290,7 +351,7 @@ WHERE (excluded.state_version > 0 AND runs.state_version > 0 AND excluded.state_
 		rec.WorkflowID, rec.MissionID, rec.RunID, rec.Kind, rec.DataRegion, rec.Team, rec.Environment, rec.TenantID,
 		rec.RepoPath, rec.Visibility, rec.Tier, rec.Priority, rec.State, rec.Outcome, rec.ActiveStep, rec.ReasonCode,
 		rec.Attempts, rec.MaxAttempts, rec.ChangeID, rec.ChangeURL, rec.PreviewURL, rec.HeadSHA, rec.CISourceSHA,
-		boolToInt(rec.CodemodOnly), boolToInt(rec.TouchedProtectedPaths), rec.MergeConfidence, rec.SpendCentsUSD, rec.BudgetLimitCentsUSD,
+		boolToInt(rec.CodemodOnly), boolToInt(rec.TouchedProtectedPaths), boolToInt(rec.ProofsVerified), rec.MergeConfidence, rec.SpendCentsUSD, rec.BudgetLimitCentsUSD,
 		rec.WaitingOn, rec.Actor, rec.IntentSummarySHA256, string(rec.SnapshotJSON), boolToInt(rec.ContentRedacted), rec.StateVersion,
 		rec.Origin, rec.LastEvaluatedHeadSHA, formatSQLiteNullTime(rec.ReevaluateAfter),
 		formatSQLiteNullTime(rec.ContentExpiresAt), formatSQLiteTime(rec.CreatedAt), formatSQLiteTime(rec.UpdatedAt),
@@ -305,7 +366,7 @@ const runSelectColumns = `
   workflow_id, mission_id, run_id, kind, data_region, team, environment, tenant_id,
   repo_path, visibility, tier, priority, state, outcome, active_step, reason_code,
   attempts, max_attempts, change_id, change_url, preview_url, head_sha, ci_source_sha,
-  codemod_only, touched_protected_paths, merge_confidence, spend_cents_usd, budget_limit_cents_usd,
+  codemod_only, touched_protected_paths, proofs_verified, merge_confidence, spend_cents_usd, budget_limit_cents_usd,
   waiting_on, actor, intent_summary_sha256, snapshot_json, content_redacted, state_version,
   origin, last_evaluated_head_sha, reevaluate_after,
   content_expires_at, created_at, updated_at
@@ -317,7 +378,7 @@ type rowScanner interface {
 
 func scanSQLiteRun(s rowScanner) (RunRecord, error) {
 	var rec RunRecord
-	var codemodInt, protectedInt, redactedInt int
+	var codemodInt, protectedInt, proofsVerifiedInt, redactedInt int
 	var snapStr string
 	var reevalAt sql.NullString
 	var expiresAt sql.NullString
@@ -326,7 +387,7 @@ func scanSQLiteRun(s rowScanner) (RunRecord, error) {
 		&rec.WorkflowID, &rec.MissionID, &rec.RunID, &rec.Kind, &rec.DataRegion, &rec.Team, &rec.Environment, &rec.TenantID,
 		&rec.RepoPath, &rec.Visibility, &rec.Tier, &rec.Priority, &rec.State, &rec.Outcome, &rec.ActiveStep, &rec.ReasonCode,
 		&rec.Attempts, &rec.MaxAttempts, &rec.ChangeID, &rec.ChangeURL, &rec.PreviewURL, &rec.HeadSHA, &rec.CISourceSHA,
-		&codemodInt, &protectedInt, &rec.MergeConfidence, &rec.SpendCentsUSD, &rec.BudgetLimitCentsUSD,
+		&codemodInt, &protectedInt, &proofsVerifiedInt, &rec.MergeConfidence, &rec.SpendCentsUSD, &rec.BudgetLimitCentsUSD,
 		&rec.WaitingOn, &rec.Actor, &rec.IntentSummarySHA256, &snapStr, &redactedInt, &rec.StateVersion,
 		&rec.Origin, &rec.LastEvaluatedHeadSHA, &reevalAt,
 		&expiresAt, &createdStr, &updatedStr,
@@ -336,6 +397,7 @@ func scanSQLiteRun(s rowScanner) (RunRecord, error) {
 	}
 	rec.CodemodOnly = codemodInt != 0
 	rec.TouchedProtectedPaths = protectedInt != 0
+	rec.ProofsVerified = proofsVerifiedInt != 0
 	rec.ContentRedacted = redactedInt != 0
 	rec.SnapshotJSON = []byte(snapStr)
 	if reevalAt.Valid && reevalAt.String != "" {

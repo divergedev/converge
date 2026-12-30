@@ -284,6 +284,7 @@ type Activities struct {
 	Milestones               MilestoneNotifier
 	EscalationDigest         EscalationDigestRunner
 	ImmediateEscalation      ImmediateEscalationSender
+	AlertResolver            AlertResolver
 	SandboxPoolSelector      converge.SandboxPoolSelector
 	TeamWIPCapResolver       converge.TeamWIPCapResolver
 	TrainLifecycleHook       converge.TrainLifecycleHook
@@ -303,6 +304,7 @@ type Activities struct {
 	OnExternalTriageComplete func(scanned, started, deferred int)
 	OnEscalatedReposSnapshot func(counts map[string]int)
 	OnDigestDelivery         func(sink, outcome string)
+	OnAlertResolution        func(sink, outcome string)
 	SandboxHeartbeatInterval time.Duration
 }
 

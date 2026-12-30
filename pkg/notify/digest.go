@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -14,18 +15,24 @@ import (
 type FaultDomain string
 
 const (
-	FaultDomainSecurity  FaultDomain = "security"
+	FaultDomainSecurity   FaultDomain = "security"
+	FaultDomainHumanGate  FaultDomain = "human_gate"
 	FaultDomainGovernance FaultDomain = "governance"
-	FaultDomainSystemic  FaultDomain = "systemic"
-	FaultDomainRepoLocal FaultDomain = "repo_local"
-	FaultDomainSilent    FaultDomain = "silent"
+	FaultDomainSystemic   FaultDomain = "systemic"
+	FaultDomainRepoLocal  FaultDomain = "repo_local"
+	FaultDomainSilent     FaultDomain = "silent"
 )
+
+const humanGateInboxQuery = "/ui/?tab=inbox&origin=external&reason=human_merge_ready"
 
 // ClassifyFaultDomain categorizes a RunRecord into a routing fault domain.
 func ClassifyFaultDomain(rec index.RunRecord) FaultDomain {
 	prio := strings.ToUpper(strings.TrimSpace(rec.Priority))
 	if prio == "PRIORITY_P0_SECURITY" || prio == "0" || prio == "P0" {
 		return FaultDomainSecurity
+	}
+	if rec.ProofsVerified && converge.IsHumanGateReason(rec.ReasonCode, rec.ProofsVerified) {
+		return FaultDomainHumanGate
 	}
 	switch converge.NormalizeEscalationReason(rec.ReasonCode) {
 	case "prerequisite_pending", "cooldown":
@@ -52,6 +59,7 @@ type DigestItem struct {
 	ReasonCode       string      `json:"reasonCode"`
 	NormalizedReason string      `json:"normalizedReason"`
 	FaultDomain      FaultDomain `json:"faultDomain"`
+	ProofsVerified   bool        `json:"proofsVerified,omitempty"`
 	Team             string      `json:"team"`
 	Leads            []string    `json:"leads,omitempty"`
 	SLABreached      bool        `json:"slaBreached,omitempty"`
@@ -69,19 +77,31 @@ type ClusterSummary struct {
 	Teams            []string `json:"teams,omitempty"`
 }
 
+// RetiredBatchAlert tracks a change that moved off a previous GoAlert batch dedup key
+// so the caller can close the old batch alert if no other active members remain before
+// overwriting the delivery checkpoint.
+type RetiredBatchAlert struct {
+	SinkKey          string
+	RepoPath         string
+	ChangeID         string
+	OldAlertDedupKey string
+}
+
 // DigestBatch is the deterministic payload delivered to one logical sink (optionally scoped to one team).
 type DigestBatch struct {
-	SinkKey     string           `json:"sinkKey"`
-	DataRegion  string           `json:"dataRegion"`
-	Team        string           `json:"team,omitempty"`
-	FaultDomain FaultDomain      `json:"faultDomain,omitempty"`
-	Immediate   bool             `json:"immediate,omitempty"`
-	GeneratedAt time.Time        `json:"generatedAt"`
-	StudioURL   string           `json:"studioUrl,omitempty"`
-	TotalItems  int              `json:"totalItems"`
-	Clusters    []ClusterSummary `json:"clusters,omitempty"`
-	Items       []DigestItem     `json:"items,omitempty"`
-	Checkpoints []index.DigestDeliveryRecord `json:"-"`
+	SinkKey            string                       `json:"sinkKey"`
+	DataRegion         string                       `json:"dataRegion"`
+	Team               string                       `json:"team,omitempty"`
+	FaultDomain        FaultDomain                  `json:"faultDomain,omitempty"`
+	AlertDedupKey      string                       `json:"alertDedupKey,omitempty"`
+	Immediate          bool                         `json:"immediate,omitempty"`
+	GeneratedAt        time.Time                    `json:"generatedAt"`
+	StudioURL          string                       `json:"studioUrl,omitempty"`
+	TotalItems         int                          `json:"totalItems"`
+	Clusters           []ClusterSummary             `json:"clusters,omitempty"`
+	Items              []DigestItem                 `json:"items,omitempty"`
+	Checkpoints        []index.DigestDeliveryRecord `json:"-"`
+	RetiredBatchAlerts []RetiredBatchAlert          `json:"-"`
 }
 
 // DigestPlanRequest configures a single BuildDigestPlan computation.
@@ -96,12 +116,13 @@ type DigestPlanRequest struct {
 	StudioBaseURL  string
 }
 
-// DigestPlan holds the computed per-sink batches and summary counters.
+// DigestPlan holds the computed per-sink batches, resolved stateful alerts, and summary counters.
 type DigestPlan struct {
-	Batches          []DigestBatch
-	SuppressedSilent int
-	SuppressedDedup  int
-	ClusteredItems   int
+	Batches            []DigestBatch
+	ResolvedDeliveries []index.DigestDeliveryRecord
+	SuppressedSilent   int
+	SuppressedDedup    int
+	ClusteredItems     int
 }
 
 type deliveryKey struct {
@@ -110,15 +131,26 @@ type deliveryKey struct {
 	changeID string
 }
 
+type changeKey struct {
+	repoPath string
+	changeID string
+}
+
+type matchedSink struct {
+	sinkKey     string
+	slaDur      time.Duration
+	slaBreached bool
+}
+
 // BuildDigestPlan classifies, deduplicates, suppresses systemic cross-repo clusters from team
-// fan-out, and groups escalated runs into deterministic per-sink DigestBatches.
+// fan-out, computes per-route SLA escalation matches, and identifies resolved stateful alerts.
 func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, error) {
 	var plan DigestPlan
 	now := req.Now.UTC()
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	slaDur, err := req.Policy.SLADuration()
+	policySLA, err := req.Policy.SLADuration()
 	if err != nil {
 		return plan, err
 	}
@@ -135,8 +167,12 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 	studioBase := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(req.StudioBaseURL), "/"), "/ui")
 
 	prevMap := make(map[deliveryKey]index.DigestDeliveryRecord, len(req.PrevDeliveries))
+	earliestActiveByChange := make(map[changeKey]time.Time)
 	for _, rec := range req.PrevDeliveries {
 		if region != "" && strings.ToLower(strings.TrimSpace(rec.DataRegion)) != region {
+			continue
+		}
+		if rec.ResolvedAt != nil {
 			continue
 		}
 		k := deliveryKey{
@@ -145,10 +181,20 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 			changeID: strings.TrimSpace(rec.ChangeID),
 		}
 		prevMap[k] = rec
+		if !rec.FirstNotifiedAt.IsZero() {
+			ck := changeKey{repoPath: k.repoPath, changeID: k.changeID}
+			if prevEarliest, ok := earliestActiveByChange[ck]; !ok || rec.FirstNotifiedAt.Before(prevEarliest) {
+				earliestActiveByChange[ck] = rec.FirstNotifiedAt.UTC()
+			}
+		}
 	}
 
 	// Step 1: filter & resolve owners for active escalated runs.
-	var candidates []DigestItem
+	type candidateEntry struct {
+		item      DigestItem
+		ageAnchor time.Time
+	}
+	var candidates []candidateEntry
 	for _, run := range req.Runs {
 		if !strings.EqualFold(strings.TrimSpace(run.State), "ESCALATED") {
 			continue
@@ -187,10 +233,7 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 		if len(shortSHA) > 12 {
 			shortSHA = shortSHA[:12]
 		}
-		sURL := ""
-		if studioBase != "" {
-			sURL = sanitizeURL(studioBase + "/ui/")
-		}
+		sURL := studioDeepLink(studioBase, domain)
 		item := DigestItem{
 			WorkflowID:       strings.TrimSpace(run.WorkflowID),
 			RepoPath:         strings.TrimSpace(run.RepoPath),
@@ -205,10 +248,23 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 			ReasonCode:       strings.TrimSpace(run.ReasonCode),
 			NormalizedReason: converge.NormalizeEscalationReason(run.ReasonCode),
 			FaultDomain:      domain,
+			ProofsVerified:   run.ProofsVerified,
 			Team:             team,
 			Leads:            leads,
 		}
-		candidates = append(candidates, item)
+		ck := changeKey{repoPath: item.RepoPath, changeID: item.ChangeID}
+		var ageAnchor time.Time
+		if !run.CreatedAt.IsZero() {
+			ageAnchor = run.CreatedAt.UTC()
+		} else if !run.UpdatedAt.IsZero() {
+			ageAnchor = run.UpdatedAt.UTC()
+		}
+		if prevFirst := earliestActiveByChange[ck]; !prevFirst.IsZero() {
+			if ageAnchor.IsZero() || prevFirst.Before(ageAnchor) {
+				ageAnchor = prevFirst
+			}
+		}
+		candidates = append(candidates, candidateEntry{item: item, ageAnchor: ageAnchor})
 	}
 
 	// Step 2: detect systemic cross-repo clusters among repo_local items BEFORE team fan-out.
@@ -218,7 +274,8 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 		items []DigestItem
 	}
 	byNorm := make(map[string]*clusterStats)
-	for _, item := range candidates {
+	for _, ce := range candidates {
+		item := ce.item
 		if item.FaultDomain != FaultDomainRepoLocal {
 			continue
 		}
@@ -267,52 +324,86 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 		team    string
 	}
 	batchMap := make(map[batchKey]*DigestBatch)
+	matchedActiveKeys := make(map[deliveryKey]struct{})
 	getBatch := func(sinkKey, team string, domain FaultDomain) *DigestBatch {
 		k := batchKey{sinkKey: sinkKey, team: team}
 		b, ok := batchMap[k]
 		if !ok {
-			studioURL := ""
-			if studioBase != "" {
-				studioURL = sanitizeURL(studioBase + "/ui/")
-			}
 			b = &DigestBatch{
 				SinkKey:     sinkKey,
 				DataRegion:  region,
 				Team:        team,
 				FaultDomain: domain,
 				GeneratedAt: now,
-				StudioURL:   studioURL,
+				StudioURL:   studioDeepLink(studioBase, domain),
+			}
+			if sinkCfg, ok := req.Policy.Sinks[sinkKey]; ok && strings.EqualFold(strings.TrimSpace(sinkCfg.Type), SinkTypeGoAlert) {
+				if strings.ToLower(strings.TrimSpace(sinkCfg.Granularity)) != GranularityPerItem {
+					b.AlertDedupKey = BatchDedupKey(region, sinkKey, team)
+				}
 			}
 			batchMap[k] = b
+		} else if domain == FaultDomainHumanGate && b.StudioURL == studioDeepLink(studioBase, "") {
+			b.StudioURL = studioDeepLink(studioBase, FaultDomainHumanGate)
 		}
 		return b
 	}
 
-	// Track checkpoints per cluster item so systemic clusters also advance dedup state.
-	for _, item := range candidates {
-		effectiveItem := item
-		if item.FaultDomain == FaultDomainRepoLocal && clusteredReasons[item.NormalizedReason] {
+	for _, ce := range candidates {
+		effectiveItem := ce.item
+		if effectiveItem.FaultDomain == FaultDomainRepoLocal && clusteredReasons[effectiveItem.NormalizedReason] {
 			effectiveItem.FaultDomain = FaultDomainSystemic
 		}
-		sinks, silent := matchRouteSinks(req.Policy.Routes, RouteModeDigest, effectiveItem)
+		matches, silent := matchRouteSinksWithSLA(req.Policy.Routes, RouteModeDigest, effectiveItem, policySLA, ce.ageAnchor, now)
 		if silent {
 			plan.SuppressedSilent++
 			continue
 		}
-		if len(sinks) == 0 {
+		// Retain still-ESCALATED alerts matched by immediate routes so digests never auto-close them.
+		immMatches, _ := matchRouteSinksWithSLA(req.Policy.Routes, RouteModeImmediate, effectiveItem, policySLA, ce.ageAnchor, now)
+		for _, im := range immMatches {
+			idk := deliveryKey{sinkKey: im.sinkKey, repoPath: effectiveItem.RepoPath, changeID: effectiveItem.ChangeID}
+			matchedActiveKeys[idk] = struct{}{}
+		}
+		if len(matches) == 0 {
 			continue
 		}
-		for _, sinkKey := range sinks {
-			dk := deliveryKey{sinkKey: sinkKey, repoPath: item.RepoPath, changeID: item.ChangeID}
+		for _, m := range matches {
+			dk := deliveryKey{sinkKey: m.sinkKey, repoPath: effectiveItem.RepoPath, changeID: effectiveItem.ChangeID}
+			// Mark active before dedup skip so still-open SLA-escalated alerts are never auto-closed.
+			matchedActiveKeys[dk] = struct{}{}
+
+			teamScope := effectiveItem.Team
+			if effectiveItem.FaultDomain == FaultDomainSystemic ||
+				effectiveItem.FaultDomain == FaultDomainGovernance ||
+				effectiveItem.FaultDomain == FaultDomainHumanGate {
+				if def := strings.TrimSpace(req.Policy.DefaultTeam); def != "" {
+					teamScope = def
+				}
+			}
+			alertDedup := ""
+			isGoAlertBatch := false
+			if sinkCfg, ok := req.Policy.Sinks[m.sinkKey]; ok && strings.EqualFold(strings.TrimSpace(sinkCfg.Type), SinkTypeGoAlert) {
+				if strings.ToLower(strings.TrimSpace(sinkCfg.Granularity)) == GranularityPerItem {
+					alertDedup = PerItemDedupKey(region, effectiveItem.RepoPath, effectiveItem.ChangeID)
+				} else {
+					alertDedup = BatchDedupKey(region, m.sinkKey, teamScope)
+					isGoAlertBatch = true
+				}
+			}
+
 			prev, hasPrev := prevMap[dk]
-			slaBreached := false
+			prevDedup := strings.TrimSpace(prev.AlertDedupKey)
+			alertKeyChanged := hasPrev && prevDedup != "" && alertDedup != "" && prevDedup != alertDedup
+
+			slaBreached := m.slaBreached
 			firstNotified := now
 			if hasPrev {
 				firstNotified = prev.FirstNotifiedAt
-				sameState := strings.EqualFold(strings.TrimSpace(prev.LastHeadSHA), item.HeadSHA) &&
-					strings.EqualFold(strings.TrimSpace(prev.LastReasonCode), item.ReasonCode)
-				if sameState {
-					if slaDur <= 0 || now.Sub(prev.LastNotifiedAt) < slaDur {
+				sameState := strings.EqualFold(strings.TrimSpace(prev.LastHeadSHA), effectiveItem.HeadSHA) &&
+					strings.EqualFold(strings.TrimSpace(prev.LastReasonCode), effectiveItem.ReasonCode)
+				if sameState && !alertKeyChanged {
+					if m.slaDur <= 0 || now.Sub(prev.LastNotifiedAt) < m.slaDur {
 						plan.SuppressedDedup++
 						continue
 					}
@@ -322,30 +413,52 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 			outItem := effectiveItem
 			outItem.SLABreached = slaBreached
 			outItem.FirstNotifiedAt = firstNotified
-			if !slaBreached {
-				// Keep leads for SLA breach escalation and immediate security alerts.
-				if outItem.FaultDomain != FaultDomainSecurity {
-					outItem.Leads = nil
-				}
+			if !slaBreached && outItem.FaultDomain != FaultDomainSecurity {
+				outItem.Leads = nil
 			}
-			teamScope := item.Team
-			if effectiveItem.FaultDomain == FaultDomainSystemic || effectiveItem.FaultDomain == FaultDomainGovernance {
-				teamScope = req.Policy.DefaultTeam
-			}
-			batch := getBatch(sinkKey, teamScope, effectiveItem.FaultDomain)
+			batch := getBatch(m.sinkKey, teamScope, effectiveItem.FaultDomain)
 			batch.Items = append(batch.Items, outItem)
+			if isGoAlertBatch && alertKeyChanged {
+				batch.RetiredBatchAlerts = append(batch.RetiredBatchAlerts, RetiredBatchAlert{
+					SinkKey:          m.sinkKey,
+					RepoPath:         effectiveItem.RepoPath,
+					ChangeID:         effectiveItem.ChangeID,
+					OldAlertDedupKey: prevDedup,
+				})
+			}
 			batch.Checkpoints = append(batch.Checkpoints, index.DigestDeliveryRecord{
 				DataRegion:      region,
-				SinkKey:         sinkKey,
-				RepoPath:        item.RepoPath,
-				ChangeID:        item.ChangeID,
-				LastHeadSHA:     item.HeadSHA,
-				LastReasonCode:  item.ReasonCode,
+				SinkKey:         m.sinkKey,
+				RepoPath:        effectiveItem.RepoPath,
+				ChangeID:        effectiveItem.ChangeID,
+				LastHeadSHA:     effectiveItem.HeadSHA,
+				LastReasonCode:  effectiveItem.ReasonCode,
+				AlertDedupKey:   alertDedup,
 				FirstNotifiedAt: firstNotified,
 				LastNotifiedAt:  now,
 			})
 		}
 	}
+
+	// Step 4: identify active stateful alert deliveries that are no longer active/matching.
+	for dk, rec := range prevMap {
+		sinkCfg, ok := req.Policy.Sinks[dk.sinkKey]
+		if !ok || !strings.EqualFold(strings.TrimSpace(sinkCfg.Type), SinkTypeGoAlert) {
+			continue
+		}
+		if _, stillActive := matchedActiveKeys[dk]; !stillActive {
+			plan.ResolvedDeliveries = append(plan.ResolvedDeliveries, rec)
+		}
+	}
+	sort.Slice(plan.ResolvedDeliveries, func(i, j int) bool {
+		if plan.ResolvedDeliveries[i].SinkKey != plan.ResolvedDeliveries[j].SinkKey {
+			return plan.ResolvedDeliveries[i].SinkKey < plan.ResolvedDeliveries[j].SinkKey
+		}
+		if plan.ResolvedDeliveries[i].RepoPath != plan.ResolvedDeliveries[j].RepoPath {
+			return plan.ResolvedDeliveries[i].RepoPath < plan.ResolvedDeliveries[j].RepoPath
+		}
+		return plan.ResolvedDeliveries[i].ChangeID < plan.ResolvedDeliveries[j].ChangeID
+	})
 
 	// Attach ClusterSummary entries only to systemic batches that contain at least one new/SLA item.
 	for _, b := range batchMap {
@@ -383,18 +496,26 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 
 // MatchImmediateSinks returns deduplicated sink keys matching mode=immediate for item.
 func MatchImmediateSinks(pol NotificationPolicy, item DigestItem) []string {
-	sinks, silent := matchRouteSinks(pol.Routes, RouteModeImmediate, item)
+	matches, silent := matchRouteSinksWithSLA(pol.Routes, RouteModeImmediate, item, 0, time.Time{}, time.Time{})
 	if silent {
 		return nil
+	}
+	sinks := make([]string, 0, len(matches))
+	for _, m := range matches {
+		sinks = append(sinks, m.sinkKey)
 	}
 	return sinks
 }
 
-func matchRouteSinks(routes []NotificationRoute, wantMode string, item DigestItem) ([]string, bool) {
-	seen := make(map[string]struct{})
-	var sinks []string
+func matchRouteSinksWithSLA(routes []NotificationRoute, wantMode string, item DigestItem, policySLA time.Duration, ageAnchor, now time.Time) ([]matchedSink, bool) {
+	byKey := make(map[string]matchedSink)
 	for _, r := range routes {
-		if !routeMatches(r.Match, item) {
+		routeSLA := policySLA
+		if d, err := r.SLADuration(); err == nil && d > 0 {
+			routeSLA = d
+		}
+		slaBreached := routeSLA > 0 && !ageAnchor.IsZero() && !now.IsZero() && now.Sub(ageAnchor) >= routeSLA
+		if !routeMatches(r.Match, item, slaBreached) {
 			continue
 		}
 		mode := strings.ToLower(strings.TrimSpace(r.Mode))
@@ -404,11 +525,23 @@ func matchRouteSinks(routes []NotificationRoute, wantMode string, item DigestIte
 		if mode != wantMode {
 			continue
 		}
-		if s := strings.TrimSpace(r.RouteTo); s != "" {
-			if _, ok := seen[s]; !ok {
-				seen[s] = struct{}{}
-				sinks = append(sinks, s)
+		record := func(sinkKey string) {
+			if sinkKey == "" {
+				return
 			}
+			prev, exists := byKey[sinkKey]
+			if !exists {
+				byKey[sinkKey] = matchedSink{sinkKey: sinkKey, slaDur: routeSLA, slaBreached: slaBreached}
+				return
+			}
+			if routeSLA > 0 && (prev.slaDur == 0 || routeSLA < prev.slaDur) {
+				prev.slaDur = routeSLA
+			}
+			prev.slaBreached = prev.slaBreached || slaBreached
+			byKey[sinkKey] = prev
+		}
+		if s := strings.TrimSpace(r.RouteTo); s != "" {
+			record(s)
 		}
 		if strings.EqualFold(strings.TrimSpace(r.RouteBy), "team") {
 			teamKey := strings.ToLower(strings.TrimSpace(item.Team))
@@ -422,19 +555,22 @@ func matchRouteSinks(routes []NotificationRoute, wantMode string, item DigestIte
 			if target == "" {
 				target = strings.TrimSpace(r.FallbackSink)
 			}
-			if target != "" {
-				if _, ok := seen[target]; !ok {
-					seen[target] = struct{}{}
-					sinks = append(sinks, target)
-				}
-			}
+			record(target)
 		}
 	}
-	sort.Strings(sinks)
-	return sinks, false
+	keys := make([]string, 0, len(byKey))
+	for k := range byKey {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]matchedSink, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, byKey[k])
+	}
+	return out, false
 }
 
-func routeMatches(m RouteMatch, item DigestItem) bool {
+func routeMatches(m RouteMatch, item DigestItem, slaBreached bool) bool {
 	if origin := strings.TrimSpace(m.Origin); origin != "" && !strings.EqualFold(origin, item.Origin) {
 		return false
 	}
@@ -446,6 +582,33 @@ func routeMatches(m RouteMatch, item DigestItem) bool {
 	}
 	if len(m.FaultDomains) > 0 && !containsCI(m.FaultDomains, string(item.FaultDomain)) {
 		return false
+	}
+	if m.SLABreached != nil && *m.SLABreached != slaBreached {
+		return false
+	}
+	if m.ProofsVerified != nil && *m.ProofsVerified != item.ProofsVerified {
+		return false
+	}
+	if len(m.RepoPatterns) > 0 {
+		repo := strings.Trim(strings.TrimSpace(item.RepoPath), "/")
+		matched := false
+		for _, rawPat := range m.RepoPatterns {
+			pat := strings.Trim(strings.TrimSpace(rawPat), "/")
+			if pat == "" {
+				continue
+			}
+			if strings.EqualFold(repo, pat) {
+				matched = true
+				break
+			}
+			if ok, _ := path.Match(pat, repo); ok {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
 	}
 	if len(m.ReasonCodes) > 0 {
 		matched := false
@@ -472,6 +635,16 @@ func routeMatches(m RouteMatch, item DigestItem) bool {
 		}
 	}
 	return true
+}
+
+func studioDeepLink(studioBase string, domain FaultDomain) string {
+	if studioBase == "" {
+		return ""
+	}
+	if domain == FaultDomainHumanGate {
+		return sanitizeURL(studioBase + humanGateInboxQuery)
+	}
+	return sanitizeURL(studioBase + "/ui/")
 }
 
 func containsCI(haystack []string, needle string) bool {

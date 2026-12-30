@@ -83,8 +83,9 @@ var (
 	_ CASRebaser             = (*GitLabProvider)(nil)
 	_ BlobReader             = (*GitLabProvider)(nil)
 	_ RevertCreator          = (*GitLabProvider)(nil)
-	_ ExternalChangeLister   = (*GitLabProvider)(nil)
-	_ ExternalChangeHydrator = (*GitLabProvider)(nil)
+	_ ExternalChangeLister     = (*GitLabProvider)(nil)
+	_ ExternalChangeHydrator   = (*GitLabProvider)(nil)
+	_ converge.ChangeStateChecker = (*GitLabProvider)(nil)
 )
 
 const (
@@ -236,8 +237,34 @@ func (g *GitLabProvider) GetMainHeadSHA(ctx context.Context, repoPath string) (s
 	return out.Commit.ID, nil
 }
 
+// GetChangeState returns "open", "merged", or "closed" for a GitLab merge request.
+func (g *GitLabProvider) GetChangeState(ctx context.Context, repoPath, changeID string) (string, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return "", err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return "", err
+	}
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
+	var mr gitlabMRResp
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &mr); err != nil {
+		return "", err
+	}
+	switch strings.ToLower(strings.TrimSpace(mr.State)) {
+	case "opened", "open":
+		return "open", nil
+	case "merged":
+		return "merged", nil
+	case "closed":
+		return "closed", nil
+	default:
+		return "", fmt.Errorf("vcs/gitlab: unexpected merge request state %q", mr.State)
+	}
+}
+
 type gitlabMRResp struct {
 	IID              int64    `json:"iid"`
+	State            string   `json:"state"`
 	Title            string   `json:"title"`
 	Description      string   `json:"description"`
 	SHA              string   `json:"sha"`

@@ -20,6 +20,7 @@ func TestExternalTriageAndDigestMetrics(t *testing.T) {
 	})
 	reg.RecordExternalTriageSuccess()
 	reg.IncDigestDelivery("platform-issue", "ok")
+	reg.IncAlertResolution("platform-goalert", "ok")
 
 	out := reg.Render()
 	wants := []string{
@@ -29,6 +30,7 @@ func TestExternalTriageAndDigestMetrics(t *testing.T) {
 		`converge_external_escalated_repos{reason="not_approved"} 4`,
 		`converge_external_triage_last_success_timestamp_seconds `,
 		`converge_digest_deliveries_total{sink="platform-issue",outcome="ok"} 1`,
+		`converge_alert_resolutions_total{sink="platform-goalert",outcome="ok"} 1`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(out, want) {

@@ -227,13 +227,21 @@ func TestNormalizeAuditReason_LiveControlCodes(t *testing.T) {
 		"diagnostic_signed_off",
 		"diagnostic_exported",
 		"diagnostic_export_denied",
+		"human_merge_ready",
+		"verify_only_policy",
+		"human_merge_ready:verify_only_policy",
+		"human_merge_ready:high_assurance_excluded",
 	} {
 		if got := NormalizeAuditReason(code); got != code {
 			t.Fatalf("NormalizeAuditReason(%q) = %q, want %q", code, got, code)
 		}
 	}
+	if got := NormalizeAuditReason("human_merge_ready:unknown free text"); got != "human_merge_ready" {
+		t.Fatalf("expected unknown human_merge_ready suffix collapsed to human_merge_ready, got %q", got)
+	}
 	for _, code := range []string{
 		"external_auto_merge_disabled",
+		"verify_only_policy",
 		"shadow_mode",
 		"missing_commit_authors",
 		"disallowed_external_author",

@@ -68,6 +68,8 @@ type PushDeviceStore interface {
 // so repeated sweeps deduplicate unchanged escalations while tracking first_notified_at for SLA reminders.
 type DigestDeliveryStore interface {
 	ListDigestDeliveries(ctx context.Context, dataRegion string) ([]DigestDeliveryRecord, error)
+	ListActiveDigestDeliveries(ctx context.Context, dataRegion string) ([]DigestDeliveryRecord, error)
 	UpsertDigestDeliveries(ctx context.Context, records []DigestDeliveryRecord) error
+	MarkDigestDeliveriesResolved(ctx context.Context, dataRegion string, keys []DigestDeliveryKey, resolvedAt time.Time) error
 	DeleteDigestDeliveriesBefore(ctx context.Context, dataRegion string, cutoff time.Time) (int64, error)
 }

@@ -52,6 +52,7 @@ type Registry struct {
 	externalEscalatedRepos    map[string]float64
 	externalTriageLastSuccess float64
 	digestDeliveries          map[string]int64
+	alertResolutions          map[string]int64
 }
 
 // NewRegistry creates an initialized Prometheus metrics Registry.
@@ -80,6 +81,7 @@ func NewRegistry() *Registry {
 		externalRuns:              make(map[string]int64),
 		externalEscalatedRepos:    make(map[string]float64),
 		digestDeliveries:          make(map[string]int64),
+		alertResolutions:          make(map[string]int64),
 	}
 }
 
@@ -363,6 +365,21 @@ func (r *Registry) IncDigestDelivery(sink, outcome string) {
 	r.digestDeliveries[s+"\x00"+o]++
 }
 
+// IncAlertResolution increments converge_alert_resolutions_total{sink="...",outcome="..."}.
+func (r *Registry) IncAlertResolution(sink, outcome string) {
+	s := strings.TrimSpace(sink)
+	if s == "" {
+		s = "unknown"
+	}
+	o := strings.ToLower(strings.TrimSpace(outcome))
+	if o == "" {
+		o = "unknown"
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.alertResolutions[s+"\x00"+o]++
+}
+
 // Render returns deterministic Prometheus text exposition output for all recorded metrics.
 func (r *Registry) Render() string {
 	r.mu.Lock()
@@ -398,6 +415,7 @@ func (r *Registry) Render() string {
 	externalReposSnap := copyFloatMap(r.externalEscalatedRepos)
 	externalTriageTS := r.externalTriageLastSuccess
 	digestDelivSnap := copyMap(r.digestDeliveries)
+	alertResSnap := copyMap(r.alertResolutions)
 	r.mu.Unlock()
 
 	var b strings.Builder
@@ -444,6 +462,7 @@ func (r *Registry) Render() string {
 		fmt.Fprintf(&b, "converge_external_triage_last_success_timestamp_seconds %s\n", strconv.FormatFloat(externalTriageTS, 'f', -1, 64))
 	}
 	writeCounterTwoLabels(&b, "converge_digest_deliveries_total", "Escalation digest deliveries partitioned by sink and outcome.", "sink", "outcome", digestDelivSnap)
+	writeCounterTwoLabels(&b, "converge_alert_resolutions_total", "Stateful alert auto-resolutions partitioned by sink and outcome.", "sink", "outcome", alertResSnap)
 	return b.String()
 }
 

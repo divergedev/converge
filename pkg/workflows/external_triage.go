@@ -72,6 +72,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 	shadowNoHOL := workflow.GetVersion(ctx, "triage-shadow-no-hol-block", workflow.DefaultVersion, 1) == 1
 	reevalOnUnpauseOrGrad := workflow.GetVersion(ctx, "triage-reeval-unpause-and-graduation", workflow.DefaultVersion, 1) == 1
 	recordTriageMetrics := workflow.GetVersion(ctx, "triage-record-metrics", workflow.DefaultVersion, 1) == 1
+	triageVerifyOnly := workflow.GetVersion(ctx, "triage-verify-only-v1", workflow.DefaultVersion, 1) == 1
 
 	var actRef *activities.Activities
 	shortCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
@@ -117,6 +118,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 		checkedFlags    bool
 		controlFlags    activities.ControlFlags
 		controlFlagsErr error
+		openChanges     []activities.OpenChangeRef
 	)
 	getControlFlags := func() (activities.ControlFlags, error) {
 		if !checkedFlags {
@@ -142,12 +144,13 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 			RepoPath: repo,
 		}).Get(ctx, &policy)
 		var skipReason string
+		allowVerifyOnly := triageVerifyOnly && policy.AllowExternalVerifyOnly
 		switch {
 		case policyErr != nil:
 			skipReason = "policy_resolve_error"
-		case policy.HighAssuranceExcluded:
+		case policy.HighAssuranceExcluded && !allowVerifyOnly:
 			skipReason = "high_assurance_excluded"
-		case !policy.AllowExternalAutoMerge:
+		case !policy.AllowExternalAutoMerge && !allowVerifyOnly:
 			skipReason = "external_auto_merge_disabled"
 		}
 		if skipReason != "" {
@@ -165,7 +168,14 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 			continue
 		}
 
-		serializeRepo := !shadowNoHOL || !policy.ExternalShadowMode
+		verifyOnly := triageVerifyOnly && (policy.HighAssuranceExcluded || !policy.AllowExternalAutoMerge)
+		for _, item := range items {
+			openChanges = append(openChanges, activities.OpenChangeRef{
+				RepoPath: item.change.RepoPath,
+				ChangeID: item.change.ChangeID,
+			})
+		}
+		serializeRepo := (!shadowNoHOL || !policy.ExternalShadowMode) && !verifyOnly
 		effectiveTeam := strings.TrimSpace(in.Team)
 		if effectiveTeam == "" {
 			effectiveTeam = strings.TrimSpace(policy.Team)
@@ -311,6 +321,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 				Labels:        ch.Labels,
 				WebURL:        ch.WebURL,
 				EffectiveTier: in.DefaultTier,
+				VerifyOnly:    verifyOnly,
 				TaskQueues:    in.TaskQueues,
 				Order: converge.WorkOrder{
 					RunID:          wfID,
@@ -318,7 +329,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 					Priority:       item.proposal.Priority,
 					Team:           effectiveTeam,
 					TargetRepos:    []string{ch.RepoPath},
-					AllowAutoMerge: true,
+					AllowAutoMerge: !verifyOnly,
 					DataRegion:     in.DataRegion,
 				},
 			}
@@ -354,6 +365,27 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 	if in.EnableShadowReconciliation {
 		var cal activities.ReconcileShadowDecisionsResult
 		_ = workflow.ExecuteActivity(shortCtx, actRef.ReconcileShadowDecisions, activities.ReconcileShadowDecisionsRequest{}).Get(ctx, &cal)
+	}
+	if triageVerifyOnly {
+		var unseen []activities.OpenChangeRef
+		_ = workflow.ExecuteActivity(shortCtx, actRef.ListUnseenExternalAlertChanges, activities.ListUnseenAlertChangesRequest{
+			DataRegion:  in.DataRegion,
+			Groups:      in.Groups,
+			OpenChanges: openChanges,
+		}).Get(shortCtx, &unseen)
+		if len(unseen) > 0 {
+			var closed []activities.ClosedChangeRef
+			_ = workflow.ExecuteActivity(vcsCtx, actRef.CheckExternalChangesState, activities.CheckExternalChangesStateRequest{
+				Changes: unseen,
+			}).Get(vcsCtx, &closed)
+			if len(closed) > 0 {
+				_ = workflow.ExecuteActivity(shortCtx, actRef.ReconcileClosedExternalAlerts, activities.ReconcileClosedExternalAlertsRequest{
+					DataRegion:      in.DataRegion,
+					ConfirmedClosed: closed,
+					Now:             now,
+				}).Get(shortCtx, nil)
+			}
+		}
 	}
 	if recordTriageMetrics {
 		_ = workflow.ExecuteActivity(shortCtx, actRef.RecordExternalTriageMetrics, activities.RecordExternalTriageMetricsRequest{

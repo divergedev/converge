@@ -424,3 +424,67 @@ func TestExternalTriageWorkflow_ReevaluatesOnShadowGraduationAndUnpause(t *testi
 		}
 	})
 }
+
+func TestExternalTriageWorkflow_VerifyOnlyHighAssuranceNoHOLAndReconcile(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(AdoptChangeWorkflow)
+
+	var actRef *activities.Activities
+	var captured []AdoptChangeInput
+	var reconcileReq activities.ReconcileClosedExternalAlertsRequest
+	reconcileCalled := false
+
+	env.OnActivity(actRef.ListOpenExternalChanges, mock.Anything, mock.Anything).Return([]converge.ExternalChange{
+		{RepoPath: "org/infra", ChangeID: "11", Title: "Update terraform provider", SourceBranch: "renovate/tf-1", HeadSHA: "sha-11", BaseSHA: "m1", Author: "renovate-bot"},
+		{RepoPath: "org/infra", ChangeID: "12", Title: "Update k8s chart", SourceBranch: "renovate/k8s-2", HeadSHA: "sha-12", BaseSHA: "m1", Author: "renovate-bot"},
+	}, nil)
+	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:                "org/infra",
+		Team:                    "platform",
+		HighAssuranceExcluded:   true,
+		AllowExternalAutoMerge:  false,
+		AllowExternalVerifyOnly: true,
+	}, nil)
+	env.OnActivity(actRef.LookupExternalDedupState, mock.Anything, mock.Anything).Return(activities.ExternalDedupState{}, nil)
+	env.OnActivity(actRef.UpsertRunSnapshot, mock.Anything, mock.Anything).Return(nil)
+	env.OnWorkflow(AdoptChangeWorkflow, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		captured = append(captured, args.Get(1).(AdoptChangeInput))
+	}).Return(AdoptChangeResult{Outcome: "ESCALATED", Reason: converge.NormalizedReasonHumanMergeReady, ProofsVerified: true}, nil)
+	env.OnActivity(actRef.ListUnseenExternalAlertChanges, mock.Anything, mock.Anything).Return([]activities.OpenChangeRef{
+		{RepoPath: "org/empty", ChangeID: "99"},
+	}, nil)
+	env.OnActivity(actRef.CheckExternalChangesState, mock.Anything, mock.Anything).Return([]activities.ClosedChangeRef{
+		{RepoPath: "org/empty", ChangeID: "99", State: "merged"},
+	}, nil)
+	env.OnActivity(actRef.ReconcileClosedExternalAlerts, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		reconcileCalled = true
+		reconcileReq = args.Get(1).(activities.ReconcileClosedExternalAlertsRequest)
+	}).Return(nil)
+
+	env.ExecuteWorkflow(ExternalTriageWorkflow, ExternalTriageInput{
+		Groups:      []string{"org"},
+		Authors:     []string{"renovate-bot"},
+		Team:        "platform",
+		DataRegion:  "us",
+		DefaultTier: converge.AutonomyTier0Automated,
+	})
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("triage workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res ExternalTriageResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.SkippedPolicy != 0 || res.Started != 2 || res.Deferred != 0 {
+		t.Fatalf("expected both verify_only MRs started without HOL blocking, got %+v", res)
+	}
+	for _, in := range captured {
+		if !in.VerifyOnly || in.Order.AllowAutoMerge {
+			t.Fatalf("expected VerifyOnly=true and AllowAutoMerge=false, got %+v", in)
+		}
+	}
+	if !reconcileCalled || len(reconcileReq.ConfirmedClosed) != 1 || reconcileReq.ConfirmedClosed[0].RepoPath != "org/empty" || reconcileReq.ConfirmedClosed[0].ChangeID != "99" {
+		t.Fatalf("unexpected ReconcileClosedExternalAlerts call: called=%v req=%+v", reconcileCalled, reconcileReq)
+	}
+}

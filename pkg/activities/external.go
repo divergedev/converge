@@ -278,7 +278,7 @@ func (a *Activities) ListOpenExternalChanges(ctx context.Context, req ListOpenEx
 			allowed, cached := policyCache[repo]
 			if !cached {
 				pol, pErr := a.Policy.ResolveRepoPolicy(ctx, repo)
-				allowed = pErr == nil && !pol.HighAssuranceExcluded && pol.AllowExternalAutoMerge
+				allowed = pErr == nil && ((!pol.HighAssuranceExcluded && pol.AllowExternalAutoMerge) || pol.AllowExternalVerifyOnly)
 				policyCache[repo] = allowed
 			}
 			if !allowed {
@@ -310,6 +310,39 @@ func (a *Activities) HydrateExternalChange(ctx context.Context, req HydrateExter
 		return converge.ExternalChangeDetails{}, nil
 	}
 	return h.HydrateExternalChange(ctx, req.RepoPath, req.ChangeID)
+}
+
+// CheckExternalChangesStateRequest asks the VCS edge worker to confirm open/merged/closed state.
+type CheckExternalChangesStateRequest struct {
+	Changes []OpenChangeRef `json:"changes,omitempty"`
+}
+
+// CheckExternalChangesState inspects each change via ChangeStateChecker and returns only those
+// explicitly confirmed "merged" or "closed" (failing closed on open states or lookup errors).
+func (a *Activities) CheckExternalChangesState(ctx context.Context, req CheckExternalChangesStateRequest) ([]ClosedChangeRef, error) {
+	checker, ok := a.VCS.(converge.ChangeStateChecker)
+	if !ok || len(req.Changes) == 0 {
+		return nil, nil
+	}
+	var closed []ClosedChangeRef
+	for _, ch := range req.Changes {
+		if ctx.Err() != nil {
+			return closed, ctx.Err()
+		}
+		state, err := checker.GetChangeState(ctx, ch.RepoPath, ch.ChangeID)
+		if err != nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(state)) {
+		case "merged", "closed":
+			closed = append(closed, ClosedChangeRef{
+				RepoPath: ch.RepoPath,
+				ChangeID: ch.ChangeID,
+				State:    strings.ToLower(strings.TrimSpace(state)),
+			})
+		}
+	}
+	return closed, nil
 }
 
 // RecordShadowDecisionRequest records a shadow evaluation metric outcome.
@@ -471,6 +504,9 @@ func FormatExternalReceipt(runID, outcome, headSHA, reason string, proofs []conv
 	fmt.Fprintf(&b, "%s\n## Converge Proof Receipt — `%s`\n\n", DefaultReceiptMarker, strings.ToUpper(strings.TrimSpace(outcome)))
 	fmt.Fprintf(&b, "- **Run ID:** `%s` (`%s`)\n", strings.TrimSpace(runID), strings.TrimSpace(headSHA))
 	if r := strings.TrimSpace(reason); r != "" {
+		if converge.NormalizeEscalationReason(r) == converge.NormalizedReasonHumanMergeReady {
+			b.WriteString("- **Status:** Pre-flight verified (CI + proofs + AI review green) — human review & merge required\n")
+		}
 		fmt.Fprintf(&b, "- **Reason:** `%s`\n", strings.ReplaceAll(r, "`", "'"))
 	}
 	b.WriteString("\n### Criteria\n")

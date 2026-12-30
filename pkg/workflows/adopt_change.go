@@ -21,6 +21,7 @@ const (
 	defaultAdoptMergeableTimeout = 30 * time.Second
 	defaultExternalManagedLabel  = "converge-managed"
 	defaultDeferredReevaluate    = 15 * time.Minute
+	humanGateReevaluateInterval  = 2 * time.Hour
 )
 
 // AdoptChangeInput configures a zero-sandbox AdoptChangeWorkflow execution for an external PR/MR.
@@ -46,6 +47,7 @@ type AdoptChangeInput struct {
 	MergeableTimeout       time.Duration         `json:"mergeableTimeout,omitempty"`
 	ExtraProtectedPatterns []string              `json:"extraProtectedPatterns,omitempty"`
 	LiveControlEnabled     bool                  `json:"liveControlEnabled,omitempty"`
+	VerifyOnly             bool                  `json:"verifyOnly,omitempty"`
 	MaxPauseDuration       time.Duration         `json:"maxPauseDuration,omitempty"`
 	TaskQueues             TaskQueues            `json:"taskQueues,omitempty"`
 	Metadata               map[string]string     `json:"metadata,omitempty"`
@@ -60,6 +62,7 @@ type AdoptChangeResult struct {
 	ShadowDecision  string               `json:"shadowDecision,omitempty"`
 	HeadSHA         string               `json:"headSha"`
 	Reason          string               `json:"reason"`
+	ProofsVerified  bool                 `json:"proofsVerified,omitempty"`
 	Rebases         int                  `json:"rebases,omitempty"`
 	ReevaluateAfter *time.Time           `json:"reevaluateAfter,omitempty"`
 	Proof           converge.ProofBundle `json:"proof"`
@@ -102,6 +105,7 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 		pollInterval = defaultAdoptPollInterval
 	}
 	explicitWaitTimeout := workflow.GetVersion(ctx, "adopt-explicit-wait-timeout", workflow.DefaultVersion, 1) == 1
+	verifyOnlyV1 := workflow.GetVersion(ctx, "adopt-verify-only-human-gate-v1", workflow.DefaultVersion, 1) == 1
 	maxWait := in.MaxWait
 	if maxWait <= 0 {
 		if explicitWaitTimeout {
@@ -189,7 +193,7 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 		}).Get(shortCtx, nil)
 	}
 
-	upsertIndex := func(state, outcome, reason string, reeval *time.Time) {
+	upsertIndexWithProofs := func(state, outcome, reason string, reeval *time.Time, proofsVerified bool) {
 		stateVersion++
 		if err := workflow.ExecuteActivity(shortCtx, actRef.UpsertRunSnapshot, index.RunRecord{
 			WorkflowID:           wfID,
@@ -211,6 +215,7 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 			ChangeURL:            in.WebURL,
 			HeadSHA:              headSHA,
 			CISourceSHA:          ciSourceSHA,
+			ProofsVerified:       proofsVerified,
 			MergeConfidence:      reviewDecision.MergeConfidence,
 			Actor:                in.Author,
 			Origin:               string(converge.OriginExternal),
@@ -222,6 +227,9 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 			workflow.GetLogger(ctx).Warn("UpsertRunSnapshot failed",
 				"workflow_id", wfID, "state", state, "outcome", outcome, "error", err)
 		}
+	}
+	upsertIndex := func(state, outcome, reason string, reeval *time.Time) {
+		upsertIndexWithProofs(state, outcome, reason, reeval, false)
 	}
 
 	archiveAudit := func(outcome, reason string, proof converge.ProofBundle) {
@@ -248,6 +256,19 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 		}).Get(vcsCtx, nil)
 	}
 
+	resolveChangeAlerts := func(reason string) {
+		if !verifyOnlyV1 {
+			return
+		}
+		_ = workflow.ExecuteActivity(shortCtx, actRef.ResolveChangeAlerts, activities.ResolveChangeAlertsRequest{
+			DataRegion: in.Order.DataRegion,
+			RepoPath:   in.RepoPath,
+			ChangeID:   in.ChangeID,
+			Reason:     reason,
+			Now:        workflow.Now(ctx).UTC(),
+		}).Get(shortCtx, nil)
+	}
+
 	invalidateForNewHead := func(newHead, newBase string) {
 		if h := strings.TrimSpace(newHead); h != "" {
 			headSHA = h
@@ -261,6 +282,7 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 		ciDiagnostic = ""
 		hasReview = false
 		reviewDecision = converge.ReviewDecision{}
+		resolveChangeAlerts("head_advanced")
 	}
 
 	applyReviewSignal := func(sig ReviewVerdictSignal) (applied bool) {
@@ -495,7 +517,8 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 	}).Get(ctx, &policy); err != nil {
 		return AdoptChangeResult{}, err
 	}
-	if policy.HighAssuranceExcluded {
+	allowVerifyOnly := verifyOnlyV1 && policy.AllowExternalVerifyOnly
+	if policy.HighAssuranceExcluded && !allowVerifyOnly {
 		return AdoptChangeResult{
 			RunID:    runID,
 			RepoPath: in.RepoPath,
@@ -505,7 +528,7 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 			Reason:   "high_assurance_excluded",
 		}, nil
 	}
-	if !policy.AllowExternalAutoMerge {
+	if !policy.AllowExternalAutoMerge && !allowVerifyOnly {
 		return AdoptChangeResult{
 			RunID:    runID,
 			RepoPath: in.RepoPath,
@@ -515,12 +538,13 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 			Reason:   "external_auto_merge_disabled",
 		}, nil
 	}
+	isVerifyOnly := verifyOnlyV1 && (in.VerifyOnly || policy.HighAssuranceExcluded || !policy.AllowExternalAutoMerge)
 
 	emitTrace("AdoptExternalMR", "PUBLISHED", 0)
 	upsertIndex("PUBLISHED", "", "", nil)
 
 	syncReasonLabels := workflow.GetVersion(ctx, "adopt-escalation-reason-labels", workflow.DefaultVersion, 1) == 1
-	finalizeExternalOutcome := func(outcome, reason string) {
+	finalizeExternalOutcomeWithProofs := func(outcome, reason string, proofsVerified bool) {
 		if !syncReasonLabels || policy.ExternalShadowMode {
 			return
 		}
@@ -547,19 +571,23 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 				team = strings.TrimSpace(policy.Team)
 			}
 			_ = workflow.ExecuteActivity(shortCtx, actRef.SendImmediateEscalation, activities.ImmediateEscalationRequest{
-				WorkflowID: wfID,
-				DataRegion: in.Order.DataRegion,
-				Team:       team,
-				RepoPath:   in.RepoPath,
-				ChangeID:   in.ChangeID,
-				ChangeURL:  in.WebURL,
-				HeadSHA:    headSHA,
-				Origin:     string(converge.OriginExternal),
-				Priority:   fmt.Sprintf("%d", in.Order.Priority),
-				ReasonCode: reason,
-				Timestamp:  workflow.Now(ctx).UTC(),
+				WorkflowID:     wfID,
+				DataRegion:     in.Order.DataRegion,
+				Team:           team,
+				RepoPath:       in.RepoPath,
+				ChangeID:       in.ChangeID,
+				ChangeURL:      in.WebURL,
+				HeadSHA:        headSHA,
+				Origin:         string(converge.OriginExternal),
+				Priority:       fmt.Sprintf("%d", in.Order.Priority),
+				ReasonCode:     reason,
+				ProofsVerified: proofsVerified,
+				Timestamp:      workflow.Now(ctx).UTC(),
 			}).Get(shortCtx, nil)
 		}
+	}
+	finalizeExternalOutcome := func(outcome, reason string) {
+		finalizeExternalOutcomeWithProofs(outcome, reason, false)
 	}
 
 	if !policy.ExternalShadowMode {
@@ -842,6 +870,7 @@ adoptLoop:
 			if ciDiagnostic != "" {
 				reason = "ci_failed: " + ciDiagnostic
 			}
+			resolveChangeAlerts("ci_failed")
 			emitTrace("EscalateDraft", "ESCALATED", 0)
 			postReceipt("ESCALATED", reason, proof.Results)
 			upsertIndex("ESCALATED", "ESCALATED", "ci_failed", verRes.ReevaluateAfter)
@@ -889,6 +918,67 @@ adoptLoop:
 		}
 
 		proof.CISourceSHA = ciSourceSHA
+
+		proofsVerified := false
+		if verifyOnlyV1 {
+			proofsVerified = converge.EvaluateProofsVerified(converge.AutoMergeInput{
+				EffectiveTier: in.EffectiveTier,
+				Policy:        policy,
+				Order:         in.Order,
+				Proof:         proof,
+				Review:        reviewDecision,
+				LiveChange:    liveState,
+			})
+		}
+
+		// Advisory verify_only / high-assurance mode: never acquire MERGING lease, approve, or merge.
+		if isVerifyOnly {
+			gateSubReason := "verify_only_policy"
+			if policy.HighAssuranceExcluded {
+				gateSubReason = "high_assurance_excluded"
+			}
+			reason := gateSubReason
+			receiptReason := gateSubReason
+			reevalAfter := verRes.ReevaluateAfter
+			if proofsVerified {
+				reason = converge.NormalizedReasonHumanMergeReady
+				receiptReason = converge.NormalizedReasonHumanMergeReady + ":" + gateSubReason
+				if reevalAfter == nil {
+					t := workflow.Now(ctx).UTC().Add(humanGateReevaluateInterval)
+					reevalAfter = &t
+				}
+			} else {
+				dec := converge.EvaluateAutoMerge(converge.AutoMergeInput{
+					EffectiveTier: in.EffectiveTier,
+					Policy:        policy,
+					Order:         in.Order,
+					Proof:         proof,
+					Review:        reviewDecision,
+					LiveChange:    liveState,
+				})
+				if dec.Reason != "" {
+					reason = dec.Reason
+					receiptReason = dec.Reason
+				}
+			}
+			emitTrace("EscalateDraft", "ESCALATED", 0)
+			postReceipt("ESCALATED", receiptReason, proof.Results)
+			upsertIndexWithProofs("ESCALATED", "ESCALATED", reason, reevalAfter, proofsVerified)
+			archiveAudit("ESCALATED", receiptReason, proof)
+			finalizeExternalOutcomeWithProofs("ESCALATED", reason, proofsVerified)
+			return AdoptChangeResult{
+				RunID:           runID,
+				RepoPath:        in.RepoPath,
+				ChangeID:        in.ChangeID,
+				Outcome:         "ESCALATED",
+				HeadSHA:         headSHA,
+				Reason:          reason,
+				ProofsVerified:  proofsVerified,
+				Rebases:         rebases,
+				ReevaluateAfter: reevalAfter,
+				Proof:           proof,
+			}, nil
+		}
 
 		// 5. Shadow mode: simulate decision without approving, merging, or mutating PR body.
 		if policy.ExternalShadowMode {
@@ -1010,6 +1100,18 @@ adoptLoop:
 			}
 		}
 
+		// Recompute after signal drain so a late review verdict cannot leave ProofsVerified stale.
+		if verifyOnlyV1 {
+			proofsVerified = converge.EvaluateProofsVerified(converge.AutoMergeInput{
+				EffectiveTier: in.EffectiveTier,
+				Policy:        policy,
+				Order:         in.Order,
+				Proof:         proof,
+				Review:        reviewDecision,
+				LiveChange:    liveState,
+			})
+		}
+
 		decision := converge.EvaluateAutoMerge(converge.AutoMergeInput{
 			EffectiveTier: in.EffectiveTier,
 			Policy:        policy,
@@ -1076,19 +1178,31 @@ adoptLoop:
 				}, nil
 			}
 			emitTrace("EscalateDraft", "ESCALATED", 0)
-			postReceipt("ESCALATED", decision.Reason, proof.Results)
-			upsertIndex("ESCALATED", "ESCALATED", decision.Reason, verRes.ReevaluateAfter)
-			archiveAudit("ESCALATED", decision.Reason, proof)
-			finalizeExternalOutcome("ESCALATED", decision.Reason)
+			escReason := decision.Reason
+			receiptReason := decision.Reason
+			reevalAfter := verRes.ReevaluateAfter
+			if verifyOnlyV1 && proofsVerified && converge.IsHumanGateReason(decision.Reason, true) {
+				escReason = converge.NormalizedReasonHumanMergeReady
+				receiptReason = converge.NormalizedReasonHumanMergeReady + ":" + decision.Reason
+				if reevalAfter == nil {
+					t := workflow.Now(ctx).UTC().Add(humanGateReevaluateInterval)
+					reevalAfter = &t
+				}
+			}
+			postReceipt("ESCALATED", receiptReason, proof.Results)
+			upsertIndexWithProofs("ESCALATED", "ESCALATED", escReason, reevalAfter, proofsVerified)
+			archiveAudit("ESCALATED", receiptReason, proof)
+			finalizeExternalOutcomeWithProofs("ESCALATED", escReason, proofsVerified)
 			return AdoptChangeResult{
 				RunID:           runID,
 				RepoPath:        in.RepoPath,
 				ChangeID:        in.ChangeID,
 				Outcome:         "ESCALATED",
 				HeadSHA:         headSHA,
-				Reason:          decision.Reason,
+				Reason:          escReason,
+				ProofsVerified:  proofsVerified,
 				Rebases:         rebases,
-				ReevaluateAfter: verRes.ReevaluateAfter,
+				ReevaluateAfter: reevalAfter,
 				Proof:           proof,
 			}, nil
 		}
