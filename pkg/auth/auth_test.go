@@ -403,28 +403,28 @@ func TestTenantScopeIsolationAnd404Masking(t *testing.T) {
 		ID:          "alice@example.com",
 		Kind:        PrincipalHuman,
 		Channel:     ChannelWebInteractive,
-		ScopedRoles: map[string]string{"team:platform": "engineer", "tenant:hosp-a": "lead"},
+		ScopedRoles: map[string]string{"team:platform": "engineer", "tenant:tenant-a": "lead"},
 	}
 
-	// Allowed on hosp-a, denied on hosp-b.
+	// Allowed on tenant-a, denied on tenant-b.
 	decA, err := eng.Authorize(t.Context(), AuthzRequest{
 		Principal: hospAUser,
 		Action:    ActionMissionRead,
 		Team:      "platform",
-		TenantID:  "hosp-a",
+		TenantID:  "tenant-a",
 	})
 	if err != nil || !decA.Allowed {
-		t.Fatalf("expected hosp-a read allowed, got %+v err=%v", decA, err)
+		t.Fatalf("expected tenant-a read allowed, got %+v err=%v", decA, err)
 	}
 
 	decB, err := eng.Authorize(t.Context(), AuthzRequest{
 		Principal: hospAUser,
 		Action:    ActionMissionRead,
 		Team:      "platform",
-		TenantID:  "hosp-b",
+		TenantID:  "tenant-b",
 	})
 	if err != nil || decB.Allowed || decB.Code != "TENANT_ACCESS_DENIED" {
-		t.Fatalf("expected TENANT_ACCESS_DENIED for hosp-b, got %+v err=%v", decB, err)
+		t.Fatalf("expected TENANT_ACCESS_DENIED for tenant-b, got %+v err=%v", decB, err)
 	}
 
 	// Security auditor has global read across tenants.
@@ -438,7 +438,7 @@ func TestTenantScopeIsolationAnd404Masking(t *testing.T) {
 		Principal: auditor,
 		Action:    ActionMissionRead,
 		Team:      "platform",
-		TenantID:  "hosp-b",
+		TenantID:  "tenant-b",
 	})
 	if err != nil || !decAudit.Allowed {
 		t.Fatalf("expected security-auditor global read, got %+v err=%v", decAudit, err)
@@ -448,7 +448,7 @@ func TestTenantScopeIsolationAnd404Masking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rs.GlobalRead || len(rs.ReadableTenants) != 1 || rs.ReadableTenants[0] != "hosp-a" || len(rs.ReadableTeams) != 1 || rs.ReadableTeams[0] != "platform" {
+	if rs.GlobalRead || len(rs.ReadableTenants) != 1 || rs.ReadableTenants[0] != "tenant-a" || len(rs.ReadableTeams) != 1 || rs.ReadableTeams[0] != "platform" {
 		t.Fatalf("unexpected ReadScope: %+v", rs)
 	}
 }
@@ -587,32 +587,32 @@ func TestPolicyEngine_MultiTenantEscalationAndUnmappedRepoLeak(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Principal holds team:platform=[engineer] AND tenant:hosp-a=[viewer].
-	// Must be allowed mission:read on tenant:hosp-a, but DENIED task:submit on tenant:hosp-a.
+	// Principal holds team:platform=[engineer] AND tenant:tenant-a=[viewer].
+	// Must be allowed mission:read on tenant:tenant-a, but DENIED task:submit on tenant:tenant-a.
 	mixedUser := Principal{
 		ID:      "mixed@example.com",
 		Kind:    PrincipalHuman,
 		Channel: ChannelWebInteractive,
 		ScopedRoles: map[string]string{
 			"team:platform": "engineer",
-			"tenant:hosp-a": "viewer",
+			"tenant:tenant-a": "viewer",
 		},
 	}
 	if d, err := eng.Authorize(t.Context(), AuthzRequest{
 		Principal: mixedUser,
 		Action:    ActionMissionRead,
 		Team:      "platform",
-		TenantID:  "hosp-a",
+		TenantID:  "tenant-a",
 	}); err != nil || !d.Allowed {
-		t.Fatalf("expected viewer grant on tenant:hosp-a to allow mission:read, got %+v err=%v", d, err)
+		t.Fatalf("expected viewer grant on tenant:tenant-a to allow mission:read, got %+v err=%v", d, err)
 	}
 	if d, err := eng.Authorize(t.Context(), AuthzRequest{
 		Principal: mixedUser,
 		Action:    ActionTaskSubmit,
 		Team:      "platform",
-		TenantID:  "hosp-a",
+		TenantID:  "tenant-a",
 	}); err != nil || d.Allowed {
-		t.Fatalf("expected team:platform engineer NOT to escalate onto tenant:hosp-a viewer grant, got %+v err=%v", d, err)
+		t.Fatalf("expected team:platform engineer NOT to escalate onto tenant:tenant-a viewer grant, got %+v err=%v", d, err)
 	}
 
 	// Principal with scope:scoped role ("engineer") in GlobalRoles must NOT authorize unmapped repos (Team == "").
@@ -1425,7 +1425,7 @@ func TestPolicyEngine_GlobalReadRolesAndVisibilityRestrictedIsolation(t *testing
 		if d, err := eng.Authorize(ctx, AuthzRequest{
 			Principal: p,
 			Action:    ActionMissionRead,
-			TenantID:  "hosp-a",
+			TenantID:  "tenant-a",
 		}); err != nil || d.Allowed || d.Code != "TENANT_ACCESS_DENIED" {
 			t.Fatalf("role %q expected TENANT_ACCESS_DENIED, got %+v err=%v", roleName, d, err)
 		}
@@ -1450,7 +1450,7 @@ func TestPolicyEngine_GlobalReadRolesAndVisibilityRestrictedIsolation(t *testing
 			Principal:  p,
 			Action:     ActionMissionRead,
 			Team:       "team-b",
-			TenantID:   "hosp-a",
+			TenantID:   "tenant-a",
 			Visibility: VisibilityRestricted,
 		}); err != nil || !d.Allowed {
 			t.Fatalf("role %q expected restricted tenant read allowed, got %+v err=%v", roleName, d, err)
@@ -1570,14 +1570,14 @@ func TestPolicyEngine_RunOnlyGlobalRoleNoMissionWildcard(t *testing.T) {
 		ID:          "spec@example.com",
 		Kind:        PrincipalHuman,
 		Channel:     ChannelWebInteractive,
-		ScopedRoles: map[string]string{"tenant:hosp-a": "spec-contributor"},
+		ScopedRoles: map[string]string{"tenant:tenant-a": "spec-contributor"},
 	}
 	specMissionScope, err := eng.ReadScopeForAction(t.Context(), specUser, ActionMissionRead)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(specMissionScope.ReadableTenants) != 1 || specMissionScope.ReadableTenants[0] != "hosp-a" {
-		t.Fatalf("expected tenant spec-contributor to read missions for hosp-a, got %+v", specMissionScope)
+	if len(specMissionScope.ReadableTenants) != 1 || specMissionScope.ReadableTenants[0] != "tenant-a" {
+		t.Fatalf("expected tenant spec-contributor to read missions for tenant-a, got %+v", specMissionScope)
 	}
 	specRunScope, err := eng.ReadScopeForAction(t.Context(), specUser, ActionRunRead)
 	if err != nil {
@@ -1593,7 +1593,7 @@ func TestPolicyEngine_RunOnlyGlobalRoleNoMissionWildcard(t *testing.T) {
 		Kind:    PrincipalHuman,
 		Channel: ChannelWebInteractive,
 		ScopedRoles: map[string]string{
-			"tenant:hosp-a": "removed-role",
+			"tenant:tenant-a": "removed-role",
 			"team:platform": "removed-role",
 		},
 	}
@@ -1612,14 +1612,14 @@ func TestPolicyEngine_RunOnlyGlobalRoleNoMissionWildcard(t *testing.T) {
 		t.Fatalf("expected undefined scoped roles to yield empty ReadScopeForAction, got %+v", unknownActionRS)
 	}
 
-	// Combined global sre + tenant spec-contributor preserves non-restricted hosp-a access for run:read
+	// Combined global sre + tenant spec-contributor preserves non-restricted tenant-a access for run:read
 	// without granting restricted access.
 	combined := Principal{
 		ID:          "sre-spec@example.com",
 		Kind:        PrincipalHuman,
 		Channel:     ChannelWebInteractive,
 		GlobalRoles: []string{"sre"},
-		ScopedRoles: map[string]string{"tenant:hosp-a": "spec-contributor"},
+		ScopedRoles: map[string]string{"tenant:tenant-a": "spec-contributor"},
 	}
 	combinedRunRS, err := eng.ReadScopeForAction(t.Context(), combined, ActionRunRead)
 	if err != nil {
@@ -1627,7 +1627,7 @@ func TestPolicyEngine_RunOnlyGlobalRoleNoMissionWildcard(t *testing.T) {
 	}
 	if len(combinedRunRS.ReadableTeams) != 1 || combinedRunRS.ReadableTeams[0] != "*" ||
 		len(combinedRunRS.ReadableTenants) != 0 ||
-		len(combinedRunRS.NonRestrictedTenants) != 1 || combinedRunRS.NonRestrictedTenants[0] != "hosp-a" {
+		len(combinedRunRS.NonRestrictedTenants) != 1 || combinedRunRS.NonRestrictedTenants[0] != "tenant-a" {
 		t.Fatalf("unexpected combined run:read scope: %+v", combinedRunRS)
 	}
 

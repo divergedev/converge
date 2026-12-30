@@ -99,7 +99,7 @@ func newStudioTestServer(t *testing.T, now time.Time) (*Server, *index.MemorySto
 	deps := &stubStudioDeps{
 		canaryOpen: true,
 		diff: RunDiff{
-			WorkflowID: "wf-hosp-a",
+			WorkflowID: "wf-tenant-a",
 			RepoPath:   "github.com/org/a",
 			BaseSHA:    "base-1",
 			HeadSHA:    "head-1",
@@ -108,7 +108,7 @@ func newStudioTestServer(t *testing.T, now time.Time) (*Server, *index.MemorySto
 		},
 		artifacts: map[string]RunArtifact{
 			"shot-png": {
-				WorkflowID:  "wf-hosp-a",
+				WorkflowID:  "wf-tenant-a",
 				ArtifactID:  "shot-png",
 				Name:        "preview.png",
 				ContentType: "image/png",
@@ -118,14 +118,14 @@ func newStudioTestServer(t *testing.T, now time.Time) (*Server, *index.MemorySto
 				CreatedAt:   now,
 			},
 			"bad-svg": {
-				WorkflowID:  "wf-hosp-a",
+				WorkflowID:  "wf-tenant-a",
 				ArtifactID:  "bad-svg",
 				Name:        "xss.svg",
 				ContentType: "image/svg+xml",
 				Data:        []byte("<svg onload=alert(1)/>"),
 			},
 			"bad-html": {
-				WorkflowID:  "wf-hosp-a",
+				WorkflowID:  "wf-tenant-a",
 				ArtifactID:  "bad-html",
 				Name:        "xss.html",
 				ContentType: "text/html; charset=utf-8",
@@ -139,32 +139,32 @@ func newStudioTestServer(t *testing.T, now time.Time) (*Server, *index.MemorySto
 			SchemaVersion:    "converge.v1.AuditChainRecord.v2",
 		},
 		leases: []LeaseInfo{
-			{RepoPath: "github.com/org/a", HolderWorkflowID: "wf-hosp-a", Team: "platform", DataRegion: "us-central1"},
+			{RepoPath: "github.com/org/a", HolderWorkflowID: "wf-tenant-a", Team: "platform", DataRegion: "us-central1"},
 			{RepoPath: "github.com/org/eu", HolderWorkflowID: "wf-eu", Team: "payments", DataRegion: "eu-west1"},
 		},
 		repos: []CatalogRepo{
-			{RepoPath: "github.com/org/a", Team: "platform", TenantID: "hosp-a", DataRegion: "us-central1", Visibility: auth.VisibilityTeamScoped},
-			{RepoPath: "github.com/org/b", Team: "platform", TenantID: "hosp-b", DataRegion: "us-central1", Visibility: auth.VisibilityTeamScoped},
+			{RepoPath: "github.com/org/a", Team: "platform", TenantID: "tenant-a", DataRegion: "us-central1", Visibility: auth.VisibilityTeamScoped},
+			{RepoPath: "github.com/org/b", Team: "platform", TenantID: "tenant-b", DataRegion: "us-central1", Visibility: auth.VisibilityTeamScoped},
 		},
 	}
 
 	ctx := context.Background()
 	_ = store.UpsertRun(ctx, index.RunRecord{
-		WorkflowID: "wf-hosp-a", RunID: "r1", MissionID: "m-hosp-a",
-		Kind: "repo_task", DataRegion: "us-central1", Team: "platform", TenantID: "hosp-a",
+		WorkflowID: "wf-tenant-a", RunID: "r1", MissionID: "m-tenant-a",
+		Kind: "repo_task", DataRegion: "us-central1", Team: "platform", TenantID: "tenant-a",
 		RepoPath: "github.com/org/a", Visibility: auth.VisibilityTeamScoped,
 		State: "WAITING_APPROVAL", WaitingOn: "lead", SpendCentsUSD: 250, Attempts: 1,
 		HeadSHA: "head-1", SnapshotJSON: []byte(`{"state":"WAITING_APPROVAL","changeUrl":"https://github.com/org/a/pull/1"}`),
 		StateVersion: 1, UpdatedAt: now,
 	})
 	_ = store.UpsertRun(ctx, index.RunRecord{
-		WorkflowID: "wf-hosp-b", RunID: "r2", MissionID: "m-hosp-b",
-		Kind: "repo_task", DataRegion: "us-central1", Team: "platform", TenantID: "hosp-b",
+		WorkflowID: "wf-tenant-b", RunID: "r2", MissionID: "m-tenant-b",
+		Kind: "repo_task", DataRegion: "us-central1", Team: "platform", TenantID: "tenant-b",
 		RepoPath: "github.com/org/b", Visibility: auth.VisibilityOrgWide,
 		State: "ESCALATED", WaitingOn: "lead", SpendCentsUSD: 999, Attempts: 2,
 		HeadSHA: "head-2", StateVersion: 1, UpdatedAt: now,
 	})
-	_, _ = store.AppendRunEvent(ctx, "wf-hosp-a", "StartRun", []byte(`{"state":"INIT"}`))
+	_, _ = store.AppendRunEvent(ctx, "wf-tenant-a", "StartRun", []byte(`{"state":"INIT"}`))
 
 	eng, err := auth.NewPolicyEngine(auth.DefaultPolicy())
 	if err != nil {
@@ -186,7 +186,7 @@ func newStudioTestServer(t *testing.T, now time.Time) (*Server, *index.MemorySto
 				ID:             "eng@example.com",
 				Email:          "eng@example.com",
 				Kind:           auth.PrincipalHuman,
-				ScopedRoles:    map[string]string{"team:platform": "engineer", "tenant:hosp-a": "engineer"},
+				ScopedRoles:    map[string]string{"team:platform": "engineer", "tenant:tenant-a": "engineer"},
 				AllowedRegions: []string{"us-central1"},
 			},
 			"admin@example.com": {
@@ -194,7 +194,7 @@ func newStudioTestServer(t *testing.T, now time.Time) (*Server, *index.MemorySto
 				Email:          "admin@example.com",
 				Kind:           auth.PrincipalHuman,
 				GlobalRoles:    []string{"platform-admin"},
-				ScopedRoles:    map[string]string{"team:platform": "platform-admin", "tenant:hosp-a": "platform-admin"},
+				ScopedRoles:    map[string]string{"team:platform": "platform-admin", "tenant:tenant-a": "platform-admin"},
 				AllowedRegions: []string{"us-central1"},
 			},
 			"auditor@example.com": {
@@ -241,14 +241,14 @@ func TestStudioRPCsReadScoping404MaskingAndRasterAllowlist(t *testing.T) {
 		req.Set("Origin", "https://studio.example.com")
 	}
 
-	// 1. ListRuns scoped to tenant:hosp-a
+	// 1. ListRuns scoped to tenant:tenant-a
 	listReq := connect.NewRequest(&convergev1.ListRunsRequest{})
 	withHeaders("eng@example.com", listReq.Header())
 	listResp, err := client.ListRuns(context.Background(), listReq)
 	if err != nil {
 		t.Fatalf("ListRuns: %v", err)
 	}
-	if listResp.Msg.TotalCount != 1 || len(listResp.Msg.Runs) != 1 || listResp.Msg.Runs[0].WorkflowId != "wf-hosp-a" {
+	if listResp.Msg.TotalCount != 1 || len(listResp.Msg.Runs) != 1 || listResp.Msg.Runs[0].WorkflowId != "wf-tenant-a" {
 		t.Fatalf("unexpected ListRuns response: %+v", listResp.Msg)
 	}
 
@@ -258,19 +258,19 @@ func TestStudioRPCsReadScoping404MaskingAndRasterAllowlist(t *testing.T) {
 		call func() error
 	}{
 		{"GetRunDetail", func() error {
-			r := connect.NewRequest(&convergev1.GetRunDetailRequest{WorkflowId: "wf-hosp-b"})
+			r := connect.NewRequest(&convergev1.GetRunDetailRequest{WorkflowId: "wf-tenant-b"})
 			withHeaders("eng@example.com", r.Header())
 			_, e := client.GetRunDetail(context.Background(), r)
 			return e
 		}},
 		{"GetRunDiff", func() error {
-			r := connect.NewRequest(&convergev1.GetRunDiffRequest{WorkflowId: "wf-hosp-b"})
+			r := connect.NewRequest(&convergev1.GetRunDiffRequest{WorkflowId: "wf-tenant-b"})
 			withHeaders("eng@example.com", r.Header())
 			_, e := client.GetRunDiff(context.Background(), r)
 			return e
 		}},
 		{"GetRunArtifact", func() error {
-			r := connect.NewRequest(&convergev1.GetRunArtifactRequest{WorkflowId: "wf-hosp-b", ArtifactId: "shot-png"})
+			r := connect.NewRequest(&convergev1.GetRunArtifactRequest{WorkflowId: "wf-tenant-b", ArtifactId: "shot-png"})
 			withHeaders("eng@example.com", r.Header())
 			_, e := client.GetRunArtifact(context.Background(), r)
 			return e
@@ -283,14 +283,14 @@ func TestStudioRPCsReadScoping404MaskingAndRasterAllowlist(t *testing.T) {
 	}
 
 	// 3. Authorized GetRunDetail + GetRunDiff + ActionInbox + Leases + Catalog + FactorySummary
-	detReq := connect.NewRequest(&convergev1.GetRunDetailRequest{WorkflowId: "wf-hosp-a"})
+	detReq := connect.NewRequest(&convergev1.GetRunDetailRequest{WorkflowId: "wf-tenant-a"})
 	withHeaders("eng@example.com", detReq.Header())
 	detResp, err := client.GetRunDetail(context.Background(), detReq)
-	if err != nil || detResp.Msg.Detail.Summary.WorkflowId != "wf-hosp-a" || len(detResp.Msg.Detail.RecentEvents) != 1 {
+	if err != nil || detResp.Msg.Detail.Summary.WorkflowId != "wf-tenant-a" || len(detResp.Msg.Detail.RecentEvents) != 1 {
 		t.Fatalf("GetRunDetail failed: %+v err=%v", detResp, err)
 	}
 
-	diffReq := connect.NewRequest(&convergev1.GetRunDiffRequest{WorkflowId: "wf-hosp-a"})
+	diffReq := connect.NewRequest(&convergev1.GetRunDiffRequest{WorkflowId: "wf-tenant-a"})
 	withHeaders("eng@example.com", diffReq.Header())
 	diffResp, err := client.GetRunDiff(context.Background(), diffReq)
 	if err != nil || len(diffResp.Msg.Diff.Files) != 1 {
@@ -300,7 +300,7 @@ func TestStudioRPCsReadScoping404MaskingAndRasterAllowlist(t *testing.T) {
 	inboxReq := connect.NewRequest(&convergev1.ListActionInboxRequest{Limit: 10})
 	withHeaders("eng@example.com", inboxReq.Header())
 	inboxResp, err := client.ListActionInbox(context.Background(), inboxReq)
-	if err != nil || len(inboxResp.Msg.Items) != 1 || inboxResp.Msg.Items[0].Run.WorkflowId != "wf-hosp-a" {
+	if err != nil || len(inboxResp.Msg.Items) != 1 || inboxResp.Msg.Items[0].Run.WorkflowId != "wf-tenant-a" {
 		t.Fatalf("ListActionInbox failed: %+v err=%v", inboxResp, err)
 	}
 
@@ -315,7 +315,7 @@ func TestStudioRPCsReadScoping404MaskingAndRasterAllowlist(t *testing.T) {
 	withHeaders("eng@example.com", catReq.Header())
 	catResp, err := client.ListCatalogRepos(context.Background(), catReq)
 	if err != nil || len(catResp.Msg.Repos) != 1 || catResp.Msg.Repos[0].RepoPath != "github.com/org/a" {
-		t.Fatalf("ListCatalogRepos leaked hosp-b or failed: %+v err=%v", catResp, err)
+		t.Fatalf("ListCatalogRepos leaked tenant-b or failed: %+v err=%v", catResp, err)
 	}
 
 	sumReq := connect.NewRequest(&convergev1.GetFactorySummaryRequest{Window: durationpb.New(time.Hour)})
@@ -326,13 +326,13 @@ func TestStudioRPCsReadScoping404MaskingAndRasterAllowlist(t *testing.T) {
 	}
 
 	// 4. GetRunArtifact raster allowlist: png allowed, svg+html rejected with CodeFailedPrecondition.
-	okArt := connect.NewRequest(&convergev1.GetRunArtifactRequest{WorkflowId: "wf-hosp-a", ArtifactId: "shot-png"})
+	okArt := connect.NewRequest(&convergev1.GetRunArtifactRequest{WorkflowId: "wf-tenant-a", ArtifactId: "shot-png"})
 	withHeaders("eng@example.com", okArt.Header())
 	if _, err := client.GetRunArtifact(context.Background(), okArt); err != nil {
 		t.Fatalf("expected png artifact allowed, got %v", err)
 	}
 	for _, disallowed := range []string{"bad-svg", "bad-html"} {
-		badArt := connect.NewRequest(&convergev1.GetRunArtifactRequest{WorkflowId: "wf-hosp-a", ArtifactId: disallowed})
+		badArt := connect.NewRequest(&convergev1.GetRunArtifactRequest{WorkflowId: "wf-tenant-a", ArtifactId: disallowed})
 		withHeaders("eng@example.com", badArt.Header())
 		if _, err := client.GetRunArtifact(context.Background(), badArt); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Fatalf("%s expected CodeFailedPrecondition, got %v (%v)", disallowed, connect.CodeOf(err), err)
@@ -349,7 +349,7 @@ func TestStudioWatchRunEventsStreamingAndIsolation(t *testing.T) {
 	defer cancel()
 
 	// Cross-tenant WatchRunEvents returns CodeNotFound.
-	deniedReq := connect.NewRequest(&convergev1.WatchRunEventsRequest{WorkflowId: "wf-hosp-b"})
+	deniedReq := connect.NewRequest(&convergev1.WatchRunEventsRequest{WorkflowId: "wf-tenant-b"})
 	deniedReq.Header().Set("X-Auth-Request-Email", "eng@example.com")
 	deniedReq.Header().Set("Origin", "https://studio.example.com")
 	deniedStream, err := client.WatchRunEvents(ctx, deniedReq)
@@ -364,7 +364,7 @@ func TestStudioWatchRunEventsStreamingAndIsolation(t *testing.T) {
 	}
 
 	// Authorized WatchRunEvents receives replayed seq 1 + live seq 2.
-	okReq := connect.NewRequest(&convergev1.WatchRunEventsRequest{WorkflowId: "wf-hosp-a", AfterSeq: 0})
+	okReq := connect.NewRequest(&convergev1.WatchRunEventsRequest{WorkflowId: "wf-tenant-a", AfterSeq: 0})
 	okReq.Header().Set("X-Auth-Request-Email", "eng@example.com")
 	okReq.Header().Set("Origin", "https://studio.example.com")
 	stream, err := client.WatchRunEvents(ctx, okReq)
@@ -380,11 +380,11 @@ func TestStudioWatchRunEventsStreamingAndIsolation(t *testing.T) {
 		t.Fatalf("expected seq 1, got %+v", stream.Msg())
 	}
 
-	ev2, err := store.AppendRunEvent(ctx, "wf-hosp-a", "BeginPublishMR", []byte(`{"state":"PUBLISHING"}`))
+	ev2, err := store.AppendRunEvent(ctx, "wf-tenant-a", "BeginPublishMR", []byte(`{"state":"PUBLISHING"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := broker.Publish(ctx, "wf-hosp-a", ev2); err != nil {
+	if err := broker.Publish(ctx, "wf-tenant-a", ev2); err != nil {
 		t.Fatal(err)
 	}
 	if !stream.Receive() {
@@ -418,7 +418,7 @@ func TestStudioStrictInteractiveOpsFlagsCanaryAuditAndRedaction(t *testing.T) {
 			return e
 		}},
 		{"RedactMissionContent", func() error {
-			r := connect.NewRequest(&convergev1.RedactMissionContentRequest{TargetId: "wf-hosp-a", Reason: "pii"})
+			r := connect.NewRequest(&convergev1.RedactMissionContentRequest{TargetId: "wf-tenant-a", Reason: "pii"})
 			r.Header().Set("Authorization", "Bearer svc-token")
 			_, e := client.RedactMissionContent(context.Background(), r)
 			return e
@@ -452,7 +452,7 @@ func TestStudioStrictInteractiveOpsFlagsCanaryAuditAndRedaction(t *testing.T) {
 			return e
 		}},
 		{"RedactMissionContent", func() error {
-			_, e := srv.RedactMissionContent(cliAdminCtx, connect.NewRequest(&convergev1.RedactMissionContentRequest{TargetId: "wf-hosp-a", Reason: "cli"}))
+			_, e := srv.RedactMissionContent(cliAdminCtx, connect.NewRequest(&convergev1.RedactMissionContentRequest{TargetId: "wf-tenant-a", Reason: "cli"}))
 			return e
 		}},
 	} {
@@ -508,15 +508,15 @@ func TestStudioStrictInteractiveOpsFlagsCanaryAuditAndRedaction(t *testing.T) {
 		t.Fatalf("VerifyAuditChain failed: %+v err=%v", verResp, err)
 	}
 
-	// Admin redacts wf-hosp-a.
-	redReq := connect.NewRequest(&convergev1.RedactMissionContentRequest{TargetId: "wf-hosp-a", Reason: "pii_cleanup"})
+	// Admin redacts wf-tenant-a.
+	redReq := connect.NewRequest(&convergev1.RedactMissionContentRequest{TargetId: "wf-tenant-a", Reason: "pii_cleanup"})
 	redReq.Header().Set("X-Auth-Request-Email", "admin@example.com")
 	redReq.Header().Set("Origin", "https://studio.example.com")
 	redResp, err := client.RedactMissionContent(context.Background(), redReq)
 	if err != nil || !redResp.Msg.Redacted || redResp.Msg.RowsAffected == 0 {
 		t.Fatalf("RedactMissionContent failed: %+v err=%v", redResp, err)
 	}
-	got, _ := store.GetRun(context.Background(), auth.ReadScope{GlobalRead: true}, "wf-hosp-a")
+	got, _ := store.GetRun(context.Background(), auth.ReadScope{GlobalRead: true}, "wf-tenant-a")
 	if !got.ContentRedacted || string(got.SnapshotJSON) != "{}" {
 		t.Fatalf("expected redacted run in store, got %+v", got)
 	}
@@ -533,7 +533,7 @@ func TestStudioSecurityHardening_Group5(t *testing.T) {
 		MissionID:  "m-only-a",
 		DataRegion: "us-central1",
 		Team:       "platform",
-		TenantID:   "hosp-a",
+		TenantID:   "tenant-a",
 		Visibility: auth.VisibilityTeamScoped,
 		Title:      "Sensitive Mission Only",
 		CreatedAt:  now,
@@ -543,7 +543,7 @@ func TestStudioSecurityHardening_Group5(t *testing.T) {
 		MissionID:  "m-only-b",
 		DataRegion: "us-central1",
 		Team:       "other",
-		TenantID:   "hosp-b",
+		TenantID:   "tenant-b",
 		Visibility: auth.VisibilityTeamScoped,
 		Title:      "Other Tenant Mission",
 		CreatedAt:  now,
@@ -552,8 +552,8 @@ func TestStudioSecurityHardening_Group5(t *testing.T) {
 
 	deps := &stubStudioDeps{
 		leases: []LeaseInfo{
-			{RepoPath: "github.com/org/a", Team: "platform", TenantID: "hosp-a", DataRegion: "us-central1", HolderWorkflowID: "wf-a"},
-			{RepoPath: "github.com/org/b", Team: "platform", TenantID: "hosp-b", DataRegion: "us-central1", HolderWorkflowID: "wf-b"},
+			{RepoPath: "github.com/org/a", Team: "platform", TenantID: "tenant-a", DataRegion: "us-central1", HolderWorkflowID: "wf-a"},
+			{RepoPath: "github.com/org/b", Team: "platform", TenantID: "tenant-b", DataRegion: "us-central1", HolderWorkflowID: "wf-b"},
 		},
 	}
 	pol := auth.DefaultPolicy()
@@ -580,7 +580,7 @@ func TestStudioSecurityHardening_Group5(t *testing.T) {
 		Kind:        auth.PrincipalHuman,
 		Channel:     auth.ChannelWebInteractive,
 		AuthTime:    now,
-		ScopedRoles: map[string]string{"team:platform": "spec-contributor", "tenant:hosp-a": "spec-contributor"},
+		ScopedRoles: map[string]string{"team:platform": "spec-contributor", "tenant:tenant-a": "spec-contributor"},
 	})
 	if _, err := srv.GetFactorySummary(specCtx, connect.NewRequest(&convergev1.GetFactorySummaryRequest{Window: durationpb.New(time.Hour)})); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("expected spec-contributor PermissionDenied on GetFactorySummary, got %v", err)
@@ -592,11 +592,11 @@ func TestStudioSecurityHardening_Group5(t *testing.T) {
 		Kind:        auth.PrincipalHuman,
 		Channel:     auth.ChannelWebInteractive,
 		AuthTime:    now,
-		ScopedRoles: map[string]string{"team:platform": "viewer", "tenant:hosp-a": "viewer"},
+		ScopedRoles: map[string]string{"team:platform": "viewer", "tenant:tenant-a": "viewer"},
 	})
 	leaseResp, err := srv.ListLeases(engCtx, connect.NewRequest(&convergev1.ListLeasesRequest{}))
 	if err != nil || len(leaseResp.Msg.GetLeases()) != 1 || leaseResp.Msg.GetLeases()[0].GetRepoPath() != "github.com/org/a" {
-		t.Fatalf("expected only hosp-a lease, got %+v err=%v", leaseResp, err)
+		t.Fatalf("expected only tenant-a lease, got %+v err=%v", leaseResp, err)
 	}
 
 	// 3. Direct serverMCPBridge enforces ChannelAgentOBO even if caller context held WEB_INTERACTIVE principal.
@@ -652,7 +652,7 @@ func TestStudioSecurityHardening_Group5(t *testing.T) {
 			Kind:           auth.PrincipalHuman,
 			Channel:        auth.ChannelWebInteractive,
 			AuthTime:       now,
-			ScopedRoles:    map[string]string{"team:platform": "viewer", "tenant:hosp-a": "viewer"},
+			ScopedRoles:    map[string]string{"team:platform": "viewer", "tenant:tenant-a": "viewer"},
 			AllowedRegions: []string{"us-central1"},
 		}, nil
 	}}
@@ -971,11 +971,11 @@ func TestListRunsAndMissions_ActionSpecificReadScope(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	store := index.NewMemoryStore()
 	if err := store.UpsertRun(ctx, index.RunRecord{
-		WorkflowID: "wf-hosp-a-restricted",
+		WorkflowID: "wf-tenant-a-restricted",
 		RunID:      "run-a-1",
 		DataRegion: "us-central1",
 		Team:       "platform",
-		TenantID:   "hosp-a",
+		TenantID:   "tenant-a",
 		Visibility: auth.VisibilityRestricted,
 		State:      "WAITING_APPROVAL",
 		WaitingOn:  "lead",
@@ -984,10 +984,10 @@ func TestListRunsAndMissions_ActionSpecificReadScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := store.UpsertMission(ctx, index.MissionRecord{
-		MissionID:  "m-hosp-a-restricted",
+		MissionID:  "m-tenant-a-restricted",
 		DataRegion: "us-central1",
 		Team:       "platform",
-		TenantID:   "hosp-a",
+		TenantID:   "tenant-a",
 		Visibility: auth.VisibilityRestricted,
 		State:      "DRAFT",
 		UpdatedAt:  now,
@@ -1003,7 +1003,7 @@ func TestListRunsAndMissions_ActionSpecificReadScope(t *testing.T) {
 		ID:             "spec@example.com",
 		Kind:           auth.PrincipalHuman,
 		Channel:        auth.ChannelWebInteractive,
-		ScopedRoles:    map[string]string{"tenant:hosp-a": "spec-contributor"},
+		ScopedRoles:    map[string]string{"tenant:tenant-a": "spec-contributor"},
 		AllowedRegions: []string{"us-central1"},
 	}
 	srv := NewServer(Config{
@@ -1030,18 +1030,18 @@ func TestListRunsAndMissions_ActionSpecificReadScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListMissions failed for tenant spec-contributor: %v", err)
 	}
-	if len(missionsRes.Msg.GetMissions()) != 1 || missionsRes.Msg.GetMissions()[0].GetMissionId() != "m-hosp-a-restricted" {
-		t.Fatalf("expected tenant spec-contributor to list m-hosp-a-restricted, got %+v", missionsRes.Msg.GetMissions())
+	if len(missionsRes.Msg.GetMissions()) != 1 || missionsRes.Msg.GetMissions()[0].GetMissionId() != "m-tenant-a-restricted" {
+		t.Fatalf("expected tenant spec-contributor to list m-tenant-a-restricted, got %+v", missionsRes.Msg.GetMissions())
 	}
 
-	// Combined global sre + tenant:hosp-a spec-contributor can list non-restricted hosp-a runs,
-	// while still excluding restricted hosp-a and ungranted hosp-b runs.
+	// Combined global sre + tenant:tenant-a spec-contributor can list non-restricted tenant-a runs,
+	// while still excluding restricted tenant-a and ungranted tenant-b runs.
 	if err := store.UpsertRun(ctx, index.RunRecord{
-		WorkflowID: "wf-hosp-a-team",
+		WorkflowID: "wf-tenant-a-team",
 		RunID:      "run-a-team",
 		DataRegion: "us-central1",
 		Team:       "platform",
-		TenantID:   "hosp-a",
+		TenantID:   "tenant-a",
 		Visibility: auth.VisibilityTeamScoped,
 		State:      "WAITING_APPROVAL",
 		WaitingOn:  "lead",
@@ -1050,11 +1050,11 @@ func TestListRunsAndMissions_ActionSpecificReadScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := store.UpsertRun(ctx, index.RunRecord{
-		WorkflowID: "wf-hosp-b-team",
+		WorkflowID: "wf-tenant-b-team",
 		RunID:      "run-b-team",
 		DataRegion: "us-central1",
 		Team:       "platform",
-		TenantID:   "hosp-b",
+		TenantID:   "tenant-b",
 		Visibility: auth.VisibilityTeamScoped,
 		State:      "WAITING_APPROVAL",
 		WaitingOn:  "lead",
@@ -1067,7 +1067,7 @@ func TestListRunsAndMissions_ActionSpecificReadScope(t *testing.T) {
 		Kind:           auth.PrincipalHuman,
 		Channel:        auth.ChannelWebInteractive,
 		GlobalRoles:    []string{"sre"},
-		ScopedRoles:    map[string]string{"tenant:hosp-a": "spec-contributor"},
+		ScopedRoles:    map[string]string{"tenant:tenant-a": "spec-contributor"},
 		AllowedRegions: []string{"us-central1"},
 	}
 	combinedSrv := NewServer(Config{
@@ -1083,15 +1083,15 @@ func TestListRunsAndMissions_ActionSpecificReadScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListRuns failed for combined sre + tenant spec-contributor: %v", err)
 	}
-	if len(runsRes.Msg.GetRuns()) != 1 || runsRes.Msg.GetRuns()[0].GetWorkflowId() != "wf-hosp-a-team" {
-		t.Fatalf("expected only wf-hosp-a-team from ListRuns, got %+v", runsRes.Msg.GetRuns())
+	if len(runsRes.Msg.GetRuns()) != 1 || runsRes.Msg.GetRuns()[0].GetWorkflowId() != "wf-tenant-a-team" {
+		t.Fatalf("expected only wf-tenant-a-team from ListRuns, got %+v", runsRes.Msg.GetRuns())
 	}
 	cInboxRes, err := combinedSrv.ListActionInbox(combinedCtx, connect.NewRequest(&convergev1.ListActionInboxRequest{}))
 	if err != nil {
 		t.Fatalf("ListActionInbox failed for combined sre + tenant spec-contributor: %v", err)
 	}
-	if len(cInboxRes.Msg.GetItems()) != 1 || cInboxRes.Msg.GetItems()[0].GetRun().GetWorkflowId() != "wf-hosp-a-team" {
-		t.Fatalf("expected only wf-hosp-a-team from ListActionInbox, got %+v", cInboxRes.Msg.GetItems())
+	if len(cInboxRes.Msg.GetItems()) != 1 || cInboxRes.Msg.GetItems()[0].GetRun().GetWorkflowId() != "wf-tenant-a-team" {
+		t.Fatalf("expected only wf-tenant-a-team from ListActionInbox, got %+v", cInboxRes.Msg.GetItems())
 	}
 	cSummaryRes, err := combinedSrv.GetFactorySummary(combinedCtx, connect.NewRequest(&convergev1.GetFactorySummaryRequest{}))
 	if err != nil {

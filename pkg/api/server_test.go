@@ -122,7 +122,7 @@ func TestConnectRPC_ConvergeServiceLifecycleAndAuth(t *testing.T) {
 			func(_ context.Context, in workflows.RepoTaskInput, opts map[string]string) *PreflightError {
 				if in.RepoPath == "acme/blocked" && opts["allow_stale_sdk"] != "true" {
 					return &PreflightError{
-						Code:        "PLATFORM-SDK-NOT-LATEST",
+						Code:        "SDK-VERSION-STALE",
 						Message:     "stale sdk detected",
 						HTTPStatus:  http.StatusConflict,
 						ConnectCode: connect.CodeFailedPrecondition,
@@ -1214,7 +1214,7 @@ repos:
 
 	ctrl := &taskStateController{
 		states: map[string]workflows.TaskStateSnapshot{
-			"wf-hosp-b":       {RunID: "wf-hosp-b", RepoPath: "acme/hosp-b-svc", State: "VERIFYING"},
+			"wf-tenant-b":       {RunID: "wf-tenant-b", RepoPath: "acme/tenant-b-svc", State: "VERIFYING"},
 			"wf-octane-prd":   {RunID: "wf-octane-prd", RepoPath: "acme/octane-prd", State: "VERIFYING"},
 			"wf-us-region":    {RunID: "wf-us-region", RepoPath: "acme/us-svc", State: "VERIFYING"},
 			"wf-plat-allowed": {RunID: "wf-plat-allowed", RepoPath: "acme/plat-svc", State: "VERIFYING"},
@@ -1225,16 +1225,16 @@ repos:
 		Authenticator: gwAuth,
 		Directory: stubDirectory{
 			scopes: map[string]auth.RepoScope{
-				"acme/hosp-b-svc": {RepoPath: "acme/hosp-b-svc", Team: "platform", TenantID: "hosp-b", DataRegion: "eu"},
+				"acme/tenant-b-svc": {RepoPath: "acme/tenant-b-svc", Team: "platform", TenantID: "tenant-b", DataRegion: "eu"},
 				"acme/octane-prd": {RepoPath: "acme/octane-prd", Team: "octane", Environment: "prd", DataRegion: "eu"},
 				"acme/us-svc":     {RepoPath: "acme/us-svc", Team: "platform", DataRegion: "us"},
-				"acme/plat-svc":   {RepoPath: "acme/plat-svc", Team: "platform", TenantID: "hosp-a", DataRegion: "eu"},
+				"acme/plat-svc":   {RepoPath: "acme/plat-svc", Team: "platform", TenantID: "tenant-a", DataRegion: "eu"},
 			},
 			enrich: func(p auth.Principal) auth.Principal {
 				p.GlobalRoles = nil
 				p.ScopedRoles = map[string]string{
 					"team:platform": "engineer",
-					"tenant:hosp-a": "viewer",
+					"tenant:tenant-a": "viewer",
 				}
 				return p
 			},
@@ -1282,7 +1282,7 @@ repos:
 	}
 
 	// H2: Cross-tenant, restricted-visibility, and cross-region GetTaskStatus reads are masked as 404 (CodeNotFound).
-	for _, wfID := range []string{"wf-hosp-b", "wf-octane-prd", "wf-us-region"} {
+	for _, wfID := range []string{"wf-tenant-b", "wf-octane-prd", "wf-us-region"} {
 		readReq := connect.NewRequest(&convergev1.GetTaskStatusRequest{WorkflowId: wfID})
 		setGWNoOrigin(readReq.Header())
 		readReq.Header().Set("Origin", "https://factory.eu.example.com")
@@ -1292,7 +1292,7 @@ repos:
 		}
 	}
 
-	// Authorized GetTaskStatus on tenant:hosp-a succeeds.
+	// Authorized GetTaskStatus on tenant:tenant-a succeeds.
 	okRead := connect.NewRequest(&convergev1.GetTaskStatusRequest{WorkflowId: "wf-plat-allowed"})
 	setGWNoOrigin(okRead.Header())
 	okRead.Header().Set("Origin", "https://factory.eu.example.com")

@@ -190,23 +190,23 @@ visibility:
 			"alice@example.com": {
 				ID:          "alice@example.com",
 				Email:       "alice@example.com",
-				ScopedRoles: map[string]string{"team:platform": "engineer", "tenant:hosp-a": "engineer"},
+				ScopedRoles: map[string]string{"team:platform": "engineer", "tenant:tenant-a": "engineer"},
 			},
 			"bob@example.com": {
 				ID:          "bob@example.com",
 				Email:       "bob@example.com",
-				ScopedRoles: map[string]string{"team:platform": "engineer", "tenant:hosp-a": "engineer"},
+				ScopedRoles: map[string]string{"team:platform": "engineer", "tenant:tenant-a": "engineer"},
 			},
 			"eve@example.com": {
 				ID:          "eve@example.com",
 				Email:       "eve@example.com",
-				ScopedRoles: map[string]string{"team:other": "engineer", "tenant:hosp-b": "engineer"},
+				ScopedRoles: map[string]string{"team:other": "engineer", "tenant:tenant-b": "engineer"},
 			},
 		},
 		repos: map[string]auth.RepoScope{
 			"github.com/org/api": {
 				Team:       "platform",
-				TenantID:   "hosp-a",
+				TenantID:   "tenant-a",
 				DataRegion: "us-central1",
 			},
 		},
@@ -218,7 +218,7 @@ visibility:
 			ConnectorID:    "builtin-upload",
 			Kind:           ingest.SourceUpload,
 			AllowedTeams:   []string{"platform"},
-			AllowedTenants: []string{"hosp-a"},
+			AllowedTenants: []string{"tenant-a"},
 			AllowedRegions: []string{"us-central1"},
 			ReadOnly:       true,
 		},
@@ -290,7 +290,7 @@ visibility:
 	if _, err := callWithHeaders(ctx, client.CreateMission, withSSO("alice@example.com"), &convergev1.CreateMissionRequest{
 		Title:      "MSH|^~\\&|APP|FAC|Patient 123-45-6789",
 		Team:       "platform",
-		TenantId:   "hosp-a",
+		TenantId:   "tenant-a",
 		DataRegion: "us-central1",
 	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("expected DLP InvalidArgument, got %v", err)
@@ -300,7 +300,7 @@ visibility:
 	createResp, err := callWithHeaders(ctx, client.CreateMission, withSSO("alice@example.com"), &convergev1.CreateMissionRequest{
 		Title:      "Rotate TLS Config",
 		Team:       "platform",
-		TenantId:   "hosp-a",
+		TenantId:   "tenant-a",
 		DataRegion: "us-central1",
 		TemplateId: tplResp.Msg.GetTemplate().GetId(),
 	})
@@ -312,7 +312,7 @@ visibility:
 		t.Fatalf("expected started mission, got detail=%+v", createResp.Msg.GetDetail())
 	}
 
-	// 4. Eve (wrong tenant hosp-b) gets 404 NotFound anti-IDOR on GetMissionDetail and WatchMission.
+	// 4. Eve (wrong tenant tenant-b) gets 404 NotFound anti-IDOR on GetMissionDetail and WatchMission.
 	if _, err := callWithHeaders(ctx, client.GetMissionDetail, withSSO("eve@example.com"), &convergev1.GetMissionDetailRequest{
 		MissionId: missionID,
 	}); connect.CodeOf(err) != connect.CodeNotFound {
@@ -495,24 +495,24 @@ func TestMissionSecurityHardening_SoDTemplatesScopeAndSteer(t *testing.T) {
 			"alice@example.com": {
 				ID:          "alice@example.com",
 				Email:       "alice@example.com",
-				ScopedRoles: map[string]string{"team:platform": "lead", "tenant:hosp-a": "lead"},
+				ScopedRoles: map[string]string{"team:platform": "lead", "tenant:tenant-a": "lead"},
 			},
 			"bob@example.com": {
 				ID:          "bob@example.com",
 				Email:       "bob@example.com",
 				GlobalRoles: []string{"security-auditor", "factory-fleet-operator"},
-				ScopedRoles: map[string]string{"team:platform": "lead", "tenant:hosp-a": "lead"},
+				ScopedRoles: map[string]string{"team:platform": "lead", "tenant:tenant-a": "lead"},
 			},
 			"eve@example.com": {
 				ID:          "eve@example.com",
 				Email:       "eve@example.com",
-				ScopedRoles: map[string]string{"team:other": "lead", "tenant:hosp-b": "lead"},
+				ScopedRoles: map[string]string{"team:other": "lead", "tenant:tenant-b": "lead"},
 			},
 		},
 		repos: map[string]auth.RepoScope{
-			"github.com/org/api":      {Team: "platform", TenantID: "hosp-a", DataRegion: "us-central1"},
-			"github.com/org/other":    {Team: "other", TenantID: "hosp-b", DataRegion: "us-central1"},
-			"github.com/org/tier3api": {Team: "platform", TenantID: "hosp-a", DataRegion: "us-central1", TierFloor: converge.AutonomyTier3HighAssurance},
+			"github.com/org/api":      {Team: "platform", TenantID: "tenant-a", DataRegion: "us-central1"},
+			"github.com/org/other":    {Team: "other", TenantID: "tenant-b", DataRegion: "us-central1"},
+			"github.com/org/tier3api": {Team: "platform", TenantID: "tenant-a", DataRegion: "us-central1", TierFloor: converge.AutonomyTier3HighAssurance},
 		},
 	}
 
@@ -580,7 +580,7 @@ func TestMissionSecurityHardening_SoDTemplatesScopeAndSteer(t *testing.T) {
 		Title:       "From disallowed template",
 		TemplateId:  "tpl-other",
 		Team:        "platform",
-		TenantId:    "hosp-a",
+		TenantId:    "tenant-a",
 		DataRegion:  "us-central1",
 		TargetRepos: []string{"github.com/org/api"},
 	}); connect.CodeOf(err) != connect.CodePermissionDenied {
@@ -590,7 +590,7 @@ func TestMissionSecurityHardening_SoDTemplatesScopeAndSteer(t *testing.T) {
 	created, err := callWithHeaders(ctx, client.CreateMission, withSSO("alice@example.com"), &convergev1.CreateMissionRequest{
 		Title:       "Tier3 floor + ForceRestricted",
 		Team:        "platform",
-		TenantId:    "hosp-a",
+		TenantId:    "tenant-a",
 		DataRegion:  "us-central1",
 		Environment: "dev",
 		Tier:        convergev1.AutonomyTier_AUTONOMY_TIER_1_SCOPED,
@@ -645,7 +645,7 @@ func TestMissionSecurityHardening_SoDTemplatesScopeAndSteer(t *testing.T) {
 		MissionID:  "other-mission",
 		DataRegion: "us-central1",
 		Team:       "platform",
-		TenantID:   "hosp-a",
+		TenantID:   "tenant-a",
 		RepoPath:   "github.com/org/tier3api",
 		Visibility: auth.VisibilityTeamScoped,
 		UpdatedAt:  now,
@@ -656,7 +656,7 @@ func TestMissionSecurityHardening_SoDTemplatesScopeAndSteer(t *testing.T) {
 		MissionID:  mID,
 		DataRegion: "us-central1",
 		Team:       "platform",
-		TenantID:   "hosp-a",
+		TenantID:   "tenant-a",
 		RepoPath:   "github.com/org/tier3api",
 		Visibility: auth.VisibilityTeamScoped,
 		UpdatedAt:  now,
@@ -714,7 +714,7 @@ func TestMissionSecurityHardening_SoDTemplatesScopeAndSteer(t *testing.T) {
 		MissionID:   "m-clean",
 		DataRegion:  "us-central1",
 		Team:        "platform",
-		TenantID:    "hosp-a",
+		TenantID:    "tenant-a",
 		Visibility:  auth.VisibilityTeamScoped,
 		Lane:        "SPEC",
 		State:       workflows.MissionStateReviewing,
@@ -884,12 +884,12 @@ func TestApplyPlannerTurn_MultimodalGateAndPostPlannerClamp(t *testing.T) {
 					ID:          "lead@example.com",
 					Email:       "lead@example.com",
 					GlobalRoles: []string{"factory-admin"},
-					ScopedRoles: map[string]string{"team:platform": "lead", "tenant:hosp-a": "lead"},
+					ScopedRoles: map[string]string{"team:platform": "lead", "tenant:tenant-a": "lead"},
 				},
 			},
 			repos: map[string]auth.RepoScope{
-				"github.com/org/api":          {Team: "platform", TenantID: "hosp-a", DataRegion: "eu", TierFloor: converge.AutonomyTier2MultiRepo},
-				"github.com/org/unauthorized": {Team: "other", TenantID: "hosp-b", DataRegion: "eu"},
+				"github.com/org/api":          {Team: "platform", TenantID: "tenant-a", DataRegion: "eu", TierFloor: converge.AutonomyTier2MultiRepo},
+				"github.com/org/unauthorized": {Team: "other", TenantID: "tenant-b", DataRegion: "eu"},
 			},
 		}
 		srv := NewServer(Config{
@@ -958,7 +958,7 @@ func TestApplyPlannerTurn_MultimodalGateAndPostPlannerClamp(t *testing.T) {
 		Title:         "Clamp test",
 		InitialPrompt: "Please inspect " + dataURI + " and update API",
 		Team:          "platform",
-		TenantId:      "hosp-a",
+		TenantId:      "tenant-a",
 		DataRegion:    "eu",
 		TargetRepos:   []string{"github.com/org/api"},
 		Tier:          convergev1.AutonomyTier_AUTONOMY_TIER_1_SCOPED,
@@ -1040,7 +1040,7 @@ func TestApplyPlannerTurn_MultimodalGateAndPostPlannerClamp(t *testing.T) {
 		Title:         "Allow multimodal test",
 		InitialPrompt: "Inspect " + dataURI,
 		Team:          "platform",
-		TenantId:      "hosp-a",
+		TenantId:      "tenant-a",
 		DataRegion:    "eu",
 		TargetRepos:   []string{"github.com/org/api"},
 	}); err != nil {
