@@ -68,12 +68,61 @@ func PriorityFromProto(p convergev1.Priority) Priority {
 	}
 }
 
+// WorkOrderKindToProto converts a domain WorkOrderKind into its protobuf enum representation.
+func WorkOrderKindToProto(k WorkOrderKind) convergev1.WorkOrderKind {
+	switch k {
+	case WorkOrderKindCVEFix:
+		return convergev1.WorkOrderKind_WORK_ORDER_KIND_CVE_FIX
+	case WorkOrderKindDependencyFix:
+		return convergev1.WorkOrderKind_WORK_ORDER_KIND_DEPENDENCY_FIX
+	case WorkOrderKindFleetBump:
+		return convergev1.WorkOrderKind_WORK_ORDER_KIND_FLEET_BUMP
+	case WorkOrderKindTicket:
+		return convergev1.WorkOrderKind_WORK_ORDER_KIND_TICKET
+	case WorkOrderKindContractPropagation:
+		return convergev1.WorkOrderKind_WORK_ORDER_KIND_CONTRACT_PROPAGATION
+	case WorkOrderKindAlertRepro:
+		return convergev1.WorkOrderKind_WORK_ORDER_KIND_ALERT_REPRO
+	case WorkOrderKindReviewFixup:
+		return convergev1.WorkOrderKind_WORK_ORDER_KIND_REVIEW_FIXUP
+	case WorkOrderKindFlakeQuarantine:
+		return convergev1.WorkOrderKind_WORK_ORDER_KIND_FLAKE_QUARANTINE
+	default:
+		return convergev1.WorkOrderKind_WORK_ORDER_KIND_UNSPECIFIED
+	}
+}
+
+// WorkOrderKindFromProto converts a protobuf WorkOrderKind into the domain WorkOrderKind.
+func WorkOrderKindFromProto(k convergev1.WorkOrderKind) WorkOrderKind {
+	switch k {
+	case convergev1.WorkOrderKind_WORK_ORDER_KIND_CVE_FIX:
+		return WorkOrderKindCVEFix
+	case convergev1.WorkOrderKind_WORK_ORDER_KIND_DEPENDENCY_FIX:
+		return WorkOrderKindDependencyFix
+	case convergev1.WorkOrderKind_WORK_ORDER_KIND_FLEET_BUMP:
+		return WorkOrderKindFleetBump
+	case convergev1.WorkOrderKind_WORK_ORDER_KIND_TICKET:
+		return WorkOrderKindTicket
+	case convergev1.WorkOrderKind_WORK_ORDER_KIND_CONTRACT_PROPAGATION:
+		return WorkOrderKindContractPropagation
+	case convergev1.WorkOrderKind_WORK_ORDER_KIND_ALERT_REPRO:
+		return WorkOrderKindAlertRepro
+	case convergev1.WorkOrderKind_WORK_ORDER_KIND_REVIEW_FIXUP:
+		return WorkOrderKindReviewFixup
+	case convergev1.WorkOrderKind_WORK_ORDER_KIND_FLAKE_QUARANTINE:
+		return WorkOrderKindFlakeQuarantine
+	default:
+		return WorkOrderKindUnspecified
+	}
+}
+
 // WorkOrderToProto converts a domain WorkOrder into a *convergev1.WorkOrder message.
 func WorkOrderToProto(o WorkOrder) *convergev1.WorkOrder {
 	repos := make([]string, len(o.TargetRepos))
 	copy(repos, o.TargetRepos)
 	return &convergev1.WorkOrder{
 		RunId:             o.RunID,
+		Kind:              WorkOrderKindToProto(o.Kind),
 		Tier:              AutonomyTierToProto(o.Tier),
 		Priority:          PriorityToProto(o.Priority),
 		Team:              o.Team,
@@ -100,6 +149,7 @@ func WorkOrderFromProto(p *convergev1.WorkOrder) WorkOrder {
 	copy(repos, p.GetTargetRepos())
 	return WorkOrder{
 		RunID:             p.GetRunId(),
+		Kind:              WorkOrderKindFromProto(p.GetKind()),
 		Tier:              AutonomyTierFromProto(p.GetTier()),
 		Priority:          PriorityFromProto(p.GetPriority()),
 		Team:              p.GetTeam(),

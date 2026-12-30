@@ -48,6 +48,30 @@ func ExplainAutoMerge(in AutoMergeInput) AutoMergeExplanation {
 		Remediation: remediationIfFailed(!in.Policy.HighAssuranceExcluded, "Route this repository change through manual human review and merge."),
 	})
 
+	// 2b. Work order kind gate.
+	kindValid := in.Order.Kind.IsValid()
+	kindAllows := in.Order.Kind.AllowsAutoMerge()
+	kindOK := kindValid && kindAllows
+	kindReason := ""
+	kindRemediation := ""
+	kindDetail := ""
+	if !kindValid {
+		kindReason = "invalid_work_order_kind"
+		kindRemediation = "Specify a valid WorkOrderKind value."
+		kindDetail = fmt.Sprintf("kind=%s", in.Order.Kind)
+	} else if !kindAllows {
+		kindReason = "work_order_kind_requires_human_review"
+		kindRemediation = "Route this work order kind through human review and manual merge."
+		kindDetail = fmt.Sprintf("kind=%s", in.Order.Kind)
+	}
+	add(AutoMergeCheck{
+		Name:        "work_order_kind",
+		Passed:      kindOK,
+		ReasonCode:  kindReason,
+		Remediation: kindRemediation,
+		Detail:      kindDetail,
+	})
+
 	// 3. Work order auto-merge opt-in.
 	add(AutoMergeCheck{
 		Name:        "order_auto_merge_enabled",

@@ -7,13 +7,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"time"
 
+	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/eval"
 	"github.com/divergedev/converge/pkg/index"
 )
@@ -630,4 +634,195 @@ func TestCLI_EvalExemplars(t *testing.T) {
 	if code := run([]string{"eval", "exemplars", "--input", validPath, "--region", "us"}, errWriter{}, &errBuf); code != 1 {
 		t.Fatalf("expected exit 1 on write error, got %d", code)
 	}
+}
+
+func TestCLI_EvalReplay(t *testing.T) {
+	tmp := t.TempDir()
+	corpusPath := filepath.Join(tmp, "corpus.json")
+	corpus := eval.Corpus{
+		TotalScanned: 2,
+		Selected:     2,
+		Entries: []eval.CorpusEntry{
+			{RunID: "hist-1", RepoPath: "org/svc-a", BaseSHA: "sha-1", Prompt: "fix bug 1", Model: "base-model", AttemptCount: 1},
+			{RunID: "hist-2", RepoPath: "org/svc-b", BaseSHA: "sha-2", Prompt: "fix bug 2", Model: "base-model", AttemptCount: 1},
+		},
+	}
+	if err := eval.WriteCorpusJSON(corpusPath, corpus); err != nil {
+		t.Fatal(err)
+	}
+
+	// Validation errors -> exit 2.
+	t.Setenv("CONVERGE_SANDBOX_ENDPOINT", "")
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"missing corpus", []string{"eval", "replay", "--sandbox-endpoint", "http://127.0.0.1:9999"}},
+		{"missing endpoint", []string{"eval", "replay", "--corpus", corpusPath}},
+		{"trailing positional arg", []string{"eval", "replay", "--corpus", corpusPath, "--sandbox-endpoint", "http://127.0.0.1:9999", "extra"}},
+		{"negative max-attempts", []string{"eval", "replay", "--corpus", corpusPath, "--sandbox-endpoint", "http://127.0.0.1:9999", "--max-attempts", "-1"}},
+		{"negative limit", []string{"eval", "replay", "--corpus", corpusPath, "--sandbox-endpoint", "http://127.0.0.1:9999", "--limit", "-1"}},
+		{"non-positive timeout", []string{"eval", "replay", "--corpus", corpusPath, "--sandbox-endpoint", "http://127.0.0.1:9999", "--timeout", "0s"}},
+		{"invalid endpoint url", []string{"eval", "replay", "--corpus", corpusPath, "--sandbox-endpoint", "ftp://not-http"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			if code := run(tc.args, &out, &errBuf); code != 2 {
+				t.Fatalf("expected exit 2, got %d out=%q err=%q", code, out.String(), errBuf.String())
+			}
+		})
+	}
+
+	// Malformed corpus JSON -> exit 1 without echoing raw file contents.
+	t.Run("malformed corpus json", func(t *testing.T) {
+		secret := "sk-TESTONLYNOTREALSECRET1234567890"
+		badPath := filepath.Join(tmp, "bad-corpus.json")
+		if err := os.WriteFile(badPath, []byte(`{"entries": "`+secret+`"`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out, errBuf bytes.Buffer
+		if code := run([]string{"eval", "replay", "--corpus", badPath, "--sandbox-endpoint", "http://127.0.0.1:9999"}, &out, &errBuf); code != 1 {
+			t.Fatalf("expected exit 1, got %d", code)
+		}
+		if strings.Contains(errBuf.String(), secret) {
+			t.Fatalf("decode error leaked raw corpus contents: %q", errBuf.String())
+		}
+	})
+
+	// End-to-end replay against fake RemoteSandboxExecutor HTTP server.
+	type capturedReq struct {
+		PushMode string                  `json:"pushMode"`
+		Request  converge.SandboxRequest `json:"request"`
+		Auth     string                  `json:"-"`
+	}
+	newFakeSandbox := func(t *testing.T, failSecond bool) (*httptest.Server, *[]capturedReq) {
+		t.Helper()
+		var mu sync.Mutex
+		var captured []capturedReq
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/sandboxes/execute" {
+				http.NotFound(w, r)
+				return
+			}
+			var body struct {
+				PushMode string                  `json:"pushMode"`
+				Request  converge.SandboxRequest `json:"request"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			captured = append(captured, capturedReq{
+				PushMode: body.PushMode,
+				Request:  body.Request,
+				Auth:     r.Header.Get("Authorization"),
+			})
+			idx := len(captured)
+			mu.Unlock()
+
+			res := converge.SandboxResult{
+				ExitCode:   0,
+				DurationMS: 125,
+			}
+			if failSecond && strings.HasPrefix(body.Request.RunID, "shadow-hist-2") {
+				res.ExitCode = 1
+			}
+			_ = idx
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(res)
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &captured
+	}
+
+	t.Run("happy path overrides limit and stdout json", func(t *testing.T) {
+		srv, captured := newFakeSandbox(t, false)
+		t.Setenv("CONVERGE_SANDBOX_TOKEN", "test-sb-token")
+		var out, errBuf bytes.Buffer
+		code := run([]string{
+			"eval", "replay",
+			"--corpus", corpusPath,
+			"--sandbox-endpoint", srv.URL,
+			"--driver", "override-driver",
+			"--model", "override-model",
+			"--max-attempts", "2",
+			"--limit", "1",
+		}, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("expected exit 0, got %d err=%q", code, errBuf.String())
+		}
+		if len(*captured) != 1 {
+			t.Fatalf("expected 1 sandbox call with --limit 1, got %d", len(*captured))
+		}
+		req := (*captured)[0]
+		if req.PushMode != "none" {
+			t.Fatalf("pushMode = %q, want none", req.PushMode)
+		}
+		if !strings.HasPrefix(req.Request.RunID, "shadow-") {
+			t.Fatalf("expected shadow- prefix on run ID, got %q", req.Request.RunID)
+		}
+		if req.Request.Driver != "override-driver" {
+			t.Fatalf("driver = %q, want override-driver", req.Request.Driver)
+		}
+		if req.Request.Model != "override-model" {
+			t.Fatalf("model = %q, want override-model", req.Request.Model)
+		}
+		if req.Auth != "Bearer test-sb-token" {
+			t.Fatalf("Authorization header = %q, want Bearer test-sb-token", req.Auth)
+		}
+
+		var card eval.ShadowScorecard
+		if err := json.Unmarshal(out.Bytes(), &card); err != nil {
+			t.Fatalf("decode scorecard JSON: %v\nout=%s", err, out.String())
+		}
+		if card.Total != 1 || card.Passed != 1 || card.Failed != 0 || card.WallClockP50Ms != 125 {
+			t.Fatalf("unexpected scorecard: %+v", card)
+		}
+	})
+
+	t.Run("output file and fail-on-failure", func(t *testing.T) {
+		srv, captured := newFakeSandbox(t, true)
+		outFile := filepath.Join(tmp, "nested", "scorecard.json")
+		var out, errBuf bytes.Buffer
+		code := run([]string{
+			"eval", "replay",
+			"--corpus", corpusPath,
+			"--sandbox-endpoint", srv.URL,
+			"--max-attempts", "2",
+			"--output", outFile,
+			"--fail-on-failure",
+		}, &out, &errBuf)
+		if code != 1 {
+			t.Fatalf("expected exit 1 with --fail-on-failure on failing ticket, got %d err=%q", code, errBuf.String())
+		}
+		// Ticket 1 passes on attempt 1 (1 call), ticket 2 retries up to max-attempts 2 (2 calls) => 3 total calls.
+		if len(*captured) != 3 {
+			t.Fatalf("expected 3 sandbox calls with --max-attempts 2, got %d", len(*captured))
+		}
+		data, err := os.ReadFile(outFile)
+		if err != nil {
+			t.Fatalf("read output scorecard: %v", err)
+		}
+		var card eval.ShadowScorecard
+		if err := json.Unmarshal(data, &card); err != nil {
+			t.Fatalf("decode output scorecard: %v", err)
+		}
+		if card.Total != 2 || card.Passed != 1 || card.Failed != 1 {
+			t.Fatalf("unexpected scorecard: %+v", card)
+		}
+
+		// Without --fail-on-failure returns exit 0.
+		out.Reset()
+		errBuf.Reset()
+		code = run([]string{
+			"eval", "replay",
+			"--corpus", corpusPath,
+			"--sandbox-endpoint", srv.URL,
+			"--output", outFile,
+		}, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("expected exit 0 without --fail-on-failure, got %d err=%q", code, errBuf.String())
+		}
+	})
 }

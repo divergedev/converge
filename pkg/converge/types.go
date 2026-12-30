@@ -320,9 +320,59 @@ func validateGoPreverifyFlags(args []string) error {
 	return nil
 }
 
+// WorkOrderKind classifies the intent category of a WorkOrder.
+type WorkOrderKind string
+
+const (
+	WorkOrderKindUnspecified         WorkOrderKind = ""
+	WorkOrderKindCVEFix              WorkOrderKind = "cve_fix"
+	WorkOrderKindDependencyFix       WorkOrderKind = "dependency_fix"
+	WorkOrderKindFleetBump           WorkOrderKind = "fleet_bump"
+	WorkOrderKindTicket              WorkOrderKind = "ticket"
+	WorkOrderKindContractPropagation WorkOrderKind = "contract_propagation"
+	WorkOrderKindAlertRepro          WorkOrderKind = "alert_repro"
+	WorkOrderKindReviewFixup         WorkOrderKind = "review_fixup"
+	WorkOrderKindFlakeQuarantine     WorkOrderKind = "flake_quarantine"
+)
+
+// IsValid reports whether k is unspecified or one of the defined WorkOrderKind values.
+func (k WorkOrderKind) IsValid() bool {
+	switch k {
+	case WorkOrderKindUnspecified,
+		WorkOrderKindCVEFix,
+		WorkOrderKindDependencyFix,
+		WorkOrderKindFleetBump,
+		WorkOrderKindTicket,
+		WorkOrderKindContractPropagation,
+		WorkOrderKindAlertRepro,
+		WorkOrderKindReviewFixup,
+		WorkOrderKindFlakeQuarantine:
+		return true
+	default:
+		return false
+	}
+}
+
+// AllowsAutoMerge reports whether work orders of kind k are eligible for auto-merge.
+// Alert reproductions, review fixups, flake quarantines, and unknown kinds require human review.
+func (k WorkOrderKind) AllowsAutoMerge() bool {
+	switch k {
+	case WorkOrderKindUnspecified,
+		WorkOrderKindCVEFix,
+		WorkOrderKindDependencyFix,
+		WorkOrderKindFleetBump,
+		WorkOrderKindTicket,
+		WorkOrderKindContractPropagation:
+		return true
+	default:
+		return false
+	}
+}
+
 // WorkOrder describes a bounded, scrubbed unit of autonomous engineering work.
 type WorkOrder struct {
 	RunID             string
+	Kind              WorkOrderKind
 	Tier              AutonomyTier
 	Priority          Priority
 	Team              string
@@ -458,6 +508,14 @@ func EvaluateAutoMerge(in AutoMergeInput) MergeDecision {
 	if in.Policy.HighAssuranceExcluded {
 		return MergeDecision{Reason: "high_assurance_excluded"}
 	}
+	if in.Order.Kind != WorkOrderKindUnspecified {
+		if !in.Order.Kind.IsValid() {
+			return MergeDecision{Reason: "invalid_work_order_kind"}
+		}
+		if !in.Order.Kind.AllowsAutoMerge() {
+			return MergeDecision{Reason: "work_order_kind_requires_human_review"}
+		}
+	}
 	if !in.Order.AllowAutoMerge {
 		return MergeDecision{Reason: "auto_merge_disabled_by_policy"}
 	}
@@ -583,6 +641,8 @@ func NormalizeAutoMergeDenialReason(reason string) (string, bool) {
 	switch r {
 	case "effective_tier_not_tier0",
 		"high_assurance_excluded",
+		"invalid_work_order_kind",
+		"work_order_kind_requires_human_review",
 		"auto_merge_disabled_by_policy",
 		"min_confidence_unconfigured",
 		"llm_edits_require_human_review",

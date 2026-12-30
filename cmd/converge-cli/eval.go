@@ -6,16 +6,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/divergedev/converge/internal/dlptext"
+	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/eval"
 	"github.com/divergedev/converge/pkg/index"
+	"github.com/divergedev/converge/pkg/sandbox"
 )
 
 func runEval(args []string, stdout, stderr io.Writer) int {
@@ -23,6 +27,8 @@ func runEval(args []string, stdout, stderr io.Writer) int {
 		switch args[0] {
 		case "corpus":
 			return runEvalCorpus(args[1:], stdout, stderr)
+		case "replay":
+			return runEvalReplay(args[1:], stdout, stderr)
 		case "compare":
 			return runEvalCompare(args[1:], stdout, stderr)
 		case "taxonomy":
@@ -34,7 +40,7 @@ func runEval(args []string, stdout, stderr io.Writer) int {
 		case "exemplars":
 			return runEvalExemplars(args[1:], stdout, stderr)
 		default:
-			printf(stderr, "unknown eval subcommand %q (expected corpus|compare|taxonomy|readiness|graduation|exemplars)\n", args[0])
+			printf(stderr, "unknown eval subcommand %q (expected corpus|replay|compare|taxonomy|readiness|graduation|exemplars)\n", args[0])
 			return 2
 		}
 	}
@@ -104,6 +110,156 @@ func runEvalCorpus(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func runEvalReplay(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("eval replay", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	corpusPath := fs.String("corpus", "", "Path to stratified corpus JSON (required)")
+	sandboxEndpoint := fs.String("sandbox-endpoint", os.Getenv("CONVERGE_SANDBOX_ENDPOINT"), "HTTP endpoint for remote credential-less sandbox executor (required)")
+	outputPath := fs.String("output", "", "Optional path to write ShadowScorecard JSON")
+	driverName := fs.String("driver", "", "Optional driver override applied to every ticket")
+	modelName := fs.String("model", "", "Optional model override applied to every ticket")
+	maxAttempts := fs.Int("max-attempts", 0, "Optional max attempts override applied to every ticket")
+	limit := fs.Int("limit", 0, "Optional maximum number of tickets to replay")
+	timeout := fs.Duration("timeout", 30*time.Minute, "Replay timeout duration")
+	failOnFailure := fs.Bool("fail-on-failure", false, "Exit non-zero if any replayed ticket fails")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		printf(stderr, "unexpected positional arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
+	trimmedCorpus := strings.TrimSpace(*corpusPath)
+	trimmedEndpoint := strings.TrimSpace(*sandboxEndpoint)
+	if trimmedCorpus == "" || trimmedEndpoint == "" {
+		println(stderr, "usage: converge-cli eval replay --corpus <corpus.json> --sandbox-endpoint <url> [--output <scorecard.json>] [--driver <name>] [--model <name>] [--max-attempts <n>] [--limit <n>] [--timeout <duration>] [--fail-on-failure]")
+		return 2
+	}
+	if *maxAttempts < 0 {
+		printf(stderr, "invalid --max-attempts %d (must be non-negative)\n", *maxAttempts)
+		return 2
+	}
+	if *limit < 0 {
+		printf(stderr, "invalid --limit %d (must be non-negative)\n", *limit)
+		return 2
+	}
+	if *timeout <= 0 {
+		printf(stderr, "invalid --timeout %s (must be positive)\n", *timeout)
+		return 2
+	}
+
+	sb, err := sandbox.NewRemoteSandboxExecutor(sandbox.RemoteSandboxConfig{
+		Endpoint:    trimmedEndpoint,
+		BearerToken: os.Getenv("CONVERGE_SANDBOX_TOKEN"),
+	})
+	if err != nil {
+		printf(stderr, "invalid --sandbox-endpoint: %v\n", err)
+		return 2
+	}
+
+	corpus, err := eval.ReadCorpusJSON(trimmedCorpus)
+	if err != nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			printf(stderr, "read corpus: %v\n", pathErr)
+		} else {
+			println(stderr, "decode corpus: invalid JSON payload")
+		}
+		return 1
+	}
+
+	tickets := corpus.ShadowTickets()
+	if *limit > 0 && *limit < len(tickets) {
+		tickets = tickets[:*limit]
+	}
+	dOverride := strings.TrimSpace(*driverName)
+	mOverride := strings.TrimSpace(*modelName)
+	for i := range tickets {
+		if dOverride != "" {
+			tickets[i].Order.Driver = dOverride
+		}
+		if mOverride != "" {
+			tickets[i].Model = mOverride
+		}
+		if *maxAttempts > 0 {
+			tickets[i].MaxAttempts = *maxAttempts
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	card := eval.RunShadowReplay(ctx, tickets, eval.ShadowConfig{
+		Sandbox:     sb,
+		MaxAttempts: *maxAttempts,
+		DurationMs: func(res converge.SandboxResult) int64 {
+			return res.DurationMS
+		},
+	})
+
+	payload, err := json.MarshalIndent(card, "", "  ")
+	if err != nil {
+		printf(stderr, "encode replay scorecard: %v\n", err)
+		return 1
+	}
+	payload = append(payload, '\n')
+
+	if out := strings.TrimSpace(*outputPath); out != "" {
+		if err := writeFileAtomic(out, payload); err != nil {
+			printf(stderr, "write replay scorecard: %v\n", err)
+			return 1
+		}
+	} else {
+		if _, err := stdout.Write(payload); err != nil {
+			printf(stderr, "write replay scorecard: %v\n", err)
+			return 1
+		}
+	}
+
+	if *failOnFailure && card.Failed > 0 {
+		return 1
+	}
+	return 0
+}
+
+func writeFileAtomic(outPath string, data []byte) error {
+	dir := filepath.Dir(outPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".converge-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 func runEvalCompare(args []string, stdout, stderr io.Writer) int {

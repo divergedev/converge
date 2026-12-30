@@ -32,6 +32,9 @@ const (
 	WorkOrderKind_WORK_ORDER_KIND_FLEET_BUMP           WorkOrderKind = 3
 	WorkOrderKind_WORK_ORDER_KIND_TICKET               WorkOrderKind = 4
 	WorkOrderKind_WORK_ORDER_KIND_CONTRACT_PROPAGATION WorkOrderKind = 5
+	WorkOrderKind_WORK_ORDER_KIND_ALERT_REPRO          WorkOrderKind = 6
+	WorkOrderKind_WORK_ORDER_KIND_REVIEW_FIXUP         WorkOrderKind = 7
+	WorkOrderKind_WORK_ORDER_KIND_FLAKE_QUARANTINE     WorkOrderKind = 8
 )
 
 // Enum value maps for WorkOrderKind.
@@ -43,6 +46,9 @@ var (
 		3: "WORK_ORDER_KIND_FLEET_BUMP",
 		4: "WORK_ORDER_KIND_TICKET",
 		5: "WORK_ORDER_KIND_CONTRACT_PROPAGATION",
+		6: "WORK_ORDER_KIND_ALERT_REPRO",
+		7: "WORK_ORDER_KIND_REVIEW_FIXUP",
+		8: "WORK_ORDER_KIND_FLAKE_QUARANTINE",
 	}
 	WorkOrderKind_value = map[string]int32{
 		"WORK_ORDER_KIND_UNSPECIFIED":          0,
@@ -51,6 +57,9 @@ var (
 		"WORK_ORDER_KIND_FLEET_BUMP":           3,
 		"WORK_ORDER_KIND_TICKET":               4,
 		"WORK_ORDER_KIND_CONTRACT_PROPAGATION": 5,
+		"WORK_ORDER_KIND_ALERT_REPRO":          6,
+		"WORK_ORDER_KIND_REVIEW_FIXUP":         7,
+		"WORK_ORDER_KIND_FLAKE_QUARANTINE":     8,
 	}
 )
 
@@ -3559,14 +3568,17 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"prevSha256\x12#\n" +
 	"\rrecord_sha256\x18\x03 \x01(\tR\frecordSha256\x120\n" +
 	"\x06record\x18\x04 \x01(\v2\x18.converge.v1.AuditRecordR\x06record\x12%\n" +
-	"\x0eschema_version\x18\x05 \x01(\tR\rschemaVersion*\xd7\x01\n" +
+	"\x0eschema_version\x18\x05 \x01(\tR\rschemaVersion*\xc0\x02\n" +
 	"\rWorkOrderKind\x12\x1f\n" +
 	"\x1bWORK_ORDER_KIND_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17WORK_ORDER_KIND_CVE_FIX\x10\x01\x12\"\n" +
 	"\x1eWORK_ORDER_KIND_DEPENDENCY_FIX\x10\x02\x12\x1e\n" +
 	"\x1aWORK_ORDER_KIND_FLEET_BUMP\x10\x03\x12\x1a\n" +
 	"\x16WORK_ORDER_KIND_TICKET\x10\x04\x12(\n" +
-	"$WORK_ORDER_KIND_CONTRACT_PROPAGATION\x10\x05*\xac\x01\n" +
+	"$WORK_ORDER_KIND_CONTRACT_PROPAGATION\x10\x05\x12\x1f\n" +
+	"\x1bWORK_ORDER_KIND_ALERT_REPRO\x10\x06\x12 \n" +
+	"\x1cWORK_ORDER_KIND_REVIEW_FIXUP\x10\a\x12$\n" +
+	" WORK_ORDER_KIND_FLAKE_QUARANTINE\x10\b*\xac\x01\n" +
 	"\fAutonomyTier\x12\x1d\n" +
 	"\x19AUTONOMY_TIER_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19AUTONOMY_TIER_0_AUTOMATED\x10\x01\x12\x1a\n" +

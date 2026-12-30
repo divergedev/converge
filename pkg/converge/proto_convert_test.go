@@ -22,6 +22,7 @@ func TestProtoConversions_RoundTripAndNilSafety(t *testing.T) {
 
 	wo := converge.WorkOrder{
 		RunID:             "run-proto-1",
+		Kind:              converge.WorkOrderKindAlertRepro,
 		Tier:              converge.AutonomyTier2MultiRepo,
 		Priority:          converge.PriorityP0Security,
 		Team:              "platform",
@@ -38,11 +39,35 @@ func TestProtoConversions_RoundTripAndNilSafety(t *testing.T) {
 		MissionID:         "mission-1",
 	}
 	pbWO := converge.WorkOrderToProto(wo)
-	if pbWO.GetTier() != convergev1.AutonomyTier_AUTONOMY_TIER_2_MULTI_REPO || pbWO.GetPriority() != convergev1.Priority_PRIORITY_P0_SECURITY {
+	if pbWO.GetKind() != convergev1.WorkOrderKind_WORK_ORDER_KIND_ALERT_REPRO || pbWO.GetTier() != convergev1.AutonomyTier_AUTONOMY_TIER_2_MULTI_REPO || pbWO.GetPriority() != convergev1.Priority_PRIORITY_P0_SECURITY {
 		t.Fatalf("unexpected proto enums: %+v", pbWO)
 	}
 	if rt := converge.WorkOrderFromProto(pbWO); !reflect.DeepEqual(rt, wo) {
 		t.Fatalf("WorkOrder round-trip mismatch:\ngot:  %+v\nwant: %+v", rt, wo)
+	}
+
+	// Verify round-trip for all 9 WorkOrderKind enum values (0..8).
+	kindCases := []struct {
+		domain converge.WorkOrderKind
+		proto  convergev1.WorkOrderKind
+	}{
+		{converge.WorkOrderKindUnspecified, convergev1.WorkOrderKind_WORK_ORDER_KIND_UNSPECIFIED},
+		{converge.WorkOrderKindCVEFix, convergev1.WorkOrderKind_WORK_ORDER_KIND_CVE_FIX},
+		{converge.WorkOrderKindDependencyFix, convergev1.WorkOrderKind_WORK_ORDER_KIND_DEPENDENCY_FIX},
+		{converge.WorkOrderKindFleetBump, convergev1.WorkOrderKind_WORK_ORDER_KIND_FLEET_BUMP},
+		{converge.WorkOrderKindTicket, convergev1.WorkOrderKind_WORK_ORDER_KIND_TICKET},
+		{converge.WorkOrderKindContractPropagation, convergev1.WorkOrderKind_WORK_ORDER_KIND_CONTRACT_PROPAGATION},
+		{converge.WorkOrderKindAlertRepro, convergev1.WorkOrderKind_WORK_ORDER_KIND_ALERT_REPRO},
+		{converge.WorkOrderKindReviewFixup, convergev1.WorkOrderKind_WORK_ORDER_KIND_REVIEW_FIXUP},
+		{converge.WorkOrderKindFlakeQuarantine, convergev1.WorkOrderKind_WORK_ORDER_KIND_FLAKE_QUARANTINE},
+	}
+	for _, kc := range kindCases {
+		if gotP := converge.WorkOrderKindToProto(kc.domain); gotP != kc.proto {
+			t.Fatalf("WorkOrderKindToProto(%q) = %v, want %v", kc.domain, gotP, kc.proto)
+		}
+		if gotD := converge.WorkOrderKindFromProto(kc.proto); gotD != kc.domain {
+			t.Fatalf("WorkOrderKindFromProto(%v) = %q, want %q", kc.proto, gotD, kc.domain)
+		}
 	}
 
 	step := converge.RepoStep{
