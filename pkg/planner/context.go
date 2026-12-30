@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/dlp"
@@ -18,16 +19,28 @@ import (
 const (
 	defaultContextSnapshotID = "converge-repo-context"
 	defaultMaxSummaryLen     = 16384
+	defaultGraphMaxBytes     = 4096
 )
+
+// NamedContextProvider pairs a RepoContextProvider with an explicit display heading
+// and byte budget so verbose providers cannot starve sibling context or CodeGraph data.
+type NamedContextProvider struct {
+	Name     string
+	Provider converge.RepoContextProvider
+	MaxBytes int
+}
 
 // ContextEnrichingPlanner decorates any SpecPlanner to inject DLP-verified repository
 // context and optional CodeGraph blast-radius suggestions into planning turns.
 type ContextEnrichingPlanner struct {
-	Inner      SpecPlanner
-	Provider   converge.RepoContextProvider
-	Graph      converge.CodeGraph
-	SnapshotID string
-	MaxBytes   int
+	Inner            SpecPlanner
+	Provider         converge.RepoContextProvider
+	Providers        []NamedContextProvider
+	Graph            converge.CodeGraph
+	SnapshotID       string
+	MaxBytes         int
+	ProviderMaxBytes int
+	GraphMaxBytes    int
 }
 
 var _ SpecPlanner = (*ContextEnrichingPlanner)(nil)
@@ -44,6 +57,21 @@ func NewContextEnrichingPlanner(inner SpecPlanner, provider converge.RepoContext
 		SnapshotID: defaultContextSnapshotID,
 		MaxBytes:   defaultMaxSummaryLen,
 	}
+}
+
+// truncateUTF8 truncates s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
 }
 
 // PlanTurn enriches req.Sources with a DLP-verified SourceSnapshot carrying repo context
@@ -79,9 +107,50 @@ func (p *ContextEnrichingPlanner) PlanTurn(ctx context.Context, req PlanRequest)
 	}
 
 	if !alreadyInjected && len(repos) > 0 {
+		graphBudget := 0
+		if p.Graph != nil {
+			if p.GraphMaxBytes > 0 {
+				graphBudget = p.GraphMaxBytes
+			} else {
+				graphBudget = min(defaultGraphMaxBytes, maxBytes/2)
+				if maxBytes >= 512 && graphBudget < 256 {
+					graphBudget = 256
+				}
+			}
+		}
+
+		legacyBudget := maxBytes
+		if p.ProviderMaxBytes > 0 {
+			legacyBudget = p.ProviderMaxBytes
+		} else if graphBudget > 0 {
+			legacyBudget = max(256, maxBytes-graphBudget)
+		}
+
+		totalBudget := maxBytes
+		explicitBudgets := len(p.Providers) > 0 || p.ProviderMaxBytes > 0 || p.GraphMaxBytes > 0
+		if explicitBudgets {
+			sum := graphBudget
+			if p.Provider != nil {
+				sum += legacyBudget
+			}
+			for _, entry := range p.Providers {
+				if entry.Provider == nil {
+					continue
+				}
+				entryBudget := entry.MaxBytes
+				if entryBudget <= 0 {
+					entryBudget = defaultMaxSummaryLen
+				}
+				sum += entryBudget
+			}
+			if sum > totalBudget {
+				totalBudget = sum
+			}
+		}
+
 		var sections []string
-		var warningSet = make(map[string]bool)
 		if p.Provider != nil {
+			var legacySections []string
 			for _, repo := range repos {
 				bundle, err := p.Provider.BuildRepoContext(ctx, converge.RepoContextRequest{
 					RepoPath:      repo,
@@ -89,18 +158,64 @@ func (p *ContextEnrichingPlanner) PlanTurn(ctx context.Context, req PlanRequest)
 					Team:          req.Team,
 					TenantID:      req.TenantID,
 					IntentSummary: req.Title,
-					MaxBytes:      maxBytes,
+					MaxBytes:      legacyBudget,
 				})
 				if err != nil {
 					continue
 				}
 				if s := strings.TrimSpace(bundle.PlannerSummary); s != "" && len(dlp.CheckText(s)) == 0 {
-					sections = append(sections, s)
+					legacySections = append(legacySections, s)
+				}
+			}
+			if len(legacySections) > 0 {
+				joined := truncateUTF8(strings.Join(legacySections, "\n\n"), legacyBudget)
+				if strings.TrimSpace(joined) != "" {
+					sections = append(sections, joined)
 				}
 			}
 		}
-		if p.Graph != nil {
+
+		for _, entry := range p.Providers {
+			if entry.Provider == nil {
+				continue
+			}
+			entryBudget := entry.MaxBytes
+			if entryBudget <= 0 {
+				entryBudget = defaultMaxSummaryLen
+			}
+			var entrySections []string
+			for _, repo := range repos {
+				bundle, err := entry.Provider.BuildRepoContext(ctx, converge.RepoContextRequest{
+					RepoPath:      repo,
+					DataRegion:    req.DataRegion,
+					Team:          req.Team,
+					TenantID:      req.TenantID,
+					IntentSummary: req.Title,
+					MaxBytes:      entryBudget,
+				})
+				if err != nil {
+					continue
+				}
+				if s := strings.TrimSpace(bundle.PlannerSummary); s != "" && len(dlp.CheckText(s)) == 0 {
+					entrySections = append(entrySections, s)
+				}
+			}
+			if len(entrySections) > 0 {
+				body := strings.Join(entrySections, "\n\n")
+				name := strings.TrimSpace(entry.Name)
+				if name != "" && !strings.HasPrefix(body, "#") {
+					body = fmt.Sprintf("## %s\n%s", name, body)
+				}
+				body = truncateUTF8(body, entryBudget)
+				if strings.TrimSpace(body) != "" {
+					sections = append(sections, body)
+				}
+			}
+		}
+
+		if p.Graph != nil && graphBudget > 0 {
 			impactedSet := make(map[string]bool)
+			warningSet := make(map[string]bool)
 			targetSet := make(map[string]bool, len(repos))
 			for _, r := range repos {
 				targetSet[strings.ToLower(strings.Trim(r, "/"))] = true
@@ -125,13 +240,14 @@ func (p *ContextEnrichingPlanner) PlanTurn(ctx context.Context, req PlanRequest)
 					}
 				}
 			}
+			var graphSections []string
 			if len(impactedSet) > 0 {
 				var list []string
 				for imp := range impactedSet {
 					list = append(list, imp)
 				}
 				sort.Strings(list)
-				sections = append(sections, fmt.Sprintf("## Suggested Impacted Downstream Repositories\nConsider whether these repositories also require coordinated changes: %s", strings.Join(list, ", ")))
+				graphSections = append(graphSections, fmt.Sprintf("## Suggested Impacted Downstream Repositories\nConsider whether these repositories also require coordinated changes: %s", strings.Join(list, ", ")))
 			}
 			if len(warningSet) > 0 {
 				var ws []string
@@ -139,21 +255,22 @@ func (p *ContextEnrichingPlanner) PlanTurn(ctx context.Context, req PlanRequest)
 					ws = append(ws, "- WARNING: "+w)
 				}
 				sort.Strings(ws)
-				sections = append(sections, "## Architecture & Ownership Warnings\n"+strings.Join(ws, "\n"))
+				graphSections = append(graphSections, "## Architecture & Ownership Warnings\n"+strings.Join(ws, "\n"))
+			}
+			if len(graphSections) > 0 {
+				graphBody := truncateUTF8(strings.Join(graphSections, "\n\n"), graphBudget)
+				if strings.TrimSpace(graphBody) != "" && len(dlp.CheckText(graphBody)) == 0 {
+					sections = append(sections, graphBody)
+				}
 			}
 		}
+
 		if len(sections) > 0 {
-			summary := strings.Join(sections, "\n\n")
-			if len(summary) > maxBytes {
-				summary = summary[:maxBytes]
-			}
+			summary := truncateUTF8(strings.Join(sections, "\n\n"), totalBudget)
 			if len(dlp.CheckText(summary)) == 0 {
 				sum := sha256.Sum256([]byte(summary))
 				shaHex := hex.EncodeToString(sum[:])
-				brief := summary
-				if len(brief) > 512 {
-					brief = brief[:512]
-				}
+				brief := truncateUTF8(summary, 512)
 				sources := slices.Clone(req.Sources)
 				sources = append(sources, ingest.SourceSnapshot{
 					ID:               snapID,
