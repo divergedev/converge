@@ -126,9 +126,11 @@ func RepoWriteLeaseWorkflow(ctx workflow.Context, in RepoWriteLeaseInput) error 
 			WaiterSeq:           next.WaiterSeq,
 		}
 		_ = workflow.SignalExternalWorkflow(ctx, next.RequesterWorkflowID, "", SignalLeaseGranted, LeaseGrant{
-			RepoPath: state.RepoPath,
-			Epoch:    state.Epoch,
-			Purpose:  next.Purpose,
+			RepoPath:  state.RepoPath,
+			Epoch:     state.Epoch,
+			Purpose:   next.Purpose,
+			AcquireID: next.AcquireID,
+			WaiterSeq: next.WaiterSeq,
 		}).Get(ctx, nil)
 		armTTL()
 	}

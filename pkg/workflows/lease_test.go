@@ -193,6 +193,11 @@ func TestRepoWriteLeaseWorkflow_IgnoresStaleReleaseByAcquireIDAndWaiterSeq(t *te
 			WaiterSeq:           1,
 		})
 	}, 3*time.Second)
+	env.RegisterDelayedCallback(func() {
+		if len(grants) != 1 || grants[0] != "wf-a" {
+			t.Errorf("expected only wf-a granted before matching release, got %v", grants)
+		}
+	}, 3500*time.Millisecond)
 	// Matching release from acq-2/seq-2 DOES drop wf-a and grants wf-b.
 	env.RegisterDelayedCallback(func() {
 		env.SignalWorkflow(SignalReleaseLease, LeaseReleaseSignal{
@@ -211,6 +216,9 @@ func TestRepoWriteLeaseWorkflow_IgnoresStaleReleaseByAcquireIDAndWaiterSeq(t *te
 
 	if !env.IsWorkflowCompleted() {
 		t.Fatal("expected workflow to complete via ContinueAsNew")
+	}
+	if !workflow.IsContinueAsNewError(env.GetWorkflowError()) {
+		t.Fatalf("expected ContinueAsNewError, got %v", env.GetWorkflowError())
 	}
 	if len(grants) != 2 || grants[0] != "wf-a" || grants[1] != "wf-b" {
 		t.Fatalf("expected grants [wf-a wf-b], got %v", grants)

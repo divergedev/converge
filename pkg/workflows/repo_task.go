@@ -152,7 +152,6 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	sandboxShortCtx := workflow.WithActivityOptions(ctx, sandboxShortOpts)
 	criticOpts := workflow.ActivityOptions{
 		StartToCloseTimeout:    90 * time.Second,
-		HeartbeatTimeout:       30 * time.Second,
 		ScheduleToCloseTimeout: 6 * time.Minute,
 		RetryPolicy: &temporal.RetryPolicy{
 			InitialInterval:    2 * time.Second,
@@ -164,7 +163,6 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	criticCtx := workflow.WithActivityOptions(ctx, criticOpts)
 	holdoutOpts := workflow.ActivityOptions{
 		StartToCloseTimeout:    3 * time.Minute,
-		HeartbeatTimeout:       30 * time.Second,
 		ScheduleToCloseTimeout: 8 * time.Minute,
 		RetryPolicy: &temporal.RetryPolicy{
 			InitialInterval:    5 * time.Second,
@@ -1035,6 +1033,8 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			return 0, "", err
 		}
 
+		leaseReleaseV1 := workflow.GetVersion(ctx, "repo-task-lease-timeout-release-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion
+
 		timerCtx, cancelTimer := workflow.WithCancel(ctx)
 		defer cancelTimer()
 		timer := workflow.NewTimer(timerCtx, leaseWaitTimeout)
@@ -1049,7 +1049,15 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		for !gotGrant && !aborted && !timedOut {
 			sel := workflow.NewSelector(ctx)
 			sel.AddReceive(leaseGrantCh, func(c workflow.ReceiveChannel, _ bool) {
-				c.Receive(ctx, &grant)
+				var candidate LeaseGrant
+				c.Receive(ctx, &candidate)
+				if leaseReleaseV1 {
+					if (candidate.AcquireID != "" && candidate.AcquireID != acquireID) ||
+						(candidate.WaiterSeq != 0 && candidate.WaiterSeq != waiterSeq) {
+						return
+					}
+				}
+				grant = candidate
 				gotGrant = true
 			})
 			handleAbort := func(c workflow.ReceiveChannel, _ bool) {
@@ -1073,25 +1081,29 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			sel.Select(ctx)
 		}
 		if aborted {
-			disconnCtx, cancel := workflow.NewDisconnectedContext(ctx)
-			_ = workflow.SignalExternalWorkflow(disconnCtx, leaseWFID, "", SignalReleaseLease, LeaseReleaseSignal{
-				RequesterWorkflowID: wfID,
-				Epoch:               0,
-				AcquireID:           acquireID,
-				WaiterSeq:           waiterSeq,
-			}).Get(disconnCtx, nil)
-			cancel()
+			if leaseReleaseV1 {
+				disconnCtx, cancel := workflow.NewDisconnectedContext(ctx)
+				_ = workflow.SignalExternalWorkflow(disconnCtx, leaseWFID, "", SignalReleaseLease, LeaseReleaseSignal{
+					RequesterWorkflowID: wfID,
+					Epoch:               0,
+					AcquireID:           acquireID,
+					WaiterSeq:           waiterSeq,
+				}).Get(disconnCtx, nil)
+				cancel()
+			}
 			return 0, abortReason, temporal.NewCanceledError(abortReason)
 		}
 		if timedOut {
-			disconnCtx, cancel := workflow.NewDisconnectedContext(ctx)
-			_ = workflow.SignalExternalWorkflow(disconnCtx, leaseWFID, "", SignalReleaseLease, LeaseReleaseSignal{
-				RequesterWorkflowID: wfID,
-				Epoch:               0,
-				AcquireID:           acquireID,
-				WaiterSeq:           waiterSeq,
-			}).Get(disconnCtx, nil)
-			cancel()
+			if leaseReleaseV1 {
+				disconnCtx, cancel := workflow.NewDisconnectedContext(ctx)
+				_ = workflow.SignalExternalWorkflow(disconnCtx, leaseWFID, "", SignalReleaseLease, LeaseReleaseSignal{
+					RequesterWorkflowID: wfID,
+					Epoch:               0,
+					AcquireID:           acquireID,
+					WaiterSeq:           waiterSeq,
+				}).Get(disconnCtx, nil)
+				cancel()
+			}
 			return 0, "lease_acquire_timeout", fmt.Errorf("timed out waiting for repo write lease")
 		}
 		heldLease = true
@@ -1192,13 +1204,18 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		ciFinished := false
 		ciPassed = false
 		hasReview = false
+		preserveReview := false
 		ciRetriedThisAttempt := false
 		useTransientCIRetry := workflow.GetVersion(ctx, "repo-task-transient-ci-retry", workflow.DefaultVersion, 1) != workflow.DefaultVersion
+		reviewFailClosedV1 := workflow.GetVersion(ctx, "repo-task-review-failclosed-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion
 
 		for {
 			ciFinished = false
 			ciPassed = false
-			hasReview = false
+			if !preserveReview || !strings.EqualFold(strings.TrimSpace(reviewDecision.ApprovedSHA), snap.HeadSHA) {
+				hasReview = false
+			}
+			preserveReview = false
 			out.ciDiag = ""
 			out.failDigest = ""
 			pausedInPublished := false
@@ -1235,6 +1252,20 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					cancelPoll()
 					next := sig.Decision
 					approvedSHA := strings.TrimSpace(next.ApprovedSHA)
+					if !reviewFailClosedV1 {
+						if approvedSHA != "" && !strings.EqualFold(approvedSHA, snap.HeadSHA) {
+							return
+						}
+						if next.MergeConfidence == 0 && sig.PreserveConfidence &&
+							reviewDecision.MergeConfidence > 0 &&
+							strings.EqualFold(strings.TrimSpace(reviewDecision.ApprovedSHA), approvedSHA) {
+							next.MergeConfidence = reviewDecision.MergeConfidence
+							next.TruncatedDiff = reviewDecision.TruncatedDiff
+						}
+						reviewDecision = next
+						hasReview = true
+						return
+					}
 					// Fail closed: reject empty ApprovedSHA wildcard.
 					if approvedSHA == "" || !strings.EqualFold(approvedSHA, snap.HeadSHA) {
 						return
@@ -1340,8 +1371,9 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 							}
 						}
 						if polled.HasReviewDecision &&
-							strings.TrimSpace(polled.Review.ApprovedSHA) != "" &&
-							strings.EqualFold(strings.TrimSpace(polled.Review.ApprovedSHA), snap.HeadSHA) {
+							(!reviewFailClosedV1 ||
+								(strings.TrimSpace(polled.Review.ApprovedSHA) != "" &&
+									strings.EqualFold(strings.TrimSpace(polled.Review.ApprovedSHA), snap.HeadSHA))) {
 							reviewDecision = polled.Review
 							hasReview = true
 						}
@@ -1375,6 +1407,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					out.steeredInPublished = true
 					break
 				}
+				preserveReview = true
 				continue
 			}
 			if pendingPromote != nil {
@@ -1394,7 +1427,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 					continue
 				}
 				ep, _, leaseErr := acquireLease("PUBLISHING")
-				if leaseErr != nil {
+				if leaseErr != nil || !heldLease {
 					continue
 				}
 				snap.State = "PUBLISHING"
@@ -2225,7 +2258,8 @@ taskLoop:
 				if err := workflow.ExecuteActivity(criticCtx, actRef.EvaluateDiffCritic, criticReq).Get(ctx, &criticRes); err != nil {
 					var timeoutErr *temporal.TimeoutError
 					var appErr *temporal.ApplicationError
-					if errors.As(err, &timeoutErr) || errors.As(err, &appErr) {
+					criticDegradeV1 := workflow.GetVersion(ctx, "repo-task-critic-degrade-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion
+					if criticDegradeV1 && (errors.As(err, &timeoutErr) || errors.As(err, &appErr)) {
 						workflow.GetLogger(ctx).Warn("pre-push critic terminated with error; degrading to skipped",
 							"runId", in.Order.RunID, "error", err)
 						criticRes = activities.EvaluateDiffCriticResult{
@@ -2705,7 +2739,8 @@ taskLoop:
 				}
 				syncArchiveSnapshot()
 			}
-			if outFailureFP != "" {
+			stuckMonotonicV1 := workflow.GetVersion(ctx, "repo-task-stuck-monotonic-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion
+			if stuckMonotonicV1 && outFailureFP != "" {
 				if _, seen := seenFailureDigests[outFailureFP]; seen {
 					stuck = true
 				}
@@ -2724,7 +2759,10 @@ taskLoop:
 							activeModel = nextRung.Model
 							activeRungID = nextRung.ID
 							lastFailureDigest = ""
-							// Keep stuckDet and seenFailureDigests monotonic across model escalations to prevent oscillation.
+							if !stuckMonotonicV1 {
+								stuckDet = repair.NewStuckLoopDetector(2)
+							}
+							// For stuckMonotonicV1, keep stuckDet and seenFailureDigests monotonic across model escalations to prevent oscillation.
 							emitTrace(shortCtx, "AutoEscalateStuckLoop", snap.State, attempt, 0)
 							continue
 						}

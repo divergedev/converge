@@ -332,18 +332,18 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 				return "head_advanced", "head_advanced_before_merge"
 			}
 		}
-		var lateRejection string
+		anyReviewApplied := false
 		for {
 			var sigRev ReviewVerdictSignal
 			if !reviewCh.ReceiveAsync(&sigRev) {
 				break
 			}
-			if applyReviewSignal(sigRev) && reviewDecision.Verdict != converge.VerdictApproved {
-				lateRejection = fmt.Sprintf("late_review_verdict:%s", reviewDecision.Verdict)
+			if applyReviewSignal(sigRev) {
+				anyReviewApplied = true
 			}
 		}
-		if lateRejection != "" {
-			return "review_rejected", lateRejection
+		if anyReviewApplied && reviewDecision.Verdict != converge.VerdictApproved {
+			return "review_rejected", fmt.Sprintf("late_review_verdict:%s", reviewDecision.Verdict)
 		}
 		return "", ""
 	}
@@ -418,19 +418,33 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 			return 0, err
 		}
 		grantCh := workflow.GetSignalChannel(ctx, SignalLeaseGranted)
-		timerCtx, cancelTimer := workflow.WithCancel(ctx)
-		defer cancelTimer()
-		timer := workflow.NewTimer(timerCtx, 2*time.Minute)
+		useLeaseTimeoutV1 := workflow.GetVersion(ctx, "adopt-change-lease-timeout-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion
 		var (
-			grant    LeaseGrant
-			gotGrant bool
-			aborted  bool
-			timedOut bool
+			timerCtx    workflow.Context
+			cancelTimer workflow.CancelFunc
+			timer       workflow.Future
+			grant       LeaseGrant
+			gotGrant    bool
+			aborted     bool
+			timedOut    bool
 		)
+		if useLeaseTimeoutV1 {
+			timerCtx, cancelTimer = workflow.WithCancel(ctx)
+			defer cancelTimer()
+			timer = workflow.NewTimer(timerCtx, 2*time.Minute)
+		}
 		for !gotGrant && !aborted && !timedOut {
 			sel := workflow.NewSelector(ctx)
 			sel.AddReceive(grantCh, func(c workflow.ReceiveChannel, _ bool) {
-				c.Receive(ctx, &grant)
+				var candidate LeaseGrant
+				c.Receive(ctx, &candidate)
+				if useLeaseTimeoutV1 {
+					if (candidate.AcquireID != "" && candidate.AcquireID != acquireID) ||
+						(candidate.WaiterSeq != 0 && candidate.WaiterSeq != waiterSeq) {
+						return
+					}
+				}
+				grant = candidate
 				gotGrant = true
 			})
 			sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
@@ -438,11 +452,13 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 				c.Receive(ctx, &sig)
 				aborted = true
 			})
-			sel.AddFuture(timer, func(f workflow.Future) {
-				if f.Get(ctx, nil) == nil {
-					timedOut = true
-				}
-			})
+			if useLeaseTimeoutV1 {
+				sel.AddFuture(timer, func(f workflow.Future) {
+					if f.Get(ctx, nil) == nil {
+						timedOut = true
+					}
+				})
+			}
 			sel.AddReceive(ctx.Done(), func(c workflow.ReceiveChannel, _ bool) {
 				c.Receive(ctx, nil)
 				aborted = true
@@ -450,7 +466,9 @@ func AdoptChangeWorkflow(ctx workflow.Context, in AdoptChangeInput) (AdoptChange
 			sel.Select(ctx)
 		}
 		if aborted {
-			releaseLeaseAttempt(0, acquireID, waiterSeq)
+			if useLeaseTimeoutV1 {
+				releaseLeaseAttempt(0, acquireID, waiterSeq)
+			}
 			return 0, fmt.Errorf("operator_abort")
 		}
 		if timedOut {
@@ -1190,7 +1208,7 @@ adoptLoop:
 				}, nil
 			}
 			if act == "head_advanced" {
-				emitTrace("AbortStaleMerge", "PUBLISHED", epoch)
+				emitTrace("RestartMergeOnHeadAdvance", "PUBLISHED", epoch)
 				continue adoptLoop
 			}
 			if act == "review_rejected" {

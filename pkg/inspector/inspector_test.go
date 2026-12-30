@@ -904,4 +904,75 @@ func TestInspectAndPush_HumanPushConflictIsNonRetryable(t *testing.T) {
 	if isPushCASMismatch(errors.New("connection reset by peer")) {
 		t.Fatal("expected network error not classified as push CAS mismatch")
 	}
+	if isPushCASMismatch(errors.New("error: failed to push some refs to 'origin'")) {
+		t.Fatal("expected generic hook rejection summary not classified as push CAS mismatch")
+	}
+}
+
+func TestLocalGitBranchPusher_ExternalBranchExpectedHeadCheck(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	bare := filepath.Join(tmp, "bare.git")
+	work := filepath.Join(tmp, "work")
+	runCmd := func(dir, name string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=tester",
+			"GIT_AUTHOR_EMAIL=tester@example.invalid",
+			"GIT_COMMITTER_NAME=tester",
+			"GIT_COMMITTER_EMAIL=tester@example.invalid",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %v failed: %v\n%s", name, args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	runCmd(tmp, "git", "init", "--bare", bare)
+	runCmd(tmp, "git", "clone", bare, work)
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(work, "git", "add", "a.txt")
+	runCmd(work, "git", "commit", "-m", "initial")
+	head1 := runCmd(work, "git", "rev-parse", "HEAD")
+	runCmd(work, "git", "push", "origin", "HEAD:refs/heads/renovate/foo")
+
+	pusher := &LocalGitBranchPusher{
+		RepoURLFor:  func(string) string { return bare },
+		AuthorName:  "bot",
+		AuthorEmail: "bot@example.invalid",
+	}
+	patch := []byte("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+
+	// Diverged expected head fails with ErrHumanPushConflict.
+	_, err := pusher.ApplyAndPush(ctx, ApplyAndPushRequest{
+		RepoPath:        "org/repo",
+		BaseSHA:         head1,
+		ExpectedHeadSHA: "0000000000000000000000000000000000000000",
+		WorkingBranch:   "renovate/foo",
+		Patch:           patch,
+		ReplaceBranch:   false,
+		CommitTitle:     "repair",
+	})
+	if !errors.Is(err, ErrHumanPushConflict) {
+		t.Fatalf("expected ErrHumanPushConflict on stale head, got %v", err)
+	}
+
+	// Matching expected head pushes fast-forward commit onto external branch.
+	newHead, err := pusher.ApplyAndPush(ctx, ApplyAndPushRequest{
+		RepoPath:        "org/repo",
+		BaseSHA:         head1,
+		ExpectedHeadSHA: head1,
+		WorkingBranch:   "renovate/foo",
+		Patch:           patch,
+		ReplaceBranch:   false,
+		CommitTitle:     "repair",
+	})
+	if err != nil || newHead == "" || newHead == head1 {
+		t.Fatalf("expected fast-forward push to succeed, got head=%q err=%v", newHead, err)
+	}
 }

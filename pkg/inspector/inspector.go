@@ -821,17 +821,31 @@ func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPus
 	); err != nil {
 		return "", nil, fmt.Errorf("git commit: %w", err)
 	}
+	expectedHead := strings.TrimSpace(req.ExpectedHeadSHA)
+	if !req.ReplaceBranch && expectedHead != "" {
+		lsOut, lsErr := runGitOutputWithProtocol(ctx, tmpDir, authorName, authorEmail, l.HTTPAuthHeader, allowFileProtocol, "ls-remote", "origin", "refs/heads/"+normBranch)
+		if lsErr != nil {
+			return "", nil, fmt.Errorf("git ls-remote %s: %w", normBranch, lsErr)
+		}
+		if fields := strings.Fields(lsOut); len(fields) > 0 && fields[0] != "" && !strings.EqualFold(fields[0], expectedHead) {
+			return "", nil, &HumanPushConflictError{
+				Branch:      normBranch,
+				ExpectedSHA: expectedHead,
+				Cause:       fmt.Errorf("remote head is %s", fields[0]),
+			}
+		}
+	}
 	refSpec := "HEAD:refs/heads/" + normBranch
 	pushArgs := []string{"push"}
 	if req.ReplaceBranch {
-		pushArgs = append(pushArgs, fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", normBranch, strings.TrimSpace(req.ExpectedHeadSHA)))
+		pushArgs = append(pushArgs, fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", normBranch, expectedHead))
 	}
 	pushArgs = append(pushArgs, "origin", refSpec)
 	if err := runGitWithProtocol(ctx, tmpDir, nil, authorName, authorEmail, l.HTTPAuthHeader, allowFileProtocol, pushArgs...); err != nil {
-		if req.ReplaceBranch && isPushCASMismatch(err) {
+		if (req.ReplaceBranch || expectedHead != "") && isPushCASMismatch(err) {
 			return "", nil, &HumanPushConflictError{
 				Branch:      normBranch,
-				ExpectedSHA: strings.TrimSpace(req.ExpectedHeadSHA),
+				ExpectedSHA: expectedHead,
 				Cause:       err,
 			}
 		}
@@ -879,8 +893,7 @@ func isPushCASMismatch(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "stale info") ||
 		strings.Contains(msg, "non-fast-forward") ||
-		strings.Contains(msg, "fetch first") ||
-		strings.Contains(msg, "failed to push some refs")
+		strings.Contains(msg, "fetch first")
 }
 
 func validateDiffModeHeader(line string) error {
@@ -1004,7 +1017,11 @@ func runGitWithProtocol(ctx context.Context, dir string, stdin []byte, authorNam
 }
 
 func runGitOutput(ctx context.Context, dir, authorName, authorEmail, httpAuthHeader string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", safeGitArgs(false, args...)...)
+	return runGitOutputWithProtocol(ctx, dir, authorName, authorEmail, httpAuthHeader, false, args...)
+}
+
+func runGitOutputWithProtocol(ctx context.Context, dir, authorName, authorEmail, httpAuthHeader string, allowFileProtocol bool, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", safeGitArgs(allowFileProtocol, args...)...)
 	if dir != "" {
 		cmd.Dir = dir
 	}

@@ -692,9 +692,11 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 		if len(e.cacheVolumes) > 0 {
 			vols := make([]cacheVolumeJSON, 0, len(e.cacheVolumes))
 			for _, cv := range e.cacheVolumes {
-				ro := true
 				v := cacheVolumeJSON(cv)
-				v.ReadOnly = &ro
+				if v.ReadOnly == nil {
+					ro := true
+					v.ReadOnly = &ro
+				}
 				vols = append(vols, v)
 			}
 			cr.Spec.Sandbox.CacheVolumes = vols

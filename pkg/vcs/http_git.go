@@ -315,7 +315,7 @@ func (p *GitLabCommitPusher) applyAndPush(ctx context.Context, req inspector.App
 		}
 	}
 	if exists && strings.TrimSpace(req.ExpectedHeadSHA) != "" && branchHeadSHA != strings.TrimSpace(req.ExpectedHeadSHA) {
-		return "", nil, fmt.Errorf("%w: got %s, expected %s", ErrHumanCommitDetected, branchHeadSHA, req.ExpectedHeadSHA)
+		return "", nil, fmt.Errorf("%w: %w: got %s, expected %s", ErrHumanCommitDetected, inspector.ErrHumanPushConflict, branchHeadSHA, req.ExpectedHeadSHA)
 	}
 	baseRef := strings.TrimSpace(req.BaseSHA)
 	if !exists && baseRef == "" {

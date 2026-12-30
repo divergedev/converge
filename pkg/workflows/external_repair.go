@@ -1,6 +1,9 @@
 package workflows
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -11,6 +14,7 @@ import (
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/inspector"
 )
 
 // RepairTrailerKey is the Git commit trailer written by ExternalRepairChildWorkflow
@@ -60,6 +64,11 @@ func ExternalRepairChildWorkflowID(repoPath, changeID, expectedHeadSHA string) s
 		sha = "unknown"
 	}
 	return fmt.Sprintf("external-repair-%s-mr-%s-%s", repo, mr, sha)
+}
+
+func externalRepairSandboxRunID(childID string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(childID)))
+	return "extrep-" + hex.EncodeToString(sum[:])[:24]
 }
 
 // ExternalRepairChildWorkflowOptions returns safe child workflow options
@@ -143,6 +152,8 @@ func ExternalRepairChildWorkflow(ctx workflow.Context, in ExternalRepairInput) (
 	if childID == "" {
 		childID = ExternalRepairChildWorkflowID(in.RepoPath, in.ChangeID, in.ExpectedHeadSHA)
 	}
+	sandboxRunID := externalRepairSandboxRunID(childID)
+	expectedHead := strings.TrimSpace(in.ExpectedHeadSHA)
 	trailer := FormatRepairTrailer(childID)
 	res = ExternalRepairResult{
 		ChildWorkflowID: childID,
@@ -152,10 +163,15 @@ func ExternalRepairChildWorkflow(ctx workflow.Context, in ExternalRepairInput) (
 			Origin:              converge.OriginExternal,
 			BaseSHA:             strings.TrimSpace(in.BaseSHA),
 			MainBaseSHA:         strings.TrimSpace(in.BaseSHA),
-			HeadSHA:             strings.TrimSpace(in.ExpectedHeadSHA),
+			HeadSHA:             expectedHead,
 			DataRegion:          in.Order.DataRegion,
 			ExternalLLMRepaired: true,
 		},
+	}
+	if expectedHead == "" {
+		res.Outcome = "FAILED"
+		res.Reason = "missing_expected_head_sha"
+		return res, nil
 	}
 
 	shortOpts := workflow.ActivityOptions{
@@ -181,7 +197,6 @@ func ExternalRepairChildWorkflow(ctx workflow.Context, in ExternalRepairInput) (
 		vcsOpts.TaskQueue = tq
 	}
 
-	shortCtx := workflow.WithActivityOptions(ctx, shortOpts)
 	sandboxCtx := workflow.WithActivityOptions(ctx, sandboxOpts)
 	vcsCtx := workflow.WithActivityOptions(ctx, vcsOpts)
 
@@ -198,15 +213,16 @@ func ExternalRepairChildWorkflow(ctx workflow.Context, in ExternalRepairInput) (
 		defer cancel()
 		cleanCtx := workflow.WithActivityOptions(disconnCtx, sandboxOpts)
 		_ = workflow.ExecuteActivity(cleanCtx, actRef.InterruptSandbox, activities.InterruptSandboxRequest{
-			RunID: childID,
+			RunID: sandboxRunID,
+			Mode:  "terminate",
 		}).Get(cleanCtx, nil)
 	}()
 
 	var ws activities.PrepareWorkspaceResult
 	if err := workflow.ExecuteActivity(vcsCtx, actRef.PrepareWorkspace, activities.PrepareWorkspaceRequest{
-		RunID:    childID,
+		RunID:    sandboxRunID,
 		RepoPath: in.RepoPath,
-		BaseSHA:  in.BaseSHA,
+		BaseSHA:  expectedHead,
 	}).Get(ctx, &ws); err != nil {
 		res.Outcome = "FAILED"
 		res.Reason = fmt.Sprintf("prepare_workspace_failed:%s", err.Error())
@@ -216,15 +232,22 @@ func ExternalRepairChildWorkflow(ctx workflow.Context, in ExternalRepairInput) (
 	sandboxStarted = true
 	var sbRes converge.SandboxResult
 	if err := workflow.ExecuteActivity(sandboxCtx, actRef.ExecuteSandbox, converge.SandboxRequest{
-		RunID:       childID,
-		TarballURL:  ws.TarballURL,
-		BaseSHA:     ws.BaseSHA,
-		Driver:      in.Driver,
-		Model:       in.Model,
-		Command:     in.Command,
-		PoolRef:     in.PoolRef,
-		Priority:    in.Order.Priority,
-		CodemodOnly: false,
+		RunID:               sandboxRunID,
+		RepoPath:            in.RepoPath,
+		TarballURL:          ws.TarballURL,
+		BaseSHA:             ws.BaseSHA,
+		UploadPatchURL:      ws.UploadPatchURL,
+		UploadMetaURL:       ws.UploadMetaURL,
+		UploadCheckpointURL: ws.UploadCheckpointURL,
+		UploadPatchRef:      ws.UploadPatchRef,
+		UploadMetaRef:       ws.UploadMetaRef,
+		UploadCheckpointRef: ws.UploadCheckpointRef,
+		Driver:              in.Driver,
+		Model:               in.Model,
+		Command:             in.Command,
+		PoolRef:             in.PoolRef,
+		Priority:            in.Order.Priority,
+		CodemodOnly:         false,
 	}).Get(ctx, &sbRes); err != nil {
 		if ctx.Err() != nil {
 			res.Outcome = "CANCELLED"
@@ -238,18 +261,19 @@ func ExternalRepairChildWorkflow(ctx workflow.Context, in ExternalRepairInput) (
 
 	commitMsg := fmt.Sprintf("fix(deps): automated repair for MR %s\n\n%s", in.ChangeID, trailer)
 	var inspect activities.DiffInspectAndPushResult
-	if err := workflow.ExecuteActivity(shortCtx, actRef.InspectDiffAndPush, activities.DiffInspectAndPushRequest{
-		RunID:               childID,
+	if err := workflow.ExecuteActivity(vcsCtx, actRef.InspectDiffAndPush, activities.DiffInspectAndPushRequest{
+		RunID:               sandboxRunID,
 		RepoPath:            in.RepoPath,
 		BaseSHA:             ws.BaseSHA,
-		ExpectedHeadSHA:     in.ExpectedHeadSHA,
+		ExpectedHeadSHA:     expectedHead,
 		WorkingBranch:       in.Branch,
 		PatchURI:            sbRes.PatchURI,
 		ExpectedPatchSHA256: sbRes.PatchSHA256,
-		ReplaceBranch:       true,
+		ReplaceBranch:       false,
 		CommitTitle:         commitMsg,
 	}).Get(ctx, &inspect); err != nil {
-		if strings.Contains(err.Error(), "HumanPushConflict") || strings.Contains(err.Error(), "human push conflict") {
+		var appErr *temporal.ApplicationError
+		if (errors.As(err, &appErr) && appErr.Type() == "HumanPushConflict") || errors.Is(err, inspector.ErrHumanPushConflict) {
 			res.Outcome = "CONFLICT"
 			res.Reason = "human_push_conflict"
 			return res, nil
@@ -259,9 +283,15 @@ func ExternalRepairChildWorkflow(ctx workflow.Context, in ExternalRepairInput) (
 		return res, nil
 	}
 
+	if inspect.EmptyDiff || strings.TrimSpace(inspect.HeadSHA) == "" {
+		res.Outcome = "FAILED"
+		res.Reason = "empty_repair_diff"
+		return res, nil
+	}
+
 	res.Outcome = "REPAIRED"
-	res.NewHeadSHA = inspect.HeadSHA
-	res.Proof.HeadSHA = inspect.HeadSHA
+	res.NewHeadSHA = strings.TrimSpace(inspect.HeadSHA)
+	res.Proof.HeadSHA = res.NewHeadSHA
 	res.Proof.ExternalLLMRepaired = true
 	return res, nil
 }

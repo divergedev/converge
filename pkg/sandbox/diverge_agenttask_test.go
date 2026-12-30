@@ -1191,3 +1191,28 @@ func TestDivergeAgentTaskExecutor_EvaluateTerminalStateUsesCanonicalRefs(t *test
 		t.Fatalf("expected fallback relativeObjectKey, got %q", resFB.PatchURI)
 	}
 }
+
+func TestDivergeAgentTaskExecutor_CacheVolumeReadOnlyPreserved(t *testing.T) {
+	rw := false
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL: "https://k8s.example.invalid",
+		Image:        "ghcr.io/divergedev/agent-runner:v0.35.0",
+		CacheVolumes: []CacheVolumeConfig{
+			{Name: "writable-cache", ClaimName: "pvc-rw", MountPath: "/cache-rw", ReadOnly: &rw},
+			{Name: "default-cache", ClaimName: "pvc-ro", MountPath: "/cache-ro"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDivergeAgentTaskExecutor: %v", err)
+	}
+	cr := exec.buildManifest("at-cache", converge.SandboxRequest{RunID: "r1", BaseSHA: "sha1"})
+	if len(cr.Spec.Sandbox.CacheVolumes) != 2 {
+		t.Fatalf("expected 2 cache volumes, got %d", len(cr.Spec.Sandbox.CacheVolumes))
+	}
+	if cr.Spec.Sandbox.CacheVolumes[0].ReadOnly == nil || *cr.Spec.Sandbox.CacheVolumes[0].ReadOnly {
+		t.Fatalf("expected explicit ReadOnly=false preserved, got %+v", cr.Spec.Sandbox.CacheVolumes[0].ReadOnly)
+	}
+	if cr.Spec.Sandbox.CacheVolumes[1].ReadOnly == nil || !*cr.Spec.Sandbox.CacheVolumes[1].ReadOnly {
+		t.Fatalf("expected nil ReadOnly defaulted to true, got %+v", cr.Spec.Sandbox.CacheVolumes[1].ReadOnly)
+	}
+}

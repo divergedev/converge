@@ -758,3 +758,87 @@ func TestAdoptChangeWorkflow_MergeFenceRejectsLateReviewAndIgnoresStaleSeq(t *te
 		t.Fatalf("expected ESCALATED with CHANGES_REQUESTED reason, got %+v", res)
 	}
 }
+
+func TestAdoptChangeWorkflow_LateApprovalSupersedesEarlierRejectionAndTraceValidates(t *testing.T) {
+	if err := converge.ValidateControlPlaneTrace([]converge.TraceEvent{
+		{Action: "AdoptExternalMR", State: "PUBLISHED"},
+		{Action: "VerifyProofs", State: "PUBLISHED"},
+		{Action: "RecordReview", State: "PUBLISHED"},
+		{Action: "BeginAutoMerge", State: "MERGING", Epoch: 1},
+		{Action: "RestartMergeOnHeadAdvance", State: "PUBLISHED", Epoch: 1},
+	}); err != nil {
+		t.Fatalf("expected RestartMergeOnHeadAdvance trace valid, got %v", err)
+	}
+
+	var s testsuite.WorkflowTestSuite
+	env := s.NewTestWorkflowEnvironment()
+	var actRef *activities.Activities
+	var mergeCalled bool
+
+	env.OnActivity(actRef.ValidateRepoRegion, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(baseAdoptPolicy(false), nil)
+	env.OnActivity(actRef.RecordTraceEvent, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.UpsertRunSnapshot, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.AddChangeLabels, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.HydrateExternalChange, mock.Anything, mock.Anything).Return(converge.ExternalChangeDetails{
+		HeadSHA: "head-1", BaseSHA: "main-1", CommitAuthors: []string{"dep-bot"},
+	}, nil)
+	env.OnActivity(actRef.RunExternalVerifiers, mock.Anything, mock.Anything).Return(provenExternalVerifiers(), nil)
+	env.OnActivity(actRef.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{
+		CIFinished: true, CIGreen: true,
+		LiveMergeState: converge.MergeState{ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1"},
+	}, nil)
+	env.OnActivity(actRef.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(actRef.ApproveExternalChange, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.WaitChangeMergeable, mock.Anything, mock.Anything).Return(activities.WaitChangeMergeableResult{Ready: true, Status: "mergeable"}, nil).Once()
+	env.OnActivity(actRef.EnsureRepoLease, mock.Anything, mock.Anything).Return(nil)
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, mock.Anything, SignalAcquireLease, mock.Anything).
+		Run(func(args mock.Arguments) {
+			// Inject stale grant (wrong AcquireID) first — must be discarded!
+			env.SignalWorkflow(SignalLeaseGranted, LeaseGrant{
+				RepoPath: "org/repo", Epoch: 99, Purpose: "MERGING", AcquireID: "stale-acq", WaiterSeq: 99,
+			})
+			env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+				VerdictSeq: 2,
+				Decision:   converge.ReviewDecision{Verdict: converge.VerdictChangesRequested, ApprovedSHA: "head-1", MergeConfidence: 2},
+			})
+			env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+				VerdictSeq: 3,
+				Decision:   converge.ReviewDecision{Verdict: converge.VerdictApproved, ApprovedSHA: "head-1", MergeConfidence: 5},
+			})
+			sig := args.Get(4).(LeaseAcquireSignal)
+			env.SignalWorkflow(SignalLeaseGranted, LeaseGrant{
+				RepoPath: "org/repo", Epoch: 7, Purpose: "MERGING", AcquireID: sig.AcquireID, WaiterSeq: sig.WaiterSeq,
+			})
+		}).Return(nil)
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, mock.Anything, SignalReleaseLease, mock.Anything).Return(nil)
+	env.OnActivity(actRef.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA: "head-1", CISourceSHA: "head-1", LiveMainHeadSHA: "main-1",
+	}, nil)
+	env.OnActivity(actRef.AtomicMerge, mock.Anything, mock.Anything).Run(func(mock.Arguments) {
+		mergeCalled = true
+	}).Return(nil).Once()
+	env.OnActivity(actRef.UpsertStickyReceipt, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(actRef.SyncChangeReasonLabels, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(actRef.RecordExternalOutcomeMetric, mock.Anything, mock.Anything).Return(nil).Maybe()
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalReviewVerdict, ReviewVerdictSignal{
+			VerdictSeq: 1, IdempotencyKey: "k-1",
+			Decision: converge.ReviewDecision{Verdict: converge.VerdictApproved, ApprovedSHA: "head-1", MergeConfidence: 5},
+		})
+	}, 1*time.Second)
+
+	env.ExecuteWorkflow(AdoptChangeWorkflow, baseAdoptInput())
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res AdoptChangeResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if !mergeCalled || res.Outcome != "MERGED" {
+		t.Fatalf("expected MERGED when newer APPROVED supersedes CHANGES_REQUESTED, got merged=%v res=%+v", mergeCalled, res)
+	}
+}

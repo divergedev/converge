@@ -78,9 +78,11 @@ type LeaseReleaseSignal struct {
 
 // LeaseGrant notifies the requester workflow that it now holds the repo write lease.
 type LeaseGrant struct {
-	RepoPath string `json:"repoPath"`
-	Epoch    uint64 `json:"epoch"`
-	Purpose  string `json:"purpose"`
+	RepoPath  string `json:"repoPath"`
+	Epoch     uint64 `json:"epoch"`
+	Purpose   string `json:"purpose"`
+	AcquireID string `json:"acquireId,omitempty"`
+	WaiterSeq uint64 `json:"waiterSeq,omitempty"`
 }
 
 // LeaseStateSnapshot is returned by QueryLeaseState.

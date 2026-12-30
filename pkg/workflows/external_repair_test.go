@@ -75,23 +75,38 @@ func TestExternalRepairChildWorkflow_SetsTrailerCleansUpAndBlocksAutoMerge(t *te
 	var actRef *activities.Activities
 
 	var gotCommitTitle string
+	var gotPrepReq activities.PrepareWorkspaceRequest
+	var gotSBReq converge.SandboxRequest
+	var gotInspectReq activities.DiffInspectAndPushRequest
+	var gotInterruptReq activities.InterruptSandboxRequest
 	var cleanupCalled bool
 
-	env.OnActivity(actRef.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
-		TarballURL: "mem://tarball",
-		BaseSHA:    "base-1",
+	env.OnActivity(actRef.PrepareWorkspace, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		gotPrepReq = args.Get(1).(activities.PrepareWorkspaceRequest)
+	}).Return(activities.PrepareWorkspaceResult{
+		TarballURL:          "mem://tarball",
+		BaseSHA:             "head-1",
+		UploadPatchURL:      "mem://up-patch",
+		UploadMetaURL:       "mem://up-meta",
+		UploadCheckpointURL: "mem://up-chk",
+		UploadPatchRef:      "ref/patch",
+		UploadMetaRef:       "ref/meta",
+		UploadCheckpointRef: "ref/chk",
 	}, nil)
-	env.OnActivity(actRef.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+	env.OnActivity(actRef.ExecuteSandbox, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		gotSBReq = args.Get(1).(converge.SandboxRequest)
+	}).Return(converge.SandboxResult{
 		PatchURI:    "mem://patch",
 		PatchSHA256: "deadbeef",
 	}, nil)
 	env.OnActivity(actRef.InspectDiffAndPush, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
-		req := args.Get(1).(activities.DiffInspectAndPushRequest)
-		gotCommitTitle = req.CommitTitle
+		gotInspectReq = args.Get(1).(activities.DiffInspectAndPushRequest)
+		gotCommitTitle = gotInspectReq.CommitTitle
 	}).Return(activities.DiffInspectAndPushResult{
 		HeadSHA: "repaired-sha-1",
 	}, nil)
-	env.OnActivity(actRef.InterruptSandbox, mock.Anything, mock.Anything).Run(func(mock.Arguments) {
+	env.OnActivity(actRef.InterruptSandbox, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		gotInterruptReq = args.Get(1).(activities.InterruptSandboxRequest)
 		cleanupCalled = true
 	}).Return(true, nil)
 
@@ -119,8 +134,19 @@ func TestExternalRepairChildWorkflow_SetsTrailerCleansUpAndBlocksAutoMerge(t *te
 	if !res.Proof.ExternalLLMRepaired {
 		t.Fatal("expected Proof.ExternalLLMRepaired=true unconditionally")
 	}
-	if !cleanupCalled {
-		t.Fatal("expected deferred disconnected InterruptSandbox cleanup called")
+	if !cleanupCalled || gotInterruptReq.Mode != "terminate" || gotInterruptReq.RunID != gotSBReq.RunID {
+		t.Fatalf("expected InterruptSandbox terminate with matching sandboxRunID, got called=%v req=%+v sbRunID=%q", cleanupCalled, gotInterruptReq, gotSBReq.RunID)
+	}
+	if gotPrepReq.BaseSHA != "head-1" || gotPrepReq.RunID != gotSBReq.RunID {
+		t.Fatalf("expected PrepareWorkspace on ExpectedHeadSHA head-1 with matching sandboxRunID, got %+v", gotPrepReq)
+	}
+	if gotSBReq.RepoPath != "org/svc" || gotSBReq.UploadPatchURL != "mem://up-patch" || gotSBReq.UploadMetaURL != "mem://up-meta" ||
+		gotSBReq.UploadCheckpointURL != "mem://up-chk" || gotSBReq.UploadPatchRef != "ref/patch" ||
+		gotSBReq.UploadMetaRef != "ref/meta" || gotSBReq.UploadCheckpointRef != "ref/chk" {
+		t.Fatalf("expected ExecuteSandbox to forward workspace upload URLs/refs and RepoPath, got %+v", gotSBReq)
+	}
+	if gotInspectReq.ReplaceBranch || gotInspectReq.ExpectedHeadSHA != "head-1" || gotInspectReq.RunID != gotSBReq.RunID {
+		t.Fatalf("expected fast-forward head-checked InspectDiffAndPush (ReplaceBranch=false), got %+v", gotInspectReq)
 	}
 	if !IsSelfRepairPush(gotCommitTitle, res.ChildWorkflowID) {
 		t.Fatalf("expected commit title to include self-repair trailer for %q, got %q", res.ChildWorkflowID, gotCommitTitle)
@@ -196,5 +222,45 @@ func TestExternalRepairChildWorkflow_HumanPushConflict(t *testing.T) {
 	}
 	if res.Outcome != "CONFLICT" || !strings.Contains(res.Reason, "human_push_conflict") || !res.Proof.ExternalLLMRepaired {
 		t.Fatalf("expected CONFLICT with ExternalLLMRepaired=true, got %+v", res)
+	}
+}
+
+func TestExternalRepairSandboxRunID_UniqueAndBoundedAndEmptyDiffRejected(t *testing.T) {
+	id42 := ExternalRepairChildWorkflowID("engineering/platform-notifications-service", "42", "sha-aaa")
+	id43 := ExternalRepairChildWorkflowID("engineering/platform-notifications-service", "43", "sha-aaa")
+	sb42 := externalRepairSandboxRunID(id42)
+	sb43 := externalRepairSandboxRunID(id43)
+	if len(sb42) > 40 || len(sb43) > 40 || sb42 == sb43 {
+		t.Fatalf("expected distinct bounded sandbox IDs, got sb42=%q sb43=%q", sb42, sb43)
+	}
+
+	var s testsuite.WorkflowTestSuite
+	env := s.NewTestWorkflowEnvironment()
+	var actRef *activities.Activities
+	env.OnActivity(actRef.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+		TarballURL: "mem://tarball", BaseSHA: "head-1",
+	}, nil)
+	env.OnActivity(actRef.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+		PatchURI: "mem://patch", PatchSHA256: "deadbeef",
+	}, nil)
+	env.OnActivity(actRef.InspectDiffAndPush, mock.Anything, mock.Anything).Return(
+		activities.DiffInspectAndPushResult{EmptyDiff: true}, nil,
+	)
+	env.OnActivity(actRef.InterruptSandbox, mock.Anything, mock.Anything).Return(true, nil)
+
+	env.ExecuteWorkflow(ExternalRepairChildWorkflow, ExternalRepairInput{
+		Order:           converge.WorkOrder{RunID: "ext-empty"},
+		RepoPath:        "org/svc",
+		ChangeID:        "44",
+		Branch:          "renovate/baz",
+		BaseSHA:         "base-1",
+		ExpectedHeadSHA: "head-1",
+	})
+	var res ExternalRepairResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "FAILED" || res.Reason != "empty_repair_diff" || !res.Proof.ExternalLLMRepaired {
+		t.Fatalf("expected FAILED/empty_repair_diff with ExternalLLMRepaired=true, got %+v", res)
 	}
 }
