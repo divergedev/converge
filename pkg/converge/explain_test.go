@@ -432,6 +432,35 @@ func TestFormatAutoMergeExplanationMarkdown(t *testing.T) {
 	})
 }
 
+func TestExplainAutoMerge_RedactsInvalidWorkOrderKindDetail(t *testing.T) {
+	rawKind := "sk-TESTONLYNOTREALSECRET1234567890"
+	in := validAutoMergeInput()
+	in.Order.Kind = WorkOrderKind(rawKind)
+	exp := ExplainAutoMerge(in)
+	if exp.Allowed || exp.PrimaryReason != "invalid_work_order_kind" {
+		t.Fatalf("unexpected explanation: %+v", exp)
+	}
+	var found bool
+	for _, c := range exp.Checks {
+		if c.Name != "work_order_kind" {
+			continue
+		}
+		found = true
+		if c.Passed {
+			t.Fatal("expected work_order_kind check to fail")
+		}
+		if strings.Contains(c.Detail, rawKind) {
+			t.Fatalf("expected invalid kind detail to redact raw value, got %q", c.Detail)
+		}
+		if c.Detail != "kind=<invalid>" {
+			t.Fatalf("Detail = %q, want %q", c.Detail, "kind=<invalid>")
+		}
+	}
+	if !found {
+		t.Fatal("work_order_kind check not found in explanation")
+	}
+}
+
 func countUnescapedPipes(s string) int {
 	count := 0
 	backslashes := 0

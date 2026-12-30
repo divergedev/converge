@@ -919,7 +919,7 @@ func (s *Server) GetRunArtifact(ctx context.Context, req *connect.Request[conver
 	if declaredSHA := strings.ToLower(strings.TrimSpace(art.SHA256)); declaredSHA != "" && declaredSHA != computedSHA {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("artifact sha256 mismatch"))
 	}
-	if art.SizeBytes > 0 && art.SizeBytes != computedSize {
+	if art.SizeBytes != 0 && art.SizeBytes != computedSize {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("artifact size_bytes mismatch"))
 	}
 	pbArt := &convergev1.RunArtifact{

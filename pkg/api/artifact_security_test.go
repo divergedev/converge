@@ -224,6 +224,17 @@ func TestGetRunArtifactSecurityHardening(t *testing.T) {
 				},
 				wantCode: connect.CodeFailedPrecondition,
 			},
+			{
+				name: "negative_size_bytes_rejected",
+				art: RunArtifact{
+					WorkflowID:  "wf-tenant-a",
+					ArtifactID:  "neg-size",
+					ContentType: "image/png",
+					Data:        validPNG,
+					SizeBytes:   -1,
+				},
+				wantCode: connect.CodeFailedPrecondition,
+			},
 		}
 
 		for _, tc := range cases {
