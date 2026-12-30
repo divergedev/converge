@@ -77,6 +77,8 @@ func RegisterControl(r sdkworker.Registry, acts *activities.Activities) {
 		acts.DeletePreview,
 		acts.RunEscalationDigest,
 		acts.SendImmediateEscalation,
+		acts.ResolveChangeAlerts,
+		acts.ReconcileClosedExternalAlerts,
 		acts.RecordExternalOutcomeMetric,
 		acts.RecordExternalTriageMetrics,
 		acts.LookupFailureHints,
