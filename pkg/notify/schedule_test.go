@@ -52,6 +52,23 @@ func TestBusinessHoursElapsedAndWithin(t *testing.T) {
 		t.Fatalf("fall DST elapsed = (%v, %v), want 2h", got, err)
 	}
 
+	// DST transition at local midnight (2026-09-06 00:00 in America/Santiago):
+	// cursor must still advance cleanly without hanging.
+	santiago, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatalf("LoadLocation(America/Santiago): %v", err)
+	}
+	bhSantiago := BusinessHoursConfig{
+		Timezone: "America/Santiago",
+		Start:    "09:00",
+		End:      "17:00",
+	}
+	santiagoStart := time.Date(2026, time.September, 4, 16, 0, 0, 0, santiago)
+	santiagoEnd := time.Date(2026, time.September, 7, 10, 0, 0, 0, santiago)
+	if got, err := BusinessHoursElapsed(santiagoStart, santiagoEnd, bhSantiago); err != nil || got != 2*time.Hour {
+		t.Fatalf("America/Santiago midnight DST elapsed = (%v, %v), want 2h", got, err)
+	}
+
 	// IsWithinBusinessHours boundaries: [09:00, 17:00) Mon-Fri.
 	for _, tc := range []struct {
 		name string

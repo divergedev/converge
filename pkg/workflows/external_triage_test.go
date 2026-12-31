@@ -12,6 +12,7 @@ import (
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/index"
 )
 
 func TestExternalTriageWorkflow_PriorityDedupReevaluateAndDefer(t *testing.T) {
@@ -542,5 +543,79 @@ func TestExternalTriageWorkflow_NewHeadInvalidatesStaleAlertAndLabel(t *testing.
 	}
 	if !labelCleared || syncedLabel != "" {
 		t.Fatalf("expected stale label stripped (ActiveLabel=\"\"), got cleared=%v active=%q", labelCleared, syncedLabel)
+	}
+}
+
+func TestExternalTriageWorkflow_DeferredSiblingInvalidatesStaleAlertAndLabel(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(AdoptChangeWorkflow)
+
+	var actRef *activities.Activities
+	var events []string
+
+	env.OnActivity(actRef.ListOpenExternalChanges, mock.Anything, mock.Anything).Return([]converge.ExternalChange{
+		{RepoPath: "org/app", ChangeID: "10", Title: "Update security dep", SourceBranch: "renovate/sec", HeadSHA: "sha-10", BaseSHA: "m1", Author: "renovate-bot"},
+		{RepoPath: "org/app", ChangeID: "11", Title: "Update minor dep", SourceBranch: "renovate/minor", HeadSHA: "sha-11-new", BaseSHA: "m1", Author: "renovate-bot", Labels: []string{"converge::human-merge-ready"}},
+	}, nil)
+	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:                      "org/app",
+		Team:                          "platform",
+		AllowExternalAutoMerge:        true,
+		ExternalEscalationLabelPrefix: "converge::",
+	}, nil)
+	env.OnActivity(actRef.LookupExternalDedupState, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, req activities.LookupExternalDedupStateRequest) (activities.ExternalDedupState, error) {
+			if req.ChangeID == "11" {
+				return activities.ExternalDedupState{
+					Exists:               true,
+					WorkflowID:           AdoptChangeWorkflowID(req.RepoPath, req.ChangeID),
+					State:                "ESCALATED",
+					ReasonCode:           converge.NormalizedReasonHumanMergeReady,
+					LastEvaluatedHeadSHA: "sha-11-old",
+				}, nil
+			}
+			return activities.ExternalDedupState{}, nil
+		})
+	env.OnActivity(actRef.ResolveChangeAlerts, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		req := args.Get(1).(activities.ResolveChangeAlertsRequest)
+		events = append(events, "resolve:"+req.ChangeID+":"+req.Reason)
+	}).Return(nil)
+	env.OnActivity(actRef.SyncChangeReasonLabels, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		req := args.Get(1).(activities.SyncChangeReasonLabelsRequest)
+		events = append(events, "label:"+req.ChangeID+":"+req.ActiveLabel)
+	}).Return(nil)
+	env.OnActivity(actRef.UpsertRunSnapshot, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		rec := args.Get(1).(index.RunRecord)
+		events = append(events, "upsert:"+rec.ChangeID+":"+rec.State)
+	}).Return(nil)
+	env.OnWorkflow(AdoptChangeWorkflow, mock.Anything, mock.Anything).Return(AdoptChangeResult{Outcome: "MERGED"}, nil)
+	env.OnActivity(actRef.ListUnseenExternalAlertChanges, mock.Anything, mock.Anything).Return(nil, nil).Maybe()
+
+	env.ExecuteWorkflow(ExternalTriageWorkflow, ExternalTriageInput{
+		Groups:      []string{"org"},
+		Authors:     []string{"renovate-bot"},
+		Team:        "platform",
+		DataRegion:  "us",
+		DefaultTier: converge.AutonomyTier0Automated,
+	})
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("triage workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	var res ExternalTriageResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Started != 1 || res.Deferred != 1 {
+		t.Fatalf("expected 1 started and 1 deferred, got %+v", res)
+	}
+	want := []string{"resolve:11:head_advanced", "label:11:", "upsert:11:DEFERRED"}
+	if len(events) != len(want) {
+		t.Fatalf("unexpected event sequence: got %v, want %v", events, want)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Fatalf("event[%d] = %q, want %q (full=%v)", i, events[i], want[i], events)
+		}
 	}
 }

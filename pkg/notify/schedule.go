@@ -146,10 +146,13 @@ func BusinessHoursElapsed(start, end time.Time, cfg BusinessHoursConfig) (time.D
 	eLocal := end.In(pb.loc)
 	sy, sm, sd := sLocal.Date()
 	ey, em, ed := eLocal.Date()
-	lastDay := time.Date(ey, em, ed, 0, 0, 0, 0, pb.loc)
+	// Advance using a UTC calendar-date cursor so timezones whose DST transition occurs at
+	// local midnight (e.g., America/Santiago) cannot stall the loop.
+	cur := time.Date(sy, sm, sd, 0, 0, 0, 0, time.UTC)
+	lastDay := time.Date(ey, em, ed, 0, 0, 0, 0, time.UTC)
 
 	var total time.Duration
-	for cur := time.Date(sy, sm, sd, 0, 0, 0, 0, pb.loc); !cur.After(lastDay); cur = time.Date(cur.Year(), cur.Month(), cur.Day()+1, 0, 0, 0, 0, pb.loc) {
+	for ; !cur.After(lastDay); cur = cur.AddDate(0, 0, 1) {
 		if !pb.days[cur.Weekday()] {
 			continue
 		}

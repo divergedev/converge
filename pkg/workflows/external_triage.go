@@ -264,6 +264,30 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 				}
 			}
 
+			// If a previously completed evaluation is superseded by a new head SHA, immediately
+			// clear stale human_merge_ready alerts and labels before deferring or starting adoption.
+			if triageHeadInvalidate &&
+				dedup.Exists &&
+				strings.TrimSpace(dedup.LastEvaluatedHeadSHA) != "" &&
+				!strings.EqualFold(strings.TrimSpace(dedup.LastEvaluatedHeadSHA), strings.TrimSpace(ch.HeadSHA)) {
+				_ = workflow.ExecuteActivity(shortCtx, actRef.ResolveChangeAlerts, activities.ResolveChangeAlertsRequest{
+					DataRegion: in.DataRegion,
+					RepoPath:   ch.RepoPath,
+					ChangeID:   ch.ChangeID,
+					Reason:     "head_advanced",
+					Now:        now,
+				}).Get(shortCtx, nil)
+				if prefix := strings.TrimSpace(policy.ExternalEscalationLabelPrefix); prefix != "" && !policy.ExternalShadowMode {
+					_ = workflow.ExecuteActivity(vcsCtx, actRef.SyncChangeReasonLabels, activities.SyncChangeReasonLabelsRequest{
+						RepoPath:      ch.RepoPath,
+						ChangeID:      ch.ChangeID,
+						Prefix:        prefix,
+						CurrentLabels: ch.Labels,
+						ActiveLabel:   "",
+					}).Get(vcsCtx, nil)
+				}
+			}
+
 			// Defer lower-priority sibling MRs when a higher-priority MR is active in the same repo.
 			if higherActive {
 				reeval := now.Add(cooldown)
@@ -302,29 +326,6 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 
 			if serializeRepo {
 				higherActive = true
-			}
-			// If a previously completed evaluation is superseded by a new head SHA, immediately
-			// clear stale human_merge_ready alerts and labels before CI finishes on the new SHA.
-			if triageHeadInvalidate &&
-				dedup.Exists &&
-				strings.TrimSpace(dedup.LastEvaluatedHeadSHA) != "" &&
-				!strings.EqualFold(strings.TrimSpace(dedup.LastEvaluatedHeadSHA), strings.TrimSpace(ch.HeadSHA)) {
-				_ = workflow.ExecuteActivity(shortCtx, actRef.ResolveChangeAlerts, activities.ResolveChangeAlertsRequest{
-					DataRegion: in.DataRegion,
-					RepoPath:   ch.RepoPath,
-					ChangeID:   ch.ChangeID,
-					Reason:     "head_advanced",
-					Now:        now,
-				}).Get(shortCtx, nil)
-				if prefix := strings.TrimSpace(policy.ExternalEscalationLabelPrefix); prefix != "" && !policy.ExternalShadowMode {
-					_ = workflow.ExecuteActivity(vcsCtx, actRef.SyncChangeReasonLabels, activities.SyncChangeReasonLabelsRequest{
-						RepoPath:      ch.RepoPath,
-						ChangeID:      ch.ChangeID,
-						Prefix:        prefix,
-						CurrentLabels: ch.Labels,
-						ActiveLabel:   "",
-					}).Get(vcsCtx, nil)
-				}
 			}
 			childCtx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
 				WorkflowID:            wfID,

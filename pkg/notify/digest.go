@@ -137,14 +137,37 @@ type changeKey struct {
 	changeID string
 }
 
+type slaTimer struct {
+	dur   time.Duration
+	clock string
+	bh    *BusinessHoursConfig
+}
+
 type matchedSink struct {
 	sinkKey            string
-	slaDur             time.Duration
+	slaTimers          []slaTimer
 	slaBreached        bool
-	slaClock           string
-	bh                 *BusinessHoursConfig
 	suppressedOffHours bool
+	hasEligible        bool
 	minItems           int
+}
+
+func anySLATimerDue(timers []slaTimer, lastNotified, now time.Time) bool {
+	for _, t := range timers {
+		if t.dur <= 0 {
+			continue
+		}
+		elapsed := now.Sub(lastNotified)
+		if t.clock == SLAClockBusinessHours && t.bh != nil {
+			if bhElapsed, err := BusinessHoursElapsed(lastNotified, now, *t.bh); err == nil {
+				elapsed = bhElapsed
+			}
+		}
+		if elapsed >= t.dur {
+			return true
+		}
+	}
+	return false
 }
 
 // BuildDigestPlan classifies, deduplicates, suppresses systemic cross-repo clusters from team
@@ -391,13 +414,6 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 			}
 			bk := batchKey{sinkKey: m.sinkKey, team: teamScope}
 			batchActiveCount[bk]++
-			if m.minItems > 1 {
-				if prevMin, exists := batchMinItems[bk]; !exists || m.minItems < prevMin {
-					batchMinItems[bk] = m.minItems
-				}
-			} else {
-				batchMinItems[bk] = 0
-			}
 
 			alertDedup := ""
 			isGoAlertBatch := false
@@ -411,12 +427,19 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 			}
 
 			prev, hasPrev := prevMap[dk]
-			if hasPrev {
+			if hasPrev && alertDedup != "" && strings.TrimSpace(prev.AlertDedupKey) == alertDedup {
 				batchHasPrevActive[bk] = true
 			}
 			if m.suppressedOffHours {
 				plan.SuppressedOffHours++
 				continue
+			}
+			if m.minItems > 1 {
+				if prevMin, exists := batchMinItems[bk]; !exists || m.minItems < prevMin {
+					batchMinItems[bk] = m.minItems
+				}
+			} else {
+				batchMinItems[bk] = 0
 			}
 			prevDedup := strings.TrimSpace(prev.AlertDedupKey)
 			alertKeyChanged := hasPrev && prevDedup != "" && alertDedup != "" && prevDedup != alertDedup
@@ -428,13 +451,7 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 				sameState := strings.EqualFold(strings.TrimSpace(prev.LastHeadSHA), effectiveItem.HeadSHA) &&
 					strings.EqualFold(strings.TrimSpace(prev.LastReasonCode), effectiveItem.ReasonCode)
 				if sameState && !alertKeyChanged {
-					elapsed := now.Sub(prev.LastNotifiedAt)
-					if m.slaClock == SLAClockBusinessHours && m.bh != nil {
-						if bhElapsed, err := BusinessHoursElapsed(prev.LastNotifiedAt, now, *m.bh); err == nil {
-							elapsed = bhElapsed
-						}
-					}
-					if m.slaDur <= 0 || elapsed < m.slaDur {
+					if !anySLATimerDue(m.slaTimers, prev.LastNotifiedAt, now) {
 						plan.SuppressedDedup++
 						continue
 					}
@@ -530,7 +547,13 @@ func BuildDigestPlan(ctx context.Context, req DigestPlanRequest) (DigestPlan, er
 
 // MatchImmediateSinks returns deduplicated sink keys matching mode=immediate for item.
 func MatchImmediateSinks(pol NotificationPolicy, item DigestItem) []string {
-	matches, silent := matchRouteSinksWithSLA(pol.Routes, RouteModeImmediate, item, 0, pol.BusinessHours, time.Time{}, time.Time{})
+	return MatchImmediateSinksAt(pol, item, time.Time{})
+}
+
+// MatchImmediateSinksAt returns deduplicated sink keys matching mode=immediate for item at now,
+// evaluating business-hours off-hours suppression when now is non-zero.
+func MatchImmediateSinksAt(pol NotificationPolicy, item DigestItem, now time.Time) []string {
+	matches, silent := matchRouteSinksWithSLA(pol.Routes, RouteModeImmediate, item, 0, pol.BusinessHours, time.Time{}, now)
 	if silent {
 		return nil
 	}
@@ -586,25 +609,32 @@ func matchRouteSinksWithSLA(routes []NotificationRoute, wantMode string, item Di
 				return
 			}
 			prev, exists := byKey[sinkKey]
-			if !exists {
+			if suppressedOffHours {
+				if !exists {
+					byKey[sinkKey] = matchedSink{
+						sinkKey:            sinkKey,
+						suppressedOffHours: true,
+					}
+				}
+				return
+			}
+			var timers []slaTimer
+			if routeSLA > 0 {
+				timers = []slaTimer{{dur: routeSLA, clock: clock, bh: effectiveBH}}
+			}
+			if !exists || !prev.hasEligible {
 				byKey[sinkKey] = matchedSink{
 					sinkKey:            sinkKey,
-					slaDur:             routeSLA,
+					slaTimers:          timers,
 					slaBreached:        slaBreached,
-					slaClock:           clock,
-					bh:                 effectiveBH,
-					suppressedOffHours: suppressedOffHours,
+					suppressedOffHours: false,
+					hasEligible:        true,
 					minItems:           r.MinItems,
 				}
 				return
 			}
-			if routeSLA > 0 && (prev.slaDur == 0 || routeSLA < prev.slaDur) {
-				prev.slaDur = routeSLA
-				prev.slaClock = clock
-				prev.bh = effectiveBH
-			}
+			prev.slaTimers = append(prev.slaTimers, timers...)
 			prev.slaBreached = prev.slaBreached || slaBreached
-			prev.suppressedOffHours = prev.suppressedOffHours && suppressedOffHours
 			if r.MinItems <= 1 {
 				prev.minItems = 0
 			} else if prev.minItems > 1 && r.MinItems < prev.minItems {
