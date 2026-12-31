@@ -265,7 +265,7 @@ func (s *EscalationService) SendImmediateEscalation(ctx context.Context, req act
 		Leads:            leads,
 		FirstNotifiedAt:  now,
 	}
-	sinkKeys := MatchImmediateSinks(s.Policy, item)
+	sinkKeys := MatchImmediateSinksAt(s.Policy, item, now)
 	if len(sinkKeys) == 0 {
 		return nil
 	}
@@ -572,7 +572,8 @@ func (s *EscalationService) transitionExternalRuns(ctx context.Context, region, 
 	isMerge := r == "merge" || r == "merged"
 	isClose := r == "close" || r == "closed"
 	isCIFail := r == "ci_failed" || strings.HasPrefix(r, "ci_failed:")
-	if !isMerge && !isClose && !isCIFail {
+	isHeadAdv := r == "head_advanced"
+	if !isMerge && !isClose && !isCIFail && !isHeadAdv {
 		return nil
 	}
 	page, err := s.RunIndex.ListRuns(ctx, auth.ReadScope{GlobalRead: true}, index.ListRunsFilter{
@@ -615,11 +616,21 @@ func (s *EscalationService) transitionExternalRuns(ctx context.Context, region, 
 			run.LastEvaluatedHeadSHA = ""
 			run.ReevaluateAfter = nil
 			changed = true
+		case isHeadAdv && run.ProofsVerified:
+			run.ProofsVerified = false
+			run.ReasonCode = "head_advanced"
+			run.LastEvaluatedHeadSHA = ""
+			run.ReevaluateAfter = nil
+			changed = true
 		}
 		if !changed {
 			continue
 		}
-		if run.StateVersion > 0 {
+		if isHeadAdv {
+			// Reset StateVersion so the replacement AdoptChangeWorkflow (which starts at version 1)
+			// can update the run snapshot via the index timestamp fallback.
+			run.StateVersion = 0
+		} else if run.StateVersion > 0 {
 			run.StateVersion++
 		}
 		run.UpdatedAt = updated

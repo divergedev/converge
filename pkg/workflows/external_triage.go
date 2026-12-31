@@ -73,6 +73,7 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 	reevalOnUnpauseOrGrad := workflow.GetVersion(ctx, "triage-reeval-unpause-and-graduation", workflow.DefaultVersion, 1) == 1
 	recordTriageMetrics := workflow.GetVersion(ctx, "triage-record-metrics", workflow.DefaultVersion, 1) == 1
 	triageVerifyOnly := workflow.GetVersion(ctx, "triage-verify-only-v1", workflow.DefaultVersion, 1) == 1
+	triageHeadInvalidate := workflow.GetVersion(ctx, "triage-head-invalidate-v1", workflow.DefaultVersion, 1) == 1
 
 	var actRef *activities.Activities
 	shortCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
@@ -260,6 +261,30 @@ func ExternalTriageWorkflow(ctx workflow.Context, in ExternalTriageInput) (Exter
 						Reason:     skipReason,
 					})
 					continue
+				}
+			}
+
+			// If a previously completed evaluation is superseded by a new head SHA, immediately
+			// clear stale human_merge_ready alerts and labels before deferring or starting adoption.
+			if triageHeadInvalidate &&
+				dedup.Exists &&
+				strings.TrimSpace(dedup.LastEvaluatedHeadSHA) != "" &&
+				!strings.EqualFold(strings.TrimSpace(dedup.LastEvaluatedHeadSHA), strings.TrimSpace(ch.HeadSHA)) {
+				_ = workflow.ExecuteActivity(shortCtx, actRef.ResolveChangeAlerts, activities.ResolveChangeAlertsRequest{
+					DataRegion: in.DataRegion,
+					RepoPath:   ch.RepoPath,
+					ChangeID:   ch.ChangeID,
+					Reason:     "head_advanced",
+					Now:        now,
+				}).Get(shortCtx, nil)
+				if prefix := strings.TrimSpace(policy.ExternalEscalationLabelPrefix); prefix != "" && !policy.ExternalShadowMode {
+					_ = workflow.ExecuteActivity(vcsCtx, actRef.SyncChangeReasonLabels, activities.SyncChangeReasonLabelsRequest{
+						RepoPath:      ch.RepoPath,
+						ChangeID:      ch.ChangeID,
+						Prefix:        prefix,
+						CurrentLabels: ch.Labels,
+						ActiveLabel:   "",
+					}).Get(vcsCtx, nil)
 				}
 			}
 

@@ -176,3 +176,81 @@ routes:
 		t.Fatal("expected error for invalid route sla_remind_after")
 	}
 }
+
+func TestNotificationPolicy_BusinessHoursQuietHoursMinItemsAndTokenEnv(t *testing.T) {
+	valid := `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: NotificationPolicy
+business_hours:
+  timezone: America/Los_Angeles
+  days: [mon, tue, wed, thu, fri]
+  start: "09:00"
+  end: "17:00"
+sinks:
+  queue:
+    type: goalert
+    url_env: GOALERT_URL
+    token_env: GOALERT_TOKEN
+    allow_cluster_local_http: true
+routes:
+  - match: { fault_domains: [human_gate], sla_breached: true }
+    mode: digest
+    sla_remind_after: 16h
+    sla_clock: business_hours
+    suppress_off_hours: true
+    min_items: 3
+    route_to: queue
+`
+	if _, err := ParseNotificationPolicy([]byte(valid)); err != nil {
+		t.Fatalf("expected valid business_hours policy, got: %v", err)
+	}
+
+	for name, yamlDoc := range map[string]string{
+		"missing business_hours for business_hours clock": `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: NotificationPolicy
+sinks: { q: { type: goalert, url_env: U } }
+routes:
+  - match: { fault_domains: [human_gate] }
+    mode: digest
+    sla_clock: business_hours
+    route_to: q
+`,
+		"missing business_hours for suppress_off_hours": `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: NotificationPolicy
+sinks: { q: { type: goalert, url_env: U } }
+routes:
+  - match: { fault_domains: [human_gate] }
+    mode: digest
+    suppress_off_hours: true
+    route_to: q
+`,
+		"invalid sla_clock": `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: NotificationPolicy
+sinks: { q: { type: goalert, url_env: U } }
+routes:
+  - match: { fault_domains: [human_gate] }
+    mode: digest
+    sla_clock: solar
+    route_to: q
+`,
+		"negative min_items": `
+apiVersion: converge.divergedev.io/v1alpha1
+kind: NotificationPolicy
+sinks: { q: { type: goalert, url_env: U } }
+routes:
+  - match: { fault_domains: [human_gate] }
+    mode: digest
+    min_items: -1
+    route_to: q
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseNotificationPolicy([]byte(yamlDoc)); err == nil {
+				t.Fatalf("expected validation error for %s", name)
+			}
+		})
+	}
+}

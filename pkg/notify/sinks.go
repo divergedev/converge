@@ -336,6 +336,7 @@ func formatDigestMarkdown(marker string, batch DigestBatch) string {
 type GoAlertSink struct {
 	SinkName              string
 	EndpointURL           string
+	Token                 string
 	GranularityMode       string // batch (default) | per_item
 	AllowInsecureLoopback bool
 	AllowClusterLocalHTTP bool
@@ -380,6 +381,9 @@ func (s *GoAlertSink) FireAlert(ctx context.Context, payload AlertPayload) error
 		"summary": {strings.TrimSpace(payload.Summary)},
 		"details": {strings.TrimSpace(payload.Details)},
 	}
+	if tok := strings.TrimSpace(s.Token); tok != "" {
+		form.Set("token", tok)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.EndpointURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
@@ -404,6 +408,9 @@ func (s *GoAlertSink) ResolveAlert(ctx context.Context, dedupKey string) error {
 		"action":  {"close"},
 		"dedup":   {dk},
 		"summary": {"Resolved by Converge"},
+	}
+	if tok := strings.TrimSpace(s.Token); tok != "" {
+		form.Set("token", tok)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.EndpointURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -576,12 +583,20 @@ func BuildSinksFromPolicy(
 			if endpoint == "" {
 				continue
 			}
+			token := ""
+			if tokenEnv := strings.TrimSpace(cfg.TokenEnv); tokenEnv != "" {
+				token = strings.TrimSpace(envLookup(tokenEnv))
+				if token == "" {
+					continue
+				}
+			}
 			if err := validateSinkURL(endpoint, cfg.AllowInsecureLoopback, cfg.AllowClusterLocalHTTP); err != nil {
 				return nil, fmt.Errorf("notify: sink %q: %w", name, err)
 			}
 			out[name] = &GoAlertSink{
 				SinkName:              name,
 				EndpointURL:           endpoint,
+				Token:                 token,
 				GranularityMode:       cfg.Granularity,
 				AllowInsecureLoopback: cfg.AllowInsecureLoopback,
 				AllowClusterLocalHTTP: cfg.AllowClusterLocalHTTP,
