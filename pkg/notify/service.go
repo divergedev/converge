@@ -572,7 +572,8 @@ func (s *EscalationService) transitionExternalRuns(ctx context.Context, region, 
 	isMerge := r == "merge" || r == "merged"
 	isClose := r == "close" || r == "closed"
 	isCIFail := r == "ci_failed" || strings.HasPrefix(r, "ci_failed:")
-	if !isMerge && !isClose && !isCIFail {
+	isHeadAdv := r == "head_advanced"
+	if !isMerge && !isClose && !isCIFail && !isHeadAdv {
 		return nil
 	}
 	page, err := s.RunIndex.ListRuns(ctx, auth.ReadScope{GlobalRead: true}, index.ListRunsFilter{
@@ -612,6 +613,12 @@ func (s *EscalationService) transitionExternalRuns(ctx context.Context, region, 
 		case isCIFail && run.ProofsVerified:
 			run.ProofsVerified = false
 			run.ReasonCode = "ci_failed"
+			run.LastEvaluatedHeadSHA = ""
+			run.ReevaluateAfter = nil
+			changed = true
+		case isHeadAdv && run.ProofsVerified:
+			run.ProofsVerified = false
+			run.ReasonCode = "head_advanced"
 			run.LastEvaluatedHeadSHA = ""
 			run.ReevaluateAfter = nil
 			changed = true
@@ -767,6 +774,7 @@ func (s *EscalationService) resolveDeliveryRecords(ctx context.Context, region s
 			combos = append(combos, combo)
 		}
 		sort.Strings(combos)
+		shrunkBatches := make(map[string]string)
 		for _, combo := range combos {
 			g := batchGroups[combo]
 			if g.dedup == "" {
@@ -778,7 +786,9 @@ func (s *EscalationService) resolveDeliveryRecords(ctx context.Context, region s
 			if _, active := stillActiveBatches[combo]; active {
 				if err := s.Deliveries.MarkDigestDeliveriesResolved(ctx, region, g.keys, now); err != nil {
 					errs = append(errs, err)
+					continue
 				}
+				shrunkBatches[combo] = g.sinkKey
 				continue
 			}
 			alertSink, ok := s.alertSinkFor(g.sinkKey)
@@ -797,9 +807,123 @@ func (s *EscalationService) resolveDeliveryRecords(ctx context.Context, region s
 			}
 			s.recordAlertResolution(g.sinkKey, "ok")
 		}
+		if len(shrunkBatches) > 0 && s.RunIndex != nil {
+			s.refreshShrunkBatchAlerts(ctx, region, shrunkBatches, now)
+		}
 	}
 
 	return errors.Join(errs...)
+}
+
+func (s *EscalationService) refreshShrunkBatchAlerts(ctx context.Context, region string, shrunkBatches map[string]string, now time.Time) {
+	remaining, err := s.Deliveries.ListActiveDigestDeliveries(ctx, region)
+	if err != nil {
+		for _, sinkKey := range shrunkBatches {
+			s.recordDelivery(sinkKey, "refresh_error")
+		}
+		return
+	}
+	runs, err := listAllEscalatedRuns(ctx, s.RunIndex, "", region)
+	if err != nil {
+		for _, sinkKey := range shrunkBatches {
+			s.recordDelivery(sinkKey, "refresh_error")
+		}
+		return
+	}
+	runByChange := make(map[changeKey]index.RunRecord, len(runs))
+	for _, r := range runs {
+		ck := changeKey{
+			repoPath: strings.ToLower(strings.Trim(strings.TrimSpace(r.RepoPath), "/")),
+			changeID: strings.TrimSpace(r.ChangeID),
+		}
+		if prev, exists := runByChange[ck]; !exists || r.UpdatedAt.After(prev.UpdatedAt) {
+			runByChange[ck] = r
+		}
+	}
+	studioBase := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(s.StudioBaseURL), "/"), "/ui")
+
+	combos := make([]string, 0, len(shrunkBatches))
+	for combo := range shrunkBatches {
+		combos = append(combos, combo)
+	}
+	sort.Strings(combos)
+	for _, combo := range combos {
+		sinkKey := shrunkBatches[combo]
+		dedup := strings.TrimPrefix(combo, sinkKey+"\x00")
+		alertSink, ok := s.alertSinkFor(sinkKey)
+		if !ok {
+			continue
+		}
+		var items []DigestItem
+		team := strings.TrimSpace(s.Policy.DefaultTeam)
+		domain := FaultDomain("")
+		for _, rec := range remaining {
+			if rec.SinkKey != sinkKey || strings.TrimSpace(rec.AlertDedupKey) != dedup {
+				continue
+			}
+			ck := changeKey{
+				repoPath: strings.ToLower(strings.Trim(strings.TrimSpace(rec.RepoPath), "/")),
+				changeID: strings.TrimSpace(rec.ChangeID),
+			}
+			run, hasRun := runByChange[ck]
+			item := DigestItem{
+				RepoPath:         rec.RepoPath,
+				ChangeID:         rec.ChangeID,
+				HeadSHA:          rec.LastHeadSHA,
+				Outcome:          "ESCALATED",
+				ReasonCode:       rec.LastReasonCode,
+				NormalizedReason: converge.NormalizeEscalationReason(rec.LastReasonCode),
+				FirstNotifiedAt:  rec.FirstNotifiedAt,
+				Team:             team,
+			}
+			if hasRun {
+				item.WorkflowID = run.WorkflowID
+				item.ChangeURL = sanitizeURL(run.ChangeURL)
+				item.Origin = run.Origin
+				item.Priority = run.Priority
+				item.ProofsVerified = run.ProofsVerified
+				item.FaultDomain = ClassifyFaultDomain(run)
+				if domain == "" {
+					domain = item.FaultDomain
+				}
+				if strings.TrimSpace(run.Team) != "" {
+					item.Team = strings.TrimSpace(run.Team)
+				}
+			}
+			if len(item.HeadSHA) > 12 {
+				item.ShortSHA = item.HeadSHA[:12]
+			} else {
+				item.ShortSHA = item.HeadSHA
+			}
+			item.StudioURL = studioDeepLink(studioBase, item.FaultDomain)
+			items = append(items, item)
+		}
+		if len(items) == 0 {
+			continue
+		}
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].RepoPath != items[j].RepoPath {
+				return items[i].RepoPath < items[j].RepoPath
+			}
+			return items[i].ChangeID < items[j].ChangeID
+		})
+		batch := DigestBatch{
+			SinkKey:       sinkKey,
+			DataRegion:    region,
+			Team:          team,
+			FaultDomain:   domain,
+			AlertDedupKey: dedup,
+			GeneratedAt:   now,
+			StudioURL:     studioDeepLink(studioBase, domain),
+			TotalItems:    len(items),
+			Items:         items,
+		}
+		if err := alertSink.DeliverDigest(ctx, batch); err != nil {
+			s.recordDelivery(sinkKey, "refresh_error")
+			continue
+		}
+		s.recordDelivery(sinkKey, "refresh_ok")
+	}
 }
 
 func matchesAnyGroupPrefix(repoPath string, groups []string) bool {

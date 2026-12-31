@@ -21,7 +21,7 @@ const (
 	defaultAdoptMergeableTimeout = 30 * time.Second
 	defaultExternalManagedLabel  = "converge-managed"
 	defaultDeferredReevaluate    = 15 * time.Minute
-	humanGateReevaluateInterval  = 2 * time.Hour
+	humanGateReevaluateInterval  = 12 * time.Hour
 )
 
 // AdoptChangeInput configures a zero-sandbox AdoptChangeWorkflow execution for an external PR/MR.

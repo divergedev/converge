@@ -53,6 +53,7 @@ type NotificationPolicy struct {
 	ClusterMinRepos   int                   `yaml:"cluster_min_repos,omitempty" json:"clusterMinRepos,omitempty"`
 	ClusterMinTeams   int                   `yaml:"cluster_min_teams,omitempty" json:"clusterMinTeams,omitempty"`
 	SLARemindAfter    string                `yaml:"sla_remind_after,omitempty" json:"slaRemindAfter,omitempty"`
+	BusinessHours     *BusinessHoursConfig  `yaml:"business_hours,omitempty" json:"businessHours,omitempty"`
 	CodeownersExclude []string              `yaml:"codeowners_exclude,omitempty" json:"codeownersExclude,omitempty"`
 	Sinks             map[string]SinkConfig `yaml:"sinks" json:"sinks"`
 	Routes            []NotificationRoute   `yaml:"routes" json:"routes"`
@@ -63,6 +64,7 @@ type SinkConfig struct {
 	Type                  string   `yaml:"type" json:"type"`
 	URL                   string   `yaml:"url,omitempty" json:"url,omitempty"`
 	URLEnv                string   `yaml:"url_env,omitempty" json:"urlEnv,omitempty"`
+	TokenEnv              string   `yaml:"token_env,omitempty" json:"tokenEnv,omitempty"`
 	HMACSecretEnv         string   `yaml:"hmac_secret_env,omitempty" json:"hmacSecretEnv,omitempty"`
 	RepoPath              string   `yaml:"repo_path,omitempty" json:"repoPath,omitempty"`
 	Labels                []string `yaml:"labels,omitempty" json:"labels,omitempty"`
@@ -73,13 +75,17 @@ type SinkConfig struct {
 
 // NotificationRoute matches escalated runs and routes them to one or more sinks.
 type NotificationRoute struct {
-	Match          RouteMatch        `yaml:"match" json:"match"`
-	Mode           string            `yaml:"mode" json:"mode"`
-	SLARemindAfter string            `yaml:"sla_remind_after,omitempty" json:"slaRemindAfter,omitempty"`
-	RouteTo        string            `yaml:"route_to,omitempty" json:"routeTo,omitempty"`
-	RouteBy        string            `yaml:"route_by,omitempty" json:"routeBy,omitempty"`
-	TeamSinks      map[string]string `yaml:"team_sinks,omitempty" json:"teamSinks,omitempty"`
-	FallbackSink   string            `yaml:"fallback_sink,omitempty" json:"fallbackSink,omitempty"`
+	Match            RouteMatch           `yaml:"match" json:"match"`
+	Mode             string               `yaml:"mode" json:"mode"`
+	SLARemindAfter   string               `yaml:"sla_remind_after,omitempty" json:"slaRemindAfter,omitempty"`
+	SLAClock         string               `yaml:"sla_clock,omitempty" json:"slaClock,omitempty"`
+	BusinessHours    *BusinessHoursConfig `yaml:"business_hours,omitempty" json:"businessHours,omitempty"`
+	SuppressOffHours bool                 `yaml:"suppress_off_hours,omitempty" json:"suppressOffHours,omitempty"`
+	MinItems         int                  `yaml:"min_items,omitempty" json:"minItems,omitempty"`
+	RouteTo          string               `yaml:"route_to,omitempty" json:"routeTo,omitempty"`
+	RouteBy          string               `yaml:"route_by,omitempty" json:"routeBy,omitempty"`
+	TeamSinks        map[string]string    `yaml:"team_sinks,omitempty" json:"teamSinks,omitempty"`
+	FallbackSink     string               `yaml:"fallback_sink,omitempty" json:"fallbackSink,omitempty"`
 }
 
 // RouteMatch specifies predicates for a NotificationRoute (empty fields match any value).
@@ -147,6 +153,11 @@ func (p *NotificationPolicy) Validate() error {
 	if _, err := p.SLADuration(); err != nil {
 		return err
 	}
+	if p.BusinessHours != nil {
+		if err := p.BusinessHours.Validate(); err != nil {
+			return err
+		}
+	}
 	for name, sink := range p.Sinks {
 		if strings.TrimSpace(name) == "" {
 			return errors.New("notify: sink name must not be empty")
@@ -186,6 +197,23 @@ func (p *NotificationPolicy) Validate() error {
 	for i, route := range p.Routes {
 		if _, err := route.SLADuration(); err != nil {
 			return fmt.Errorf("notify: route[%d]: %w", i, err)
+		}
+		if route.MinItems < 0 {
+			return fmt.Errorf("notify: route[%d] min_items must not be negative", i)
+		}
+		clock := strings.ToLower(strings.TrimSpace(route.SLAClock))
+		switch clock {
+		case "", SLAClockWall, SLAClockBusinessHours:
+		default:
+			return fmt.Errorf("notify: route[%d] has unsupported sla_clock %q (expected %q or %q)", i, route.SLAClock, SLAClockWall, SLAClockBusinessHours)
+		}
+		if route.BusinessHours != nil {
+			if err := route.BusinessHours.Validate(); err != nil {
+				return fmt.Errorf("notify: route[%d]: %w", i, err)
+			}
+		}
+		if (clock == SLAClockBusinessHours || route.SuppressOffHours) && route.BusinessHours == nil && p.BusinessHours == nil {
+			return fmt.Errorf("notify: route[%d] requires business_hours (on route or policy) when sla_clock=business_hours or suppress_off_hours=true", i)
 		}
 		for _, pat := range route.Match.RepoPatterns {
 			if _, err := path.Match(strings.TrimSpace(pat), "org/repo"); err != nil {

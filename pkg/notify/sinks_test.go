@@ -226,3 +226,51 @@ func TestBatchDedupKey_CollisionFreeEncoding(t *testing.T) {
 		t.Fatalf("expected distinct batch keys for sink a.b and ab, both got %q", a)
 	}
 }
+
+func TestGoAlertSink_TokenEnvAndFormBody(t *testing.T) {
+	var received []url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		vals, err := url.ParseQuery(string(body))
+		if err != nil {
+			t.Errorf("parse form body: %v", err)
+		}
+		if r.URL.RawQuery != "" {
+			t.Errorf("expected no query string credentials, got %q", r.URL.RawQuery)
+		}
+		received = append(received, vals)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	pol := NotificationPolicy{
+		APIVersion: NotificationPolicyAPIVersion,
+		Kind:       NotificationPolicyKind,
+		Sinks: map[string]SinkConfig{
+			"ok":    {Type: SinkTypeGoAlert, URL: srv.URL, TokenEnv: "GOALERT_TOK", AllowInsecureLoopback: true},
+			"unset": {Type: SinkTypeGoAlert, URL: srv.URL, TokenEnv: "MISSING_TOK", AllowInsecureLoopback: true},
+		},
+	}
+	sinks, err := BuildSinksFromPolicy(pol, nil, "", func(k string) string {
+		if k == "GOALERT_TOK" {
+			return "integ-key-123"
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatalf("BuildSinksFromPolicy: %v", err)
+	}
+	if _, exists := sinks["unset"]; exists {
+		t.Fatal("expected sink with unset token_env to be skipped")
+	}
+	gs := sinks["ok"].(*GoAlertSink)
+	if err := gs.FireAlert(context.Background(), AlertPayload{DedupKey: "k1", Summary: "s1", Details: "d1"}); err != nil {
+		t.Fatalf("FireAlert: %v", err)
+	}
+	if err := gs.ResolveAlert(context.Background(), "k1"); err != nil {
+		t.Fatalf("ResolveAlert: %v", err)
+	}
+	if len(received) != 2 || received[0].Get("token") != "integ-key-123" || received[1].Get("token") != "integ-key-123" {
+		t.Fatalf("expected token in both create/close form bodies, got %+v", received)
+	}
+}

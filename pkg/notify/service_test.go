@@ -554,3 +554,128 @@ func TestEscalationService_ReviewRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestEscalationService_BusinessHoursQuietHoursMinItemsAndBatchRefresh(t *testing.T) {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bh := &BusinessHoursConfig{Timezone: "America/Los_Angeles", Start: "09:00", End: "17:00"}
+
+	t.Run("business_hours SLA pauses over weekend and suppress_off_hours preserves open alerts", func(t *testing.T) {
+		ctx := context.Background()
+		fri := time.Date(2026, time.January, 9, 16, 0, 0, 0, loc)
+		sat := time.Date(2026, time.January, 10, 12, 0, 0, 0, loc)
+		mon := time.Date(2026, time.January, 12, 10, 0, 0, 0, loc) // 2 business hours
+		wed := time.Date(2026, time.January, 14, 10, 0, 0, 0, loc) // 1 + 8 + 8 + 1 = 18 business hours
+
+		store := index.NewMemoryStore()
+		_ = store.UpsertRun(ctx, index.RunRecord{
+			WorkflowID: "wf-bh", RunID: "r-bh", DataRegion: "us", Team: "platform",
+			RepoPath: "org/infra", ChangeID: "1", HeadSHA: "sha-1",
+			State: "ESCALATED", Outcome: "ESCALATED", ReasonCode: "human_merge_ready",
+			ProofsVerified: true, Origin: "external", CreatedAt: fri, UpdatedAt: fri,
+		})
+		slaTrue := true
+		queue := &spyAlertSink{name: "queue", granularity: GranularityBatch}
+		svc := &EscalationService{
+			RunIndex: store, Deliveries: store,
+			Policy: NotificationPolicy{
+				APIVersion: NotificationPolicyAPIVersion, Kind: NotificationPolicyKind,
+				DefaultTeam: "platform", BusinessHours: bh,
+				Sinks: map[string]SinkConfig{"queue": {Type: SinkTypeGoAlert, URLEnv: "G", Granularity: GranularityBatch}},
+				Routes: []NotificationRoute{
+					{
+						Match:            RouteMatch{Origin: "external", FaultDomains: []string{"human_gate"}, SLABreached: &slaTrue},
+						Mode:             RouteModeDigest,
+						SLARemindAfter:   "16h",
+						SLAClock:         SLAClockBusinessHours,
+						SuppressOffHours: true,
+						RouteTo:          "queue",
+					},
+				},
+			},
+			Sinks: map[string]DigestSink{"queue": queue},
+		}
+		if _, err := svc.RunEscalationDigest(ctx, activities.RunEscalationDigestRequest{DataRegion: "us", Origin: "external", Now: mon}); err != nil {
+			t.Fatal(err)
+		}
+		if len(queue.batches) != 0 {
+			t.Fatalf("expected 0 batches at Mon 10:00 (only 2 business hours elapsed), got %d", len(queue.batches))
+		}
+		if _, err := svc.RunEscalationDigest(ctx, activities.RunEscalationDigestRequest{DataRegion: "us", Origin: "external", Now: wed}); err != nil {
+			t.Fatal(err)
+		}
+		if len(queue.batches) != 1 {
+			t.Fatalf("expected 1 batch at Wed 10:00 (18 business hours elapsed), got %d", len(queue.batches))
+		}
+		// Following Saturday MUST NOT auto-close the open alert!
+		nextSat := sat.AddDate(0, 0, 7)
+		if _, err := svc.RunEscalationDigest(ctx, activities.RunEscalationDigestRequest{DataRegion: "us", Origin: "external", Now: nextSat}); err != nil {
+			t.Fatal(err)
+		}
+		if len(queue.resolved) != 0 {
+			t.Fatalf("expected open alert retained during off-hours, got resolved=%v", queue.resolved)
+		}
+	})
+
+	t.Run("min_items suppresses below threshold and partial drain refreshes batch summary", func(t *testing.T) {
+		ctx := context.Background()
+		t0 := time.Date(2026, time.January, 12, 10, 0, 0, 0, loc)
+		store := index.NewMemoryStore()
+		addRun := func(id string) {
+			_ = store.UpsertRun(ctx, index.RunRecord{
+				WorkflowID: "wf-" + id, RunID: "r-" + id, DataRegion: "us", Team: "platform",
+				RepoPath: "org/svc", ChangeID: id, HeadSHA: "sha-" + id,
+				State: "ESCALATED", Outcome: "ESCALATED", ReasonCode: "human_merge_ready",
+				ProofsVerified: true, Origin: "external", StateVersion: 1, CreatedAt: t0, UpdatedAt: t0,
+			})
+		}
+		addRun("1")
+		addRun("2")
+
+		queue := &spyAlertSink{name: "queue", granularity: GranularityBatch}
+		svc := &EscalationService{
+			RunIndex: store, Deliveries: store,
+			Policy: NotificationPolicy{
+				APIVersion: NotificationPolicyAPIVersion, Kind: NotificationPolicyKind, DefaultTeam: "platform",
+				Sinks: map[string]SinkConfig{"queue": {Type: SinkTypeGoAlert, URLEnv: "G", Granularity: GranularityBatch}},
+				Routes: []NotificationRoute{
+					{Match: RouteMatch{Origin: "external", FaultDomains: []string{"human_gate"}}, Mode: RouteModeDigest, MinItems: 3, RouteTo: "queue"},
+				},
+			},
+			Sinks: map[string]DigestSink{"queue": queue},
+		}
+		if _, err := svc.RunEscalationDigest(ctx, activities.RunEscalationDigestRequest{DataRegion: "us", Origin: "external", Now: t0}); err != nil {
+			t.Fatal(err)
+		}
+		if len(queue.batches) != 0 {
+			t.Fatalf("expected 0 batches with 2 < min_items(3), got %d", len(queue.batches))
+		}
+
+		addRun("3")
+		if _, err := svc.RunEscalationDigest(ctx, activities.RunEscalationDigestRequest{DataRegion: "us", Origin: "external", Now: t0.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if len(queue.batches) != 1 || queue.batches[0].TotalItems != 3 {
+			t.Fatalf("expected 1 batch of 3 items, got %+v", queue.batches)
+		}
+
+		// Resolve MR #1 via head_advanced: resets ProofsVerified and refreshes shared GoAlert batch to 2 items.
+		if err := svc.ResolveChangeAlerts(ctx, activities.ResolveChangeAlertsRequest{
+			DataRegion: "us", RepoPath: "org/svc", ChangeID: "1", Reason: "head_advanced", Now: t0.Add(2 * time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(queue.resolved) != 0 {
+			t.Fatalf("expected shared batch alert kept open with 2 remaining members, got resolved=%v", queue.resolved)
+		}
+		if len(queue.batches) != 2 || queue.batches[1].TotalItems != 2 {
+			t.Fatalf("expected refreshed batch payload with 2 remaining items, got %+v", queue.batches)
+		}
+		runs, _ := store.ListRuns(ctx, auth.ReadScope{GlobalRead: true}, index.ListRunsFilter{Origin: "external", DataRegion: "us", ChangeID: "1"})
+		if len(runs.Runs) != 1 || runs.Runs[0].ProofsVerified || runs.Runs[0].ReasonCode != "head_advanced" || runs.Runs[0].LastEvaluatedHeadSHA != "" {
+			t.Fatalf("expected ProofsVerified cleared on head_advanced, got %+v", runs.Runs)
+		}
+	})
+}

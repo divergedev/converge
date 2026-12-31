@@ -488,3 +488,59 @@ func TestExternalTriageWorkflow_VerifyOnlyHighAssuranceNoHOLAndReconcile(t *test
 		t.Fatalf("unexpected ReconcileClosedExternalAlerts call: called=%v req=%+v", reconcileCalled, reconcileReq)
 	}
 }
+
+func TestExternalTriageWorkflow_NewHeadInvalidatesStaleAlertAndLabel(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(AdoptChangeWorkflow)
+
+	var actRef *activities.Activities
+	var resolvedReason string
+	var syncedLabel string
+	labelCleared := false
+
+	env.OnActivity(actRef.ListOpenExternalChanges, mock.Anything, mock.Anything).Return([]converge.ExternalChange{
+		{RepoPath: "org/infra", ChangeID: "55", Title: "Update provider", SourceBranch: "renovate/tf", HeadSHA: "sha-new", BaseSHA: "m1", Author: "renovate-bot", Labels: []string{"converge::human-merge-ready"}},
+	}, nil)
+	env.OnActivity(actRef.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:                      "org/infra",
+		Team:                          "platform",
+		HighAssuranceExcluded:         true,
+		AllowExternalVerifyOnly:       true,
+		ExternalEscalationLabelPrefix: "converge::",
+	}, nil)
+	env.OnActivity(actRef.LookupExternalDedupState, mock.Anything, mock.Anything).Return(activities.ExternalDedupState{
+		Exists:               true,
+		WorkflowID:           AdoptChangeWorkflowID("org/infra", "55"),
+		State:                "ESCALATED",
+		ReasonCode:           converge.NormalizedReasonHumanMergeReady,
+		LastEvaluatedHeadSHA: "sha-old",
+	}, nil)
+	env.OnActivity(actRef.ResolveChangeAlerts, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		resolvedReason = args.Get(1).(activities.ResolveChangeAlertsRequest).Reason
+	}).Return(nil)
+	env.OnActivity(actRef.SyncChangeReasonLabels, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		req := args.Get(1).(activities.SyncChangeReasonLabelsRequest)
+		syncedLabel = req.ActiveLabel
+		labelCleared = true
+	}).Return(nil)
+	env.OnWorkflow(AdoptChangeWorkflow, mock.Anything, mock.Anything).Return(AdoptChangeResult{Outcome: "ESCALATED"}, nil)
+	env.OnActivity(actRef.ListUnseenExternalAlertChanges, mock.Anything, mock.Anything).Return(nil, nil).Maybe()
+
+	env.ExecuteWorkflow(ExternalTriageWorkflow, ExternalTriageInput{
+		Groups:      []string{"org"},
+		Authors:     []string{"renovate-bot"},
+		Team:        "platform",
+		DataRegion:  "us",
+		DefaultTier: converge.AutonomyTier0Automated,
+	})
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("triage workflow failed: completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+	if resolvedReason != "head_advanced" {
+		t.Fatalf("expected ResolveChangeAlerts(head_advanced), got %q", resolvedReason)
+	}
+	if !labelCleared || syncedLabel != "" {
+		t.Fatalf("expected stale label stripped (ActiveLabel=\"\"), got cleared=%v active=%q", labelCleared, syncedLabel)
+	}
+}
