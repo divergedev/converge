@@ -39,6 +39,7 @@ func TestRegister_RegistersAllWorkflowsAndActivities(t *testing.T) {
 		workflows.JanitorWorkflow,
 		workflows.MissionWorkflow,
 		workflows.EscalationDigestWorkflow,
+		workflows.EntropyGardenerWorkflow,
 	}
 	if len(reg.workflowPtrs) != len(wantWorkflows) {
 		t.Fatalf("got %d registered workflows, want %d", len(reg.workflowPtrs), len(wantWorkflows))
@@ -66,8 +67,8 @@ func TestRegister_NilSafety(t *testing.T) {
 
 	reg := &fakeRegistry{}
 	Register(reg, nil)
-	if len(reg.workflowPtrs) != 9 {
-		t.Fatalf("expected 9 workflows even when acts is nil, got %d", len(reg.workflowPtrs))
+	if len(reg.workflowPtrs) != 10 {
+		t.Fatalf("expected 10 workflows even when acts is nil, got %d", len(reg.workflowPtrs))
 	}
 	if len(reg.activities) != 0 {
 		t.Fatalf("expected 0 activity registrations when acts is nil, got %d", len(reg.activities))

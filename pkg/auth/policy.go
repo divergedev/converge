@@ -1172,6 +1172,8 @@ func priorityToProtoString(p converge.Priority) string {
 		return "PRIORITY_P1_FLEET"
 	case converge.PriorityP2Product:
 		return "PRIORITY_P2_PRODUCT"
+	case converge.PriorityP3Backlog:
+		return "PRIORITY_P3_BACKLOG"
 	default:
 		return "PRIORITY_UNSPECIFIED"
 	}

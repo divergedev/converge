@@ -21,6 +21,7 @@ func Register(r sdkworker.Registry, acts *activities.Activities) {
 	r.RegisterWorkflow(workflows.JanitorWorkflow)
 	r.RegisterWorkflow(workflows.MissionWorkflow)
 	r.RegisterWorkflow(workflows.EscalationDigestWorkflow)
+	r.RegisterWorkflow(workflows.EntropyGardenerWorkflow)
 
 	if acts != nil {
 		r.RegisterActivity(acts)
@@ -84,6 +85,9 @@ func RegisterControl(r sdkworker.Registry, acts *activities.Activities) {
 		acts.RecordExternalTriageMetrics,
 		acts.LookupFailureHints,
 		acts.RecordFailureMemoryOutcome,
+		acts.DetectFlakes,
+		acts.CountOpenGardenerMRs,
+		acts.GetGardenerAcceptanceStats,
 	} {
 		r.RegisterActivity(fn)
 	}

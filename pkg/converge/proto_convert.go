@@ -49,6 +49,8 @@ func PriorityToProto(p Priority) convergev1.Priority {
 		return convergev1.Priority_PRIORITY_P1_FLEET
 	case PriorityP2Product:
 		return convergev1.Priority_PRIORITY_P2_PRODUCT
+	case PriorityP3Backlog:
+		return convergev1.Priority_PRIORITY_P3_BACKLOG
 	default:
 		return convergev1.Priority_PRIORITY_UNSPECIFIED
 	}
@@ -63,6 +65,8 @@ func PriorityFromProto(p convergev1.Priority) Priority {
 		return PriorityP1Fleet
 	case convergev1.Priority_PRIORITY_P2_PRODUCT:
 		return PriorityP2Product
+	case convergev1.Priority_PRIORITY_P3_BACKLOG:
+		return PriorityP3Backlog
 	default:
 		return PriorityUnspecified
 	}

@@ -77,17 +77,17 @@ func TestEvaluateAutoMerge(t *testing.T) {
 		{
 			name:   "blocks alert_repro work order kind",
 			mutate: func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindAlertRepro },
-			reason: "work_order_kind_requires_human_review",
+			reason: "work_order_kind_disallows_automerge",
 		},
 		{
 			name:   "blocks review_fixup work order kind",
 			mutate: func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindReviewFixup },
-			reason: "work_order_kind_requires_human_review",
+			reason: "work_order_kind_disallows_automerge",
 		},
 		{
 			name:   "blocks flake_quarantine work order kind",
 			mutate: func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindFlakeQuarantine },
-			reason: "work_order_kind_requires_human_review",
+			reason: "work_order_kind_disallows_automerge",
 		},
 		{
 			name:   "fails closed when min confidence unconfigured",

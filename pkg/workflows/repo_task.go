@@ -2988,6 +2988,8 @@ taskLoop:
 			}
 
 			wantAutoMerge := in.EffectiveTier == converge.AutonomyTier0Automated &&
+				in.Order.Kind.IsValid() &&
+				in.Order.Kind.AllowsAutoMerge() &&
 				in.Order.AllowAutoMerge &&
 				policy.AllowAutoMerge &&
 				!flags.AutoMergePaused
@@ -3026,6 +3028,8 @@ taskLoop:
 							}
 							wantAutoMerge = ciPassed &&
 								in.EffectiveTier == converge.AutonomyTier0Automated &&
+								in.Order.Kind.IsValid() &&
+								in.Order.Kind.AllowsAutoMerge() &&
 								in.Order.AllowAutoMerge &&
 								policy.AllowAutoMerge &&
 								!flags.AutoMergePaused

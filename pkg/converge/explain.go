@@ -60,7 +60,7 @@ func ExplainAutoMerge(in AutoMergeInput) AutoMergeExplanation {
 		kindRemediation = "Specify a valid WorkOrderKind value."
 		kindDetail = "kind=<invalid>"
 	} else if !kindAllows {
-		kindReason = "work_order_kind_requires_human_review"
+		kindReason = "work_order_kind_disallows_automerge"
 		kindRemediation = "Route this work order kind through human review and manual merge."
 		kindDetail = fmt.Sprintf("kind=%s", in.Order.Kind)
 	}

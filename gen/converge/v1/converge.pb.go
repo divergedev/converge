@@ -152,6 +152,7 @@ const (
 	Priority_PRIORITY_P0_SECURITY Priority = 1
 	Priority_PRIORITY_P1_FLEET    Priority = 2
 	Priority_PRIORITY_P2_PRODUCT  Priority = 3
+	Priority_PRIORITY_P3_BACKLOG  Priority = 4
 )
 
 // Enum value maps for Priority.
@@ -161,12 +162,14 @@ var (
 		1: "PRIORITY_P0_SECURITY",
 		2: "PRIORITY_P1_FLEET",
 		3: "PRIORITY_P2_PRODUCT",
+		4: "PRIORITY_P3_BACKLOG",
 	}
 	Priority_value = map[string]int32{
 		"PRIORITY_UNSPECIFIED": 0,
 		"PRIORITY_P0_SECURITY": 1,
 		"PRIORITY_P1_FLEET":    2,
 		"PRIORITY_P2_PRODUCT":  3,
+		"PRIORITY_P3_BACKLOG":  4,
 	}
 )
 
@@ -3584,12 +3587,13 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\x19AUTONOMY_TIER_0_AUTOMATED\x10\x01\x12\x1a\n" +
 	"\x16AUTONOMY_TIER_1_SCOPED\x10\x02\x12\x1e\n" +
 	"\x1aAUTONOMY_TIER_2_MULTI_REPO\x10\x03\x12\"\n" +
-	"\x1eAUTONOMY_TIER_3_HIGH_ASSURANCE\x10\x04*n\n" +
+	"\x1eAUTONOMY_TIER_3_HIGH_ASSURANCE\x10\x04*\x87\x01\n" +
 	"\bPriority\x12\x18\n" +
 	"\x14PRIORITY_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14PRIORITY_P0_SECURITY\x10\x01\x12\x15\n" +
 	"\x11PRIORITY_P1_FLEET\x10\x02\x12\x17\n" +
-	"\x13PRIORITY_P2_PRODUCT\x10\x03*\x8b\x01\n" +
+	"\x13PRIORITY_P2_PRODUCT\x10\x03\x12\x17\n" +
+	"\x13PRIORITY_P3_BACKLOG\x10\x04*\x8b\x01\n" +
 	"\rReviewVerdict\x12\x1e\n" +
 	"\x1aREVIEW_VERDICT_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13REVIEW_VERDICT_NONE\x10\x01\x12\x1b\n" +

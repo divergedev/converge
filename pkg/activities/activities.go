@@ -292,6 +292,9 @@ type Activities struct {
 	DiffCritic               DiffCritic
 	HoldoutVerifier          HoldoutVerifier
 	PreviewProvisioner       PreviewProvisioner
+	FlakeDetector            FlakeDetector
+	GardenerMRCounter        GardenerMRCounter
+	GardenerStatsProvider    GardenerStatsProvider
 	SkillRules               converge.SkillRulesProvider
 	CheckpointValidator      CheckpointValidator
 	Poller                   ChangeStatusPoller

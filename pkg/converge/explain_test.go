@@ -47,19 +47,19 @@ func TestExplainAutoMerge_ParityWithEvaluateAutoMerge(t *testing.T) {
 			name:       "work_order_kind alert_repro requires human review",
 			base:       validAutoMergeInput,
 			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindAlertRepro },
-			wantReason: "work_order_kind_requires_human_review",
+			wantReason: "work_order_kind_disallows_automerge",
 		},
 		{
 			name:       "work_order_kind review_fixup requires human review",
 			base:       validAutoMergeInput,
 			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindReviewFixup },
-			wantReason: "work_order_kind_requires_human_review",
+			wantReason: "work_order_kind_disallows_automerge",
 		},
 		{
 			name:       "work_order_kind flake_quarantine requires human review",
 			base:       validAutoMergeInput,
 			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindFlakeQuarantine },
-			wantReason: "work_order_kind_requires_human_review",
+			wantReason: "work_order_kind_disallows_automerge",
 		},
 		{
 			name:       "work_order_kind cve_fix allowed",

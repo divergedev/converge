@@ -24,6 +24,7 @@ const (
 	PriorityP0Security
 	PriorityP1Fleet
 	PriorityP2Product
+	PriorityP3Backlog
 )
 
 // ProofStatus captures the outcome of a single acceptance criterion verification.
@@ -513,7 +514,7 @@ func EvaluateAutoMerge(in AutoMergeInput) MergeDecision {
 			return MergeDecision{Reason: "invalid_work_order_kind"}
 		}
 		if !in.Order.Kind.AllowsAutoMerge() {
-			return MergeDecision{Reason: "work_order_kind_requires_human_review"}
+			return MergeDecision{Reason: "work_order_kind_disallows_automerge"}
 		}
 	}
 	if !in.Order.AllowAutoMerge {
@@ -642,7 +643,7 @@ func NormalizeAutoMergeDenialReason(reason string) (string, bool) {
 	case "effective_tier_not_tier0",
 		"high_assurance_excluded",
 		"invalid_work_order_kind",
-		"work_order_kind_requires_human_review",
+		"work_order_kind_disallows_automerge",
 		"auto_merge_disabled_by_policy",
 		"min_confidence_unconfigured",
 		"llm_edits_require_human_review",

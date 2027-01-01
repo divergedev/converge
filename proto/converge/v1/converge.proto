@@ -32,6 +32,7 @@ enum Priority {
   PRIORITY_P0_SECURITY = 1;
   PRIORITY_P1_FLEET = 2;
   PRIORITY_P2_PRODUCT = 3;
+  PRIORITY_P3_BACKLOG = 4;
 }
 
 message WorkOrder {

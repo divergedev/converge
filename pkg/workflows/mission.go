@@ -1352,6 +1352,8 @@ func priorityLabel(p converge.Priority) string {
 		return "p1_fleet"
 	case converge.PriorityP2Product:
 		return "p2_product"
+	case converge.PriorityP3Backlog:
+		return "p3_backlog"
 	default:
 		return "p_unspecified"
 	}

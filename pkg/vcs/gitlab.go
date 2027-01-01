@@ -1103,6 +1103,26 @@ func (g *GitLabProvider) CountOpenHumanReviews(ctx context.Context, team string)
 	return len(mrs), nil
 }
 
+// CountOpenGardenerMRs counts open merge requests stamped with both the configured bot label
+// and activities.GardenerLabel within the team group.
+func (g *GitLabProvider) CountOpenGardenerMRs(ctx context.Context, team string) (int, error) {
+	labels := g.botLabel
+	if labels != activities.GardenerLabel {
+		labels = labels + "," + activities.GardenerLabel
+	}
+	endpoint := fmt.Sprintf(
+		"%s/api/v4/groups/%s/merge_requests?state=opened&labels=%s&per_page=100",
+		g.baseURL,
+		url.PathEscape(team),
+		url.QueryEscape(labels),
+	)
+	var mrs []gitlabMRResp
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &mrs); err != nil {
+		return 0, err
+	}
+	return len(mrs), nil
+}
+
 // PublishWaveDigest opens a single tracking issue consolidating failed repos from a rollout wave.
 func (g *GitLabProvider) PublishWaveDigest(ctx context.Context, req activities.DigestRequest) (string, error) {
 	targetProject := g.digestProject
