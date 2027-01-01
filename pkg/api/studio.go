@@ -100,9 +100,31 @@ type RunArtifact struct {
 	CreatedAt   time.Time
 }
 
+// MaxRunArtifactSummaries bounds the number of artifact summaries attached to RunDetail.
+const MaxRunArtifactSummaries = 32
+
+// RunArtifactSummary describes bounded metadata for a raster artifact linked to a workflow run.
+type RunArtifactSummary struct {
+	ArtifactID  string
+	Name        string
+	ContentType string
+	SHA256      string
+	SizeBytes   int64
+	Kind        string
+	ScenarioID  string
+	StepIndex   int32
+	CreatedAt   time.Time
+}
+
 // ArtifactReader fetches an artifact belonging to a scoped workflow run.
 type ArtifactReader interface {
 	ReadRunArtifact(ctx context.Context, rec index.RunRecord, artifactID string) (RunArtifact, error)
+}
+
+// ArtifactLister is an optional extension to ArtifactReader that lists raster artifact metadata
+// for a scoped workflow run. Callers must gate invocation on auth.ActionArtifactRead and !rec.ContentRedacted.
+type ArtifactLister interface {
+	ListRunArtifacts(ctx context.Context, rec index.RunRecord) ([]RunArtifactSummary, error)
 }
 
 // LeaseInfo describes a currently held repository write lease.
@@ -477,7 +499,7 @@ func (s *Server) GetRunDetail(ctx context.Context, req *connect.Request[converge
 	if wfID == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("workflow_id is required"))
 	}
-	_, scope, rec, err := s.getScopedRunAndAuthorize(ctx, hdr, wfID, auth.ActionRunRead)
+	p, scope, rec, err := s.getScopedRunAndAuthorize(ctx, hdr, wfID, auth.ActionRunRead)
 	if err != nil {
 		return nil, err
 	}
@@ -550,6 +572,27 @@ func (s *Server) GetRunDetail(ctx context.Context, req *connect.Request[converge
 		}
 	}
 
+	var pbArtifacts []*convergev1.RunArtifactSummary
+	if !rec.ContentRedacted && s.cfg.ArtifactReader != nil {
+		if lister, ok := s.cfg.ArtifactReader.(ArtifactLister); ok {
+			if s.authorize(ctx, auth.AuthzRequest{
+				Principal:   p,
+				Action:      auth.ActionArtifactRead,
+				ResourceID:  rec.WorkflowID,
+				RepoPath:    rec.RepoPath,
+				Team:        rec.Team,
+				TenantID:    rec.TenantID,
+				Environment: rec.Environment,
+				DataRegion:  rec.DataRegion,
+				Visibility:  rec.Visibility,
+			}) == nil {
+				if listed, listErr := lister.ListRunArtifacts(ctx, rec); listErr == nil && len(listed) > 0 {
+					pbArtifacts = normalizeRunArtifactSummaries(listed)
+				}
+			}
+		}
+	}
+
 	return connect.NewResponse(&convergev1.GetRunDetailResponse{
 		Detail: &convergev1.RunDetail{
 			Summary:      runRecordToProto(rec),
@@ -558,8 +601,66 @@ func (s *Server) GetRunDetail(ctx context.Context, req *connect.Request[converge
 			MergeGates:   buildMergeGates(rec),
 			Snapshot:     snap,
 			RecentEvents: pbEvents,
+			Artifacts:    pbArtifacts,
 		},
 	}), nil
+}
+
+func normalizeRunArtifactSummaries(items []RunArtifactSummary) []*convergev1.RunArtifactSummary {
+	valid := make([]RunArtifactSummary, 0, len(items))
+	for _, it := range items {
+		id := strings.TrimSpace(it.ArtifactID)
+		if err := validateArtifactID(id); err != nil {
+			continue
+		}
+		ct, err := requireRasterContentType(it.ContentType)
+		if err != nil {
+			continue
+		}
+		if it.SizeBytes < 0 || it.SizeBytes > MaxRunArtifactBytes {
+			continue
+		}
+		it.ArtifactID = id
+		it.ContentType = ct
+		it.SHA256 = strings.ToLower(strings.TrimSpace(it.SHA256))
+		valid = append(valid, it)
+	}
+	slices.SortFunc(valid, func(a, b RunArtifactSummary) int {
+		if c := strings.Compare(a.Kind, b.Kind); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.ScenarioID, b.ScenarioID); c != 0 {
+			return c
+		}
+		if a.StepIndex != b.StepIndex {
+			if a.StepIndex < b.StepIndex {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ArtifactID, b.ArtifactID)
+	})
+	if len(valid) > MaxRunArtifactSummaries {
+		valid = valid[:MaxRunArtifactSummaries]
+	}
+	out := make([]*convergev1.RunArtifactSummary, 0, len(valid))
+	for _, it := range valid {
+		pb := &convergev1.RunArtifactSummary{
+			ArtifactId:  it.ArtifactID,
+			Name:        it.Name,
+			ContentType: it.ContentType,
+			Sha256:      it.SHA256,
+			SizeBytes:   it.SizeBytes,
+			Kind:        it.Kind,
+			ScenarioId:  it.ScenarioID,
+			StepIndex:   it.StepIndex,
+		}
+		if !it.CreatedAt.IsZero() {
+			pb.CreatedAt = timestamppb.New(it.CreatedAt)
+		}
+		out = append(out, pb)
+	}
+	return out
 }
 
 // ListActionInbox returns scoped runs currently awaiting human intervention or approval.
