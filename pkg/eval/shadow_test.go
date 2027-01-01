@@ -264,3 +264,41 @@ func TestRunShadowReplay_MedianDiffRatioExcludesFailuresAndZeroCostDistinctFromN
 		t.Fatalf("expected non-nil 0.0 CostPerGreenCentsUSD when SpendCents configured, got %v", cardZeroSpend.CostPerGreenCentsUSD)
 	}
 }
+
+func TestRunShadowReplay_StopsImmediatelyOnCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	sb := &fakeShadowSandbox{
+		behavior: func(converge.SandboxRequest) (converge.SandboxResult, error) {
+			return converge.SandboxResult{ExitCode: 1}, errors.New("should not run")
+		},
+	}
+	tickets := []ShadowTicket{
+		{ID: "t1", RepoPath: "org/a", MaxAttempts: 100},
+		{ID: "t2", RepoPath: "org/a", MaxAttempts: 100},
+	}
+	card := RunShadowReplay(ctx, tickets, ShadowConfig{Sandbox: sb})
+	if sb.calls != 0 {
+		t.Fatalf("expected 0 sandbox calls with pre-canceled context, got %d", sb.calls)
+	}
+	if len(card.Outcomes) != 0 {
+		t.Fatalf("expected 0 outcomes with pre-canceled context, got %d", len(card.Outcomes))
+	}
+
+	// Canceling during attempt 1 must stop remaining attempts and tickets immediately.
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	sb2 := &fakeShadowSandbox{
+		behavior: func(converge.SandboxRequest) (converge.SandboxResult, error) {
+			cancel2()
+			return converge.SandboxResult{ExitCode: 1}, ctx2.Err()
+		},
+	}
+	card2 := RunShadowReplay(ctx2, tickets, ShadowConfig{Sandbox: sb2})
+	if sb2.calls != 1 {
+		t.Fatalf("expected 1 sandbox call before cancellation stopped replay, got %d", sb2.calls)
+	}
+	if len(card2.Outcomes) != 1 || card2.Outcomes[0].Passed {
+		t.Fatalf("expected 1 failed outcome after cancellation, got %+v", card2.Outcomes)
+	}
+}

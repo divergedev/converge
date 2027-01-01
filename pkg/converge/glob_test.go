@@ -158,3 +158,37 @@ func TestMatchGlobEdgeCases(t *testing.T) {
 		t.Fatalf("deep match: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestMatchGlobCharacterClassAndEscapedSlash(t *testing.T) {
+	cases := []struct {
+		pattern string
+		name    string
+		want    bool
+	}{
+		{pattern: "config/*.yaml", name: "config/app.yaml", want: true},
+		{pattern: "config/*.yaml", name: "config/sub/app.yaml", want: false},
+		{pattern: "config/[^/]*.yaml", name: "config/app.yaml", want: true},
+		{pattern: "config/[^/]*.yaml", name: "config/sub/app.yaml", want: false},
+		{pattern: `config\/*.yaml`, name: "config/app.yaml", want: true},
+		{pattern: `config\/*.yaml`, name: "other/app.yaml", want: false},
+		{pattern: "**/[^/]*.yaml", name: "a/b/app.yaml", want: true},
+		{pattern: "**/[^/]*.yaml", name: "app.yaml", want: true},
+		{pattern: "**/[^/]*.yaml", name: "a/b/app.json", want: false},
+		{pattern: `**/[^\]/]*.yaml`, name: "a/b/app.yaml", want: true},
+	}
+	for _, tc := range cases {
+		ok, err := MatchGlob(tc.pattern, tc.name)
+		if err != nil {
+			t.Fatalf("MatchGlob(%q, %q) unexpected error: %v", tc.pattern, tc.name, err)
+		}
+		if ok != tc.want {
+			t.Fatalf("MatchGlob(%q, %q) = %v, want %v", tc.pattern, tc.name, ok, tc.want)
+		}
+	}
+	if hits := CheckProtectedPaths([]string{"config/prod.yaml"}, []string{"config/[^/]*.yaml"}); len(hits) != 1 {
+		t.Fatalf("CheckProtectedPaths with [^/] class = %v, want [config/prod.yaml]", hits)
+	}
+	if hits := CheckProtectedPaths([]string{"config/prod.yaml"}, []string{`config\/*.yaml`}); len(hits) != 1 {
+		t.Fatalf("CheckProtectedPaths with escaped slash = %v, want [config/prod.yaml]", hits)
+	}
+}

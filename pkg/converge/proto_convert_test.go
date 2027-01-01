@@ -70,6 +70,24 @@ func TestProtoConversions_RoundTripAndNilSafety(t *testing.T) {
 		}
 	}
 
+	unknownKind := converge.WorkOrderKindFromProto(convergev1.WorkOrderKind(9))
+	if unknownKind == "" || unknownKind == converge.WorkOrderKindUnspecified {
+		t.Fatalf("expected non-empty invalid sentinel for unknown WorkOrderKind(9), got %q", unknownKind)
+	}
+	if unknownKind.IsValid() || unknownKind.AllowsAutoMerge() {
+		t.Fatalf("unknown kind %q must be invalid and disallow auto-merge", unknownKind)
+	}
+	decAM := converge.EvaluateAutoMerge(converge.AutoMergeInput{
+		EffectiveTier: converge.AutonomyTier0Automated,
+		Order: converge.WorkOrder{
+			Kind:           unknownKind,
+			AllowAutoMerge: true,
+		},
+	})
+	if decAM.Allowed || decAM.Reason != "invalid_work_order_kind" {
+		t.Fatalf("EvaluateAutoMerge(unknownKind) = %+v, want denied invalid_work_order_kind", decAM)
+	}
+
 	step := converge.RepoStep{
 		RepoPath:           "platform/worker",
 		DependsOn:          []string{"platform/api"},

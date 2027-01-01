@@ -147,6 +147,27 @@ func TestAuditRecordContainsZeroFreeText(t *testing.T) {
 	if sanitizedPlain.Order.SourceRef != "PROJ-123" {
 		t.Fatalf("expected plain SourceRef preserved, got %q", sanitizedPlain.Order.SourceRef)
 	}
+
+	// Invalid WorkOrder.Kind strings must be scrubbed before archival.
+	badKindRec := activities.AuditRecord{
+		Timestamp: time.Date(2026, 12, 17, 12, 6, 0, 0, time.UTC),
+		Order: converge.WorkOrder{
+			RunID: "run-bad-kind",
+			Kind:  converge.WorkOrderKind("SSN-123-45-6789"),
+		},
+		Outcome: "ESCALATED",
+	}
+	sanitizedKind := SanitizeForWORM(badKindRec)
+	if sanitizedKind.Order.Kind != converge.WorkOrderKindUnspecified {
+		t.Fatalf("expected invalid Kind scrubbed to unspecified, got %q", sanitizedKind.Order.Kind)
+	}
+	var badKindBuf bytes.Buffer
+	if err := NewNDJSONArchiver(&badKindBuf).Archive(t.Context(), badKindRec); err != nil {
+		t.Fatalf("NDJSONArchiver.Archive(badKind) failed: %v", err)
+	}
+	if strings.Contains(badKindBuf.String(), "SSN-123-45-6789") {
+		t.Fatalf("NDJSON output leaked invalid Kind: %s", badKindBuf.String())
+	}
 }
 
 func TestVerifyLegacyProtoChainBackwardCompat(t *testing.T) {

@@ -10,6 +10,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,9 +153,26 @@ func runEvalReplay(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	token := strings.TrimSpace(os.Getenv("CONVERGE_SANDBOX_TOKEN"))
+	var httpClient *http.Client
+	if token != "" {
+		u, err := url.Parse(trimmedEndpoint)
+		if err != nil || (u.Scheme != "https" && !isLoopbackHost(u.Hostname())) {
+			printf(stderr, "invalid --sandbox-endpoint: refusing to send CONVERGE_SANDBOX_TOKEN over non-HTTPS non-loopback endpoint\n")
+			return 2
+		}
+		httpClient = &http.Client{
+			Timeout: 35 * time.Minute,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return errors.New("redirects disabled when bearer token is configured")
+			},
+		}
+	}
+
 	sb, err := sandbox.NewRemoteSandboxExecutor(sandbox.RemoteSandboxConfig{
 		Endpoint:    trimmedEndpoint,
-		BearerToken: os.Getenv("CONVERGE_SANDBOX_TOKEN"),
+		BearerToken: token,
+		HTTPClient:  httpClient,
 	})
 	if err != nil {
 		printf(stderr, "invalid --sandbox-endpoint: %v\n", err)
@@ -222,6 +242,15 @@ func runEvalReplay(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 func writeFileAtomic(outPath string, data []byte) error {

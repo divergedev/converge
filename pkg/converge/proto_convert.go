@@ -99,6 +99,8 @@ func WorkOrderKindToProto(k WorkOrderKind) convergev1.WorkOrderKind {
 // WorkOrderKindFromProto converts a protobuf WorkOrderKind into the domain WorkOrderKind.
 func WorkOrderKindFromProto(k convergev1.WorkOrderKind) WorkOrderKind {
 	switch k {
+	case convergev1.WorkOrderKind_WORK_ORDER_KIND_UNSPECIFIED:
+		return WorkOrderKindUnspecified
 	case convergev1.WorkOrderKind_WORK_ORDER_KIND_CVE_FIX:
 		return WorkOrderKindCVEFix
 	case convergev1.WorkOrderKind_WORK_ORDER_KIND_DEPENDENCY_FIX:
@@ -116,7 +118,7 @@ func WorkOrderKindFromProto(k convergev1.WorkOrderKind) WorkOrderKind {
 	case convergev1.WorkOrderKind_WORK_ORDER_KIND_FLAKE_QUARANTINE:
 		return WorkOrderKindFlakeQuarantine
 	default:
-		return WorkOrderKindUnspecified
+		return WorkOrderKind("unknown")
 	}
 }
 

@@ -825,4 +825,35 @@ func TestCLI_EvalReplay(t *testing.T) {
 			t.Fatalf("expected exit 0 without --fail-on-failure, got %d err=%q", code, errBuf.String())
 		}
 	})
+
+	t.Run("rejects non-loopback http with sandbox token", func(t *testing.T) {
+		t.Setenv("CONVERGE_SANDBOX_TOKEN", "secret-token")
+		var out, errBuf bytes.Buffer
+		code := run([]string{
+			"eval", "replay",
+			"--corpus", corpusPath,
+			"--sandbox-endpoint", "http://example.com:8080",
+		}, &out, &errBuf)
+		if code != 2 {
+			t.Fatalf("expected exit 2 for non-loopback http with token, got %d err=%q", code, errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "CONVERGE_SANDBOX_TOKEN") {
+			t.Fatalf("expected token transport error message, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("allows non-loopback http without sandbox token", func(t *testing.T) {
+		t.Setenv("CONVERGE_SANDBOX_TOKEN", "")
+		var out, errBuf bytes.Buffer
+		code := run([]string{
+			"eval", "replay",
+			"--corpus", corpusPath,
+			"--sandbox-endpoint", "http://example.com:8080",
+			"--timeout", "1ns",
+			"--limit", "1",
+		}, &out, &errBuf)
+		if code == 2 {
+			t.Fatalf("did not expect usage/transport error without token, got err=%q", errBuf.String())
+		}
+	})
 }
