@@ -544,6 +544,390 @@ func (x *HoldoutProvenance) GetBuiltAt() *timestamppb.Timestamp {
 	return nil
 }
 
+type HeaderExtraction struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	HeaderName      string                 `protobuf:"bytes,1,opt,name=header_name,json=headerName,proto3" json:"header_name,omitempty"`                   // closed: location | etag | x-request-id | x-correlation-id
+	LastPathSegment bool                   `protobuf:"varint,2,opt,name=last_path_segment,json=lastPathSegment,proto3" json:"last_path_segment,omitempty"` // REQUIRED true when header_name == "location"
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *HeaderExtraction) Reset() {
+	*x = HeaderExtraction{}
+	mi := &file_converge_v1_holdout_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HeaderExtraction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HeaderExtraction) ProtoMessage() {}
+
+func (x *HeaderExtraction) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_holdout_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HeaderExtraction.ProtoReflect.Descriptor instead.
+func (*HeaderExtraction) Descriptor() ([]byte, []int) {
+	return file_converge_v1_holdout_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *HeaderExtraction) GetHeaderName() string {
+	if x != nil {
+		return x.HeaderName
+	}
+	return ""
+}
+
+func (x *HeaderExtraction) GetLastPathSegment() bool {
+	if x != nil {
+		return x.LastPathSegment
+	}
+	return false
+}
+
+type VariableExtraction struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	VarName string                 `protobuf:"bytes,1,opt,name=var_name,json=varName,proto3" json:"var_name,omitempty"` // ^[a-z][a-z0-9_]{0,31}$
+	// Types that are valid to be assigned to Source:
+	//
+	//	*VariableExtraction_JsonPath
+	//	*VariableExtraction_Header
+	Source        isVariableExtraction_Source `protobuf_oneof:"source"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VariableExtraction) Reset() {
+	*x = VariableExtraction{}
+	mi := &file_converge_v1_holdout_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VariableExtraction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VariableExtraction) ProtoMessage() {}
+
+func (x *VariableExtraction) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_holdout_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VariableExtraction.ProtoReflect.Descriptor instead.
+func (*VariableExtraction) Descriptor() ([]byte, []int) {
+	return file_converge_v1_holdout_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *VariableExtraction) GetVarName() string {
+	if x != nil {
+		return x.VarName
+	}
+	return ""
+}
+
+func (x *VariableExtraction) GetSource() isVariableExtraction_Source {
+	if x != nil {
+		return x.Source
+	}
+	return nil
+}
+
+func (x *VariableExtraction) GetJsonPath() string {
+	if x != nil {
+		if x, ok := x.Source.(*VariableExtraction_JsonPath); ok {
+			return x.JsonPath
+		}
+	}
+	return ""
+}
+
+func (x *VariableExtraction) GetHeader() *HeaderExtraction {
+	if x != nil {
+		if x, ok := x.Source.(*VariableExtraction_Header); ok {
+			return x.Header
+		}
+	}
+	return nil
+}
+
+type isVariableExtraction_Source interface {
+	isVariableExtraction_Source()
+}
+
+type VariableExtraction_JsonPath struct {
+	JsonPath string `protobuf:"bytes,2,opt,name=json_path,json=jsonPath,proto3,oneof"` // ^\$(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[[0-9]{1,4}\]){1,16}$
+}
+
+type VariableExtraction_Header struct {
+	Header *HeaderExtraction `protobuf:"bytes,3,opt,name=header,proto3,oneof"`
+}
+
+func (*VariableExtraction_JsonPath) isVariableExtraction_Source() {}
+
+func (*VariableExtraction_Header) isVariableExtraction_Source() {}
+
+type HttpStep struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Method        HttpMethod             `protobuf:"varint,1,opt,name=method,proto3,enum=converge.v1.HttpMethod" json:"method,omitempty"`
+	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	Headers       []*HoldoutHeader       `protobuf:"bytes,3,rep,name=headers,proto3" json:"headers,omitempty"`
+	Body          []byte                 `protobuf:"bytes,4,opt,name=body,proto3" json:"body,omitempty"`
+	MaxLatency    *durationpb.Duration   `protobuf:"bytes,5,opt,name=max_latency,json=maxLatency,proto3" json:"max_latency,omitempty"`
+	Assertions    []*HoldoutAssertion    `protobuf:"bytes,6,rep,name=assertions,proto3" json:"assertions,omitempty"`
+	Extractions   []*VariableExtraction  `protobuf:"bytes,7,rep,name=extractions,proto3" json:"extractions,omitempty"` // max 4/step, 8/scenario
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HttpStep) Reset() {
+	*x = HttpStep{}
+	mi := &file_converge_v1_holdout_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HttpStep) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HttpStep) ProtoMessage() {}
+
+func (x *HttpStep) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_holdout_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HttpStep.ProtoReflect.Descriptor instead.
+func (*HttpStep) Descriptor() ([]byte, []int) {
+	return file_converge_v1_holdout_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *HttpStep) GetMethod() HttpMethod {
+	if x != nil {
+		return x.Method
+	}
+	return HttpMethod_HTTP_METHOD_UNSPECIFIED
+}
+
+func (x *HttpStep) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *HttpStep) GetHeaders() []*HoldoutHeader {
+	if x != nil {
+		return x.Headers
+	}
+	return nil
+}
+
+func (x *HttpStep) GetBody() []byte {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *HttpStep) GetMaxLatency() *durationpb.Duration {
+	if x != nil {
+		return x.MaxLatency
+	}
+	return nil
+}
+
+func (x *HttpStep) GetAssertions() []*HoldoutAssertion {
+	if x != nil {
+		return x.Assertions
+	}
+	return nil
+}
+
+func (x *HttpStep) GetExtractions() []*VariableExtraction {
+	if x != nil {
+		return x.Extractions
+	}
+	return nil
+}
+
+type WaitConditionStep struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Poll          *HttpStep              `protobuf:"bytes,1,opt,name=poll,proto3" json:"poll,omitempty"`         // GET or HEAD only; <= 4 extractions
+	Interval      *durationpb.Duration   `protobuf:"bytes,2,opt,name=interval,proto3" json:"interval,omitempty"` // [1s..15s]
+	Timeout       *durationpb.Duration   `protobuf:"bytes,3,opt,name=timeout,proto3" json:"timeout,omitempty"`   // [5s..120s]
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WaitConditionStep) Reset() {
+	*x = WaitConditionStep{}
+	mi := &file_converge_v1_holdout_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WaitConditionStep) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WaitConditionStep) ProtoMessage() {}
+
+func (x *WaitConditionStep) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_holdout_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WaitConditionStep.ProtoReflect.Descriptor instead.
+func (*WaitConditionStep) Descriptor() ([]byte, []int) {
+	return file_converge_v1_holdout_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *WaitConditionStep) GetPoll() *HttpStep {
+	if x != nil {
+		return x.Poll
+	}
+	return nil
+}
+
+func (x *WaitConditionStep) GetInterval() *durationpb.Duration {
+	if x != nil {
+		return x.Interval
+	}
+	return nil
+}
+
+func (x *WaitConditionStep) GetTimeout() *durationpb.Duration {
+	if x != nil {
+		return x.Timeout
+	}
+	return nil
+}
+
+type HoldoutStep struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"` // ^[a-z0-9][a-z0-9._-]{1,62}$
+	// Types that are valid to be assigned to Kind:
+	//
+	//	*HoldoutStep_Http
+	//	*HoldoutStep_WaitCondition
+	Kind          isHoldoutStep_Kind `protobuf_oneof:"kind"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HoldoutStep) Reset() {
+	*x = HoldoutStep{}
+	mi := &file_converge_v1_holdout_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HoldoutStep) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HoldoutStep) ProtoMessage() {}
+
+func (x *HoldoutStep) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_holdout_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HoldoutStep.ProtoReflect.Descriptor instead.
+func (*HoldoutStep) Descriptor() ([]byte, []int) {
+	return file_converge_v1_holdout_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *HoldoutStep) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *HoldoutStep) GetKind() isHoldoutStep_Kind {
+	if x != nil {
+		return x.Kind
+	}
+	return nil
+}
+
+func (x *HoldoutStep) GetHttp() *HttpStep {
+	if x != nil {
+		if x, ok := x.Kind.(*HoldoutStep_Http); ok {
+			return x.Http
+		}
+	}
+	return nil
+}
+
+func (x *HoldoutStep) GetWaitCondition() *WaitConditionStep {
+	if x != nil {
+		if x, ok := x.Kind.(*HoldoutStep_WaitCondition); ok {
+			return x.WaitCondition
+		}
+	}
+	return nil
+}
+
+type isHoldoutStep_Kind interface {
+	isHoldoutStep_Kind()
+}
+
+type HoldoutStep_Http struct {
+	Http *HttpStep `protobuf:"bytes,2,opt,name=http,proto3,oneof"`
+}
+
+type HoldoutStep_WaitCondition struct {
+	WaitCondition *WaitConditionStep `protobuf:"bytes,3,opt,name=wait_condition,json=waitCondition,proto3,oneof"`
+}
+
+func (*HoldoutStep_Http) isHoldoutStep_Kind() {}
+
+func (*HoldoutStep_WaitCondition) isHoldoutStep_Kind() {}
+
 type HoldoutScenario struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -555,13 +939,14 @@ type HoldoutScenario struct {
 	MaxLatency    *durationpb.Duration   `protobuf:"bytes,7,opt,name=max_latency,json=maxLatency,proto3" json:"max_latency,omitempty"`
 	AuthProfile   AuthProfile            `protobuf:"varint,8,opt,name=auth_profile,json=authProfile,proto3,enum=converge.v1.AuthProfile" json:"auth_profile,omitempty"`
 	Assertions    []*HoldoutAssertion    `protobuf:"bytes,9,rep,name=assertions,proto3" json:"assertions,omitempty"`
+	Steps         []*HoldoutStep         `protobuf:"bytes,10,rep,name=steps,proto3" json:"steps,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HoldoutScenario) Reset() {
 	*x = HoldoutScenario{}
-	mi := &file_converge_v1_holdout_proto_msgTypes[5]
+	mi := &file_converge_v1_holdout_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -573,7 +958,7 @@ func (x *HoldoutScenario) String() string {
 func (*HoldoutScenario) ProtoMessage() {}
 
 func (x *HoldoutScenario) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_holdout_proto_msgTypes[5]
+	mi := &file_converge_v1_holdout_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -586,7 +971,7 @@ func (x *HoldoutScenario) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HoldoutScenario.ProtoReflect.Descriptor instead.
 func (*HoldoutScenario) Descriptor() ([]byte, []int) {
-	return file_converge_v1_holdout_proto_rawDescGZIP(), []int{5}
+	return file_converge_v1_holdout_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *HoldoutScenario) GetId() string {
@@ -652,6 +1037,13 @@ func (x *HoldoutScenario) GetAssertions() []*HoldoutAssertion {
 	return nil
 }
 
+func (x *HoldoutScenario) GetSteps() []*HoldoutStep {
+	if x != nil {
+		return x.Steps
+	}
+	return nil
+}
+
 type HoldoutBundle struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SchemaVersion uint32                 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
@@ -667,7 +1059,7 @@ type HoldoutBundle struct {
 
 func (x *HoldoutBundle) Reset() {
 	*x = HoldoutBundle{}
-	mi := &file_converge_v1_holdout_proto_msgTypes[6]
+	mi := &file_converge_v1_holdout_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -679,7 +1071,7 @@ func (x *HoldoutBundle) String() string {
 func (*HoldoutBundle) ProtoMessage() {}
 
 func (x *HoldoutBundle) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_holdout_proto_msgTypes[6]
+	mi := &file_converge_v1_holdout_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -692,7 +1084,7 @@ func (x *HoldoutBundle) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HoldoutBundle.ProtoReflect.Descriptor instead.
 func (*HoldoutBundle) Descriptor() ([]byte, []int) {
-	return file_converge_v1_holdout_proto_rawDescGZIP(), []int{6}
+	return file_converge_v1_holdout_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *HoldoutBundle) GetSchemaVersion() uint32 {
@@ -756,7 +1148,7 @@ type PinnedHoldoutRef struct {
 
 func (x *PinnedHoldoutRef) Reset() {
 	*x = PinnedHoldoutRef{}
-	mi := &file_converge_v1_holdout_proto_msgTypes[7]
+	mi := &file_converge_v1_holdout_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -768,7 +1160,7 @@ func (x *PinnedHoldoutRef) String() string {
 func (*PinnedHoldoutRef) ProtoMessage() {}
 
 func (x *PinnedHoldoutRef) ProtoReflect() protoreflect.Message {
-	mi := &file_converge_v1_holdout_proto_msgTypes[7]
+	mi := &file_converge_v1_holdout_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -781,7 +1173,7 @@ func (x *PinnedHoldoutRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PinnedHoldoutRef.ProtoReflect.Descriptor instead.
 func (*PinnedHoldoutRef) Descriptor() ([]byte, []int) {
-	return file_converge_v1_holdout_proto_rawDescGZIP(), []int{7}
+	return file_converge_v1_holdout_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *PinnedHoldoutRef) GetBundleRef() string {
@@ -843,7 +1235,36 @@ const file_converge_v1_holdout_proto_rawDesc = "" +
 	"commit_sha\x18\x03 \x01(\tR\tcommitSha\x12\x10\n" +
 	"\x03ref\x18\x04 \x01(\tR\x03ref\x12\x15\n" +
 	"\x06mr_iid\x18\x05 \x01(\tR\x05mrIid\x125\n" +
-	"\bbuilt_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\abuiltAt\"\x8b\x03\n" +
+	"\bbuilt_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\abuiltAt\"_\n" +
+	"\x10HeaderExtraction\x12\x1f\n" +
+	"\vheader_name\x18\x01 \x01(\tR\n" +
+	"headerName\x12*\n" +
+	"\x11last_path_segment\x18\x02 \x01(\bR\x0flastPathSegment\"\x91\x01\n" +
+	"\x12VariableExtraction\x12\x19\n" +
+	"\bvar_name\x18\x01 \x01(\tR\avarName\x12\x1d\n" +
+	"\tjson_path\x18\x02 \x01(\tH\x00R\bjsonPath\x127\n" +
+	"\x06header\x18\x03 \x01(\v2\x1d.converge.v1.HeaderExtractionH\x00R\x06headerB\b\n" +
+	"\x06source\"\xd7\x02\n" +
+	"\bHttpStep\x12/\n" +
+	"\x06method\x18\x01 \x01(\x0e2\x17.converge.v1.HttpMethodR\x06method\x12\x12\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x124\n" +
+	"\aheaders\x18\x03 \x03(\v2\x1a.converge.v1.HoldoutHeaderR\aheaders\x12\x12\n" +
+	"\x04body\x18\x04 \x01(\fR\x04body\x12:\n" +
+	"\vmax_latency\x18\x05 \x01(\v2\x19.google.protobuf.DurationR\n" +
+	"maxLatency\x12=\n" +
+	"\n" +
+	"assertions\x18\x06 \x03(\v2\x1d.converge.v1.HoldoutAssertionR\n" +
+	"assertions\x12A\n" +
+	"\vextractions\x18\a \x03(\v2\x1f.converge.v1.VariableExtractionR\vextractions\"\xaa\x01\n" +
+	"\x11WaitConditionStep\x12)\n" +
+	"\x04poll\x18\x01 \x01(\v2\x15.converge.v1.HttpStepR\x04poll\x125\n" +
+	"\binterval\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\binterval\x123\n" +
+	"\atimeout\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\atimeout\"\xa1\x01\n" +
+	"\vHoldoutStep\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12+\n" +
+	"\x04http\x18\x02 \x01(\v2\x15.converge.v1.HttpStepH\x00R\x04http\x12G\n" +
+	"\x0ewait_condition\x18\x03 \x01(\v2\x1e.converge.v1.WaitConditionStepH\x00R\rwaitConditionB\x06\n" +
+	"\x04kindJ\x04\b\x04\x10\x05\"\xbb\x03\n" +
 	"\x0fHoldoutScenario\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\frepo_pattern\x18\x02 \x01(\tR\vrepoPattern\x12/\n" +
@@ -856,7 +1277,9 @@ const file_converge_v1_holdout_proto_rawDesc = "" +
 	"\fauth_profile\x18\b \x01(\x0e2\x18.converge.v1.AuthProfileR\vauthProfile\x12=\n" +
 	"\n" +
 	"assertions\x18\t \x03(\v2\x1d.converge.v1.HoldoutAssertionR\n" +
-	"assertions\"\xb9\x02\n" +
+	"assertions\x12.\n" +
+	"\x05steps\x18\n" +
+	" \x03(\v2\x18.converge.v1.HoldoutStepR\x05steps\"\xb9\x02\n" +
 	"\rHoldoutBundle\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x14\n" +
 	"\x05suite\x18\x02 \x01(\tR\x05suite\x12\x16\n" +
@@ -907,7 +1330,7 @@ func file_converge_v1_holdout_proto_rawDescGZIP() []byte {
 }
 
 var file_converge_v1_holdout_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_converge_v1_holdout_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_converge_v1_holdout_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_converge_v1_holdout_proto_goTypes = []any{
 	(TargetMode)(0),               // 0: converge.v1.TargetMode
 	(HttpMethod)(0),               // 1: converge.v1.HttpMethod
@@ -917,28 +1340,45 @@ var file_converge_v1_holdout_proto_goTypes = []any{
 	(*HoldoutHeader)(nil),         // 5: converge.v1.HoldoutHeader
 	(*HoldoutAssertion)(nil),      // 6: converge.v1.HoldoutAssertion
 	(*HoldoutProvenance)(nil),     // 7: converge.v1.HoldoutProvenance
-	(*HoldoutScenario)(nil),       // 8: converge.v1.HoldoutScenario
-	(*HoldoutBundle)(nil),         // 9: converge.v1.HoldoutBundle
-	(*PinnedHoldoutRef)(nil),      // 10: converge.v1.PinnedHoldoutRef
-	(*timestamppb.Timestamp)(nil), // 11: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),   // 12: google.protobuf.Duration
+	(*HeaderExtraction)(nil),      // 8: converge.v1.HeaderExtraction
+	(*VariableExtraction)(nil),    // 9: converge.v1.VariableExtraction
+	(*HttpStep)(nil),              // 10: converge.v1.HttpStep
+	(*WaitConditionStep)(nil),     // 11: converge.v1.WaitConditionStep
+	(*HoldoutStep)(nil),           // 12: converge.v1.HoldoutStep
+	(*HoldoutScenario)(nil),       // 13: converge.v1.HoldoutScenario
+	(*HoldoutBundle)(nil),         // 14: converge.v1.HoldoutBundle
+	(*PinnedHoldoutRef)(nil),      // 15: converge.v1.PinnedHoldoutRef
+	(*timestamppb.Timestamp)(nil), // 16: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),   // 17: google.protobuf.Duration
 }
 var file_converge_v1_holdout_proto_depIdxs = []int32{
 	4,  // 0: converge.v1.SignedHoldoutEnvelope.signatures:type_name -> converge.v1.EnvelopeSignature
-	11, // 1: converge.v1.HoldoutProvenance.built_at:type_name -> google.protobuf.Timestamp
-	1,  // 2: converge.v1.HoldoutScenario.method:type_name -> converge.v1.HttpMethod
-	5,  // 3: converge.v1.HoldoutScenario.headers:type_name -> converge.v1.HoldoutHeader
-	12, // 4: converge.v1.HoldoutScenario.max_latency:type_name -> google.protobuf.Duration
-	2,  // 5: converge.v1.HoldoutScenario.auth_profile:type_name -> converge.v1.AuthProfile
-	6,  // 6: converge.v1.HoldoutScenario.assertions:type_name -> converge.v1.HoldoutAssertion
-	0,  // 7: converge.v1.HoldoutBundle.target_mode:type_name -> converge.v1.TargetMode
-	8,  // 8: converge.v1.HoldoutBundle.scenarios:type_name -> converge.v1.HoldoutScenario
-	7,  // 9: converge.v1.HoldoutBundle.provenance:type_name -> converge.v1.HoldoutProvenance
-	10, // [10:10] is the sub-list for method output_type
-	10, // [10:10] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	16, // 1: converge.v1.HoldoutProvenance.built_at:type_name -> google.protobuf.Timestamp
+	8,  // 2: converge.v1.VariableExtraction.header:type_name -> converge.v1.HeaderExtraction
+	1,  // 3: converge.v1.HttpStep.method:type_name -> converge.v1.HttpMethod
+	5,  // 4: converge.v1.HttpStep.headers:type_name -> converge.v1.HoldoutHeader
+	17, // 5: converge.v1.HttpStep.max_latency:type_name -> google.protobuf.Duration
+	6,  // 6: converge.v1.HttpStep.assertions:type_name -> converge.v1.HoldoutAssertion
+	9,  // 7: converge.v1.HttpStep.extractions:type_name -> converge.v1.VariableExtraction
+	10, // 8: converge.v1.WaitConditionStep.poll:type_name -> converge.v1.HttpStep
+	17, // 9: converge.v1.WaitConditionStep.interval:type_name -> google.protobuf.Duration
+	17, // 10: converge.v1.WaitConditionStep.timeout:type_name -> google.protobuf.Duration
+	10, // 11: converge.v1.HoldoutStep.http:type_name -> converge.v1.HttpStep
+	11, // 12: converge.v1.HoldoutStep.wait_condition:type_name -> converge.v1.WaitConditionStep
+	1,  // 13: converge.v1.HoldoutScenario.method:type_name -> converge.v1.HttpMethod
+	5,  // 14: converge.v1.HoldoutScenario.headers:type_name -> converge.v1.HoldoutHeader
+	17, // 15: converge.v1.HoldoutScenario.max_latency:type_name -> google.protobuf.Duration
+	2,  // 16: converge.v1.HoldoutScenario.auth_profile:type_name -> converge.v1.AuthProfile
+	6,  // 17: converge.v1.HoldoutScenario.assertions:type_name -> converge.v1.HoldoutAssertion
+	12, // 18: converge.v1.HoldoutScenario.steps:type_name -> converge.v1.HoldoutStep
+	0,  // 19: converge.v1.HoldoutBundle.target_mode:type_name -> converge.v1.TargetMode
+	13, // 20: converge.v1.HoldoutBundle.scenarios:type_name -> converge.v1.HoldoutScenario
+	7,  // 21: converge.v1.HoldoutBundle.provenance:type_name -> converge.v1.HoldoutProvenance
+	22, // [22:22] is the sub-list for method output_type
+	22, // [22:22] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_converge_v1_holdout_proto_init() }
@@ -951,13 +1391,21 @@ func file_converge_v1_holdout_proto_init() {
 		(*HoldoutAssertion_RequireSubstring)(nil),
 		(*HoldoutAssertion_ForbidSubstring)(nil),
 	}
+	file_converge_v1_holdout_proto_msgTypes[6].OneofWrappers = []any{
+		(*VariableExtraction_JsonPath)(nil),
+		(*VariableExtraction_Header)(nil),
+	}
+	file_converge_v1_holdout_proto_msgTypes[9].OneofWrappers = []any{
+		(*HoldoutStep_Http)(nil),
+		(*HoldoutStep_WaitCondition)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_converge_v1_holdout_proto_rawDesc), len(file_converge_v1_holdout_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   8,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

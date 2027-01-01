@@ -111,6 +111,12 @@ type HoldoutVerifier interface {
 	VerifyHoldout(ctx context.Context, req EvaluateHoldoutRequest) (EvaluateHoldoutResult, error)
 }
 
+// HoldoutProgressVerifier is an optional extension to HoldoutVerifier that accepts a
+// progress callback wired to activity.RecordHeartbeat during multi-step holdout runs.
+type HoldoutProgressVerifier interface {
+	VerifyHoldoutWithProgress(ctx context.Context, req EvaluateHoldoutRequest, onProgress func(detail string)) (EvaluateHoldoutResult, error)
+}
+
 // PreviewProvisioner manages ephemeral preview environments for post-preview holdout
 // verification and tears them down once verification finishes.
 type PreviewProvisioner interface {
@@ -121,10 +127,35 @@ type PreviewProvisioner interface {
 // EnsurePreviewRequest describes the candidate change for ephemeral preview provisioning.
 type EnsurePreviewRequest struct {
 	RunID     string `json:"runId"`
+	Name      string `json:"name,omitempty"`
 	RepoPath  string `json:"repoPath"`
 	Branch    string `json:"branch"`
 	CommitSHA string `json:"commitSha,omitempty"`
 	ChangeID  string `json:"changeId,omitempty"`
+}
+
+// NormalizePreviewName derives a deterministic DNS-1123 preview name (<= 63 chars) from runID.
+func NormalizePreviewName(runID string) string {
+	raw := "factory-pg-" + strings.ToLower(strings.TrimSpace(runID))
+	var b strings.Builder
+	b.Grow(len(raw))
+	lastDash := false
+	for i := 0; i < len(raw) && b.Len() < 63; i++ {
+		c := raw[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if isAlnum {
+			b.WriteByte(c)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if len(out) > 63 {
+		out = strings.TrimRight(out[:63], "-")
+	}
+	return out
 }
 
 // EnsurePreviewResult identifies a provisioned preview environment and its routing header.
@@ -698,7 +729,19 @@ func (a *Activities) EvaluateHoldout(ctx context.Context, req EvaluateHoldoutReq
 		req.MaxFeedbackBytes = holdout.DefaultMaxSanitizedFeedbackBytes
 	}
 
-	res, err := a.HoldoutVerifier.VerifyHoldout(ctx, req)
+	var (
+		res EvaluateHoldoutResult
+		err error
+	)
+	if pv, ok := a.HoldoutVerifier.(HoldoutProgressVerifier); ok {
+		res, err = pv.VerifyHoldoutWithProgress(ctx, req, func(detail string) {
+			if activity.IsActivity(ctx) {
+				activity.RecordHeartbeat(ctx, detail)
+			}
+		})
+	} else {
+		res, err = a.HoldoutVerifier.VerifyHoldout(ctx, req)
+	}
 	if err != nil {
 		return EvaluateHoldoutResult{}, err
 	}

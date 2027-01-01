@@ -2828,38 +2828,63 @@ taskLoop:
 				proof.Results = append(proof.Results, ciProofs...)
 			}
 
+			postPreviewVer := workflow.DefaultVersion
 			if strings.TrimSpace(in.HoldoutBundleRef) != "" &&
 				strings.EqualFold(strings.TrimSpace(in.HoldoutStage), "post_preview") &&
-				!in.CodemodOnly &&
-				workflow.GetVersion(ctx, "repo-task-post-preview-holdout-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+				!in.CodemodOnly {
+				postPreviewVer = workflow.GetVersion(ctx, "repo-task-post-preview-holdout-v1", workflow.DefaultVersion, 2)
+			}
+			if postPreviewVer != workflow.DefaultVersion {
 				targetURL := strings.TrimSpace(in.HoldoutTargetURL)
 				if targetURL == "" {
 					targetURL = strings.TrimSpace(snap.PreviewURL)
 				}
 				previewEnv := strings.TrimSpace(in.HoldoutPreviewEnv)
 				provisionedPreviewName := ""
+				cleanupPreview := func() {
+					if provisionedPreviewName == "" {
+						return
+					}
+					cleanCtx, _ := workflow.NewDisconnectedContext(shortCtx)
+					_ = workflow.ExecuteActivity(cleanCtx, actRef.DeletePreview, provisionedPreviewName).Get(cleanCtx, nil)
+					provisionedPreviewName = ""
+				}
+				if postPreviewVer >= 2 {
+					defer cleanupPreview()
+				}
 				if previewEnv == "" &&
 					workflow.GetVersion(ctx, "repo-task-preview-provision-v1", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
-					provCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+					provOpts := workflow.ActivityOptions{
 						StartToCloseTimeout: 3 * time.Minute,
 						RetryPolicy: &temporal.RetryPolicy{
 							InitialInterval:    5 * time.Second,
 							BackoffCoefficient: 2.0,
 							MaximumAttempts:    2,
 						},
-					})
-					var provRes activities.EnsurePreviewResult
-					if err := workflow.ExecuteActivity(provCtx, actRef.EnsurePreview, activities.EnsurePreviewRequest{
+					}
+					provReq := activities.EnsurePreviewRequest{
 						RunID:     in.Order.RunID,
 						RepoPath:  in.RepoPath,
 						Branch:    workingBranch,
 						CommitSHA: snap.HeadSHA,
 						ChangeID:  snap.ChangeID,
-					}).Get(ctx, &provRes); err != nil {
+					}
+					if postPreviewVer >= 2 {
+						provOpts.HeartbeatTimeout = 30 * time.Second
+						provReq.Name = activities.NormalizePreviewName(in.Order.RunID)
+						provisionedPreviewName = provReq.Name
+					}
+					provCtx := workflow.WithActivityOptions(ctx, provOpts)
+					var provRes activities.EnsurePreviewResult
+					if err := workflow.ExecuteActivity(provCtx, actRef.EnsurePreview, provReq).Get(ctx, &provRes); err != nil {
 						return RepoTaskResult{}, err
 					}
-					if !provRes.Skipped {
-						provisionedPreviewName = strings.TrimSpace(provRes.Name)
+					if provRes.Skipped {
+						provisionedPreviewName = ""
+					} else {
+						if strings.TrimSpace(provRes.Name) != "" {
+							provisionedPreviewName = strings.TrimSpace(provRes.Name)
+						}
 						if strings.TrimSpace(provRes.PreviewEnvHeader) != "" {
 							previewEnv = strings.TrimSpace(provRes.PreviewEnvHeader)
 						}
@@ -2871,8 +2896,21 @@ taskLoop:
 						}
 					}
 				}
+				evalCtx := shortCtx
+				if postPreviewVer >= 2 {
+					evalCtx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+						StartToCloseTimeout: 8 * time.Minute,
+						HeartbeatTimeout:    45 * time.Second,
+						RetryPolicy: &temporal.RetryPolicy{
+							InitialInterval:    5 * time.Second,
+							BackoffCoefficient: 2.0,
+							MaximumInterval:    30 * time.Second,
+							MaximumAttempts:    2,
+						},
+					})
+				}
 				var holdoutRes activities.EvaluateHoldoutResult
-				holdoutErr := workflow.ExecuteActivity(shortCtx, actRef.EvaluateHoldout, activities.EvaluateHoldoutRequest{
+				holdoutErr := workflow.ExecuteActivity(evalCtx, actRef.EvaluateHoldout, activities.EvaluateHoldoutRequest{
 					RunID:               in.Order.RunID,
 					RepoPath:            in.RepoPath,
 					BaseSHA:             proof.BaseSHA,
@@ -2883,10 +2921,7 @@ taskLoop:
 					PreviewEnvHeader:    previewEnv,
 					MaxFeedbackBytes:    holdout.DefaultMaxSanitizedFeedbackBytes,
 				}).Get(ctx, &holdoutRes)
-				if provisionedPreviewName != "" {
-					cleanCtx, _ := workflow.NewDisconnectedContext(shortCtx)
-					_ = workflow.ExecuteActivity(cleanCtx, actRef.DeletePreview, provisionedPreviewName).Get(cleanCtx, nil)
-				}
+				cleanupPreview()
 				if holdoutErr != nil {
 					return RepoTaskResult{}, holdoutErr
 				}

@@ -118,7 +118,11 @@ func sanitizeResultForBuilder(ctx context.Context, extra dlp.Inspector, res Resu
 			continue
 		}
 		category := classifyOutcomeReason(so.Reason)
-		parts := []string{"- id=" + safeID, "result=fail", "category=" + category}
+		parts := []string{"- id=" + safeID, "result=fail"}
+		if so.FailedStep > 0 {
+			parts = append(parts, "step="+strconv.Itoa(so.FailedStep))
+		}
+		parts = append(parts, "category="+category)
 		gotStatus, expectedStatus, hasExpected := parseStatusCodes(so)
 		if gotStatus >= 100 && gotStatus <= 599 {
 			parts = append(parts, "status="+strconv.Itoa(gotStatus))
@@ -185,6 +189,14 @@ func classifyOutcomeReason(reason string) string {
 		return "request_error"
 	case strings.HasPrefix(r, "read response:"):
 		return "read_error"
+	case strings.HasPrefix(r, "wait_timeout"):
+		return "wait_timeout"
+	case strings.HasPrefix(r, "var_extract_failed"):
+		return "var_extract_failed"
+	case strings.HasPrefix(r, "var_invalid"):
+		return "var_invalid"
+	case strings.HasPrefix(r, "var_dlp_blocked"):
+		return "var_dlp_blocked"
 	case strings.HasPrefix(r, "build request:"):
 		return "build_error"
 	default:
