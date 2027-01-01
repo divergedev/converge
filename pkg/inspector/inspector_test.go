@@ -976,3 +976,50 @@ func TestLocalGitBranchPusher_ExternalBranchExpectedHeadCheck(t *testing.T) {
 		t.Fatalf("expected fast-forward push to succeed, got head=%q err=%v", newHead, err)
 	}
 }
+
+func TestPatchInspector_HardBlockedPatterns_ERRPolicyBeforePush(t *testing.T) {
+	patch := []byte("diff --git a/a/b/Model.tla b/a/b/Model.tla\nnew file mode 100644\n--- /dev/null\n+++ b/a/b/Model.tla\n@@ -0,0 +1 @@\n+---- MODULE Model ----\n")
+	sum := sha256.Sum256(patch)
+	digest := hex.EncodeToString(sum[:])
+
+	var pushed bool
+	insp := &PatchInspector{
+		Fetcher: stubFetcher{data: patch},
+		Pusher: funcPusher(func(context.Context, ApplyAndPushRequest) (string, error) {
+			pushed = true
+			return "deadbeef", nil
+		}),
+		HardBlockedPatterns: []string{"**/*.tla"},
+	}
+
+	_, err := insp.InspectAndPush(context.Background(), activities.DiffInspectAndPushRequest{
+		RunID:               "r-hb",
+		RepoPath:            "org/repo",
+		BaseSHA:             "base-1",
+		WorkingBranch:       "converge/r-hb",
+		PatchURI:            "mem://hb",
+		ExpectedPatchSHA256: digest,
+	})
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != "ERR_POLICY" || !appErr.NonRetryable() {
+		t.Fatalf("expected non-retryable ERR_POLICY from InspectAndPush, got %v", err)
+	}
+	if pushed {
+		t.Fatal("Pusher.ApplyAndPush must not run for hard-blocked patch")
+	}
+
+	_, cpErr := insp.ValidateCheckpoint(context.Background(), activities.ValidateCheckpointRequest{
+		RepoPath:       "org/repo",
+		CheckpointURI:  "mem://hb",
+		ExpectedSHA256: digest,
+	})
+	if !errors.As(cpErr, &appErr) || appErr.Type() != "ERR_POLICY" || !appErr.NonRetryable() {
+		t.Fatalf("expected non-retryable ERR_POLICY from ValidateCheckpoint, got %v", cpErr)
+	}
+}
+
+type funcPusher func(context.Context, ApplyAndPushRequest) (string, error)
+
+func (f funcPusher) ApplyAndPush(ctx context.Context, req ApplyAndPushRequest) (string, error) {
+	return f(ctx, req)
+}

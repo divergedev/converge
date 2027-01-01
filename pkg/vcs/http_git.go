@@ -24,6 +24,7 @@ import (
 	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/inspector"
 	"github.com/divergedev/converge/pkg/storage"
+	"go.temporal.io/sdk/temporal"
 )
 
 // ErrHumanCommitDetected indicates a remote branch moved beyond ExpectedHeadSHA.
@@ -217,10 +218,11 @@ type GitLabCommitPusher struct {
 	authorEmail       string
 	branchNormalizer  func(string) string
 	patchFetcher      inspector.PatchFetcher
-	extraProtected    []string
-	immutablePrefixes []string
-	diffRules         []converge.DiffContentRule
-	dlpInspector      dlp.Inspector
+	extraProtected      []string
+	immutablePrefixes   []string
+	hardBlockedPatterns []string
+	diffRules           []converge.DiffContentRule
+	dlpInspector        dlp.Inspector
 }
 
 var (
@@ -248,6 +250,15 @@ func (p *GitLabCommitPusher) WithPatchPolicy(extraProtected, immutablePrefixes [
 	return p
 }
 
+// WithHardBlockedPatterns configures doublestar glob patterns rejected with non-retryable
+// ERR_POLICY before pushing in ReplaceBranchWithLease.
+func (p *GitLabCommitPusher) WithHardBlockedPatterns(patterns []string) *GitLabCommitPusher {
+	if p != nil {
+		p.hardBlockedPatterns = append([]string(nil), patterns...)
+	}
+	return p
+}
+
 // NewGitLabCommitPusher constructs a pure-HTTP GitLab BranchPusher.
 func NewGitLabCommitPusher(cfg GitLabConfig) (*GitLabCommitPusher, error) {
 	prov, err := NewGitLabProvider(cfg)
@@ -270,23 +281,15 @@ func NewGitLabCommitPusher(cfg GitLabConfig) (*GitLabCommitPusher, error) {
 	}, nil
 }
 
-type gitlabCommitAction struct {
-	Action          string `json:"action"`
-	FilePath        string `json:"file_path"`
-	PreviousPath    string `json:"previous_path,omitempty"`
-	Content         string `json:"content,omitempty"`
-	ExecuteFileMode *bool  `json:"execute_filemode,omitempty"`
-}
-
-// ApplyAndPush parses req.Patch, fetches affected files at req.BaseSHA, and creates or
-// appends onto req.WorkingBranch via POST /api/v4/projects/:id/repository/commits.
+// ApplyAndPush parses req.Patch, commits in memory via go-git/v5, and pushes to
+// req.WorkingBranch using atomic Smart HTTP git-receive-pack CAS.
 func (p *GitLabCommitPusher) ApplyAndPush(ctx context.Context, req inspector.ApplyAndPushRequest) (string, error) {
 	sha, _, err := p.applyAndPush(ctx, req)
 	return sha, err
 }
 
-// ApplyAndPushCumulative applies req.ParentPatch + req.Patch onto req.BaseSHA, pushes to
-// req.WorkingBranch, and returns the synthesized cumulative unified diff relative to req.BaseSHA.
+// ApplyAndPushCumulative applies req.ParentPatch + req.Patch onto req.BaseSHA in memory,
+// pushes atomically via Smart HTTP git-receive-pack CAS, and returns the cumulative unified diff.
 func (p *GitLabCommitPusher) ApplyAndPushCumulative(ctx context.Context, req inspector.ApplyAndPushRequest) (string, []byte, error) {
 	return p.applyAndPush(ctx, req)
 }
@@ -301,133 +304,21 @@ func (p *GitLabCommitPusher) applyAndPush(ctx context.Context, req inspector.App
 	if repo == "" || branch == "" {
 		return "", nil, errors.New("repoPath and workingBranch are required")
 	}
-
-	exists, branchHeadSHA, err := p.branchExists(ctx, repo, branch)
-	if err != nil {
-		return "", nil, fmt.Errorf("check branch %s: %w", branch, err)
-	}
-	if exists && req.ReplaceBranch {
-		if strings.TrimSpace(req.ExpectedHeadSHA) == "" {
-			return "", nil, errors.New("expectedHeadSHA is required when ReplaceBranch is true")
-		}
-		if !strings.HasPrefix(branch, "converge/") && !strings.HasPrefix(branch, "factory/") {
-			return "", nil, fmt.Errorf("refusing to replace non-bot branch %q", branch)
-		}
-	}
-	if exists && strings.TrimSpace(req.ExpectedHeadSHA) != "" && branchHeadSHA != strings.TrimSpace(req.ExpectedHeadSHA) {
-		return "", nil, fmt.Errorf("%w: %w: got %s, expected %s", ErrHumanCommitDetected, inspector.ErrHumanPushConflict, branchHeadSHA, req.ExpectedHeadSHA)
-	}
-	baseRef := strings.TrimSpace(req.BaseSHA)
-	if !exists && baseRef == "" {
-		return "", nil, errors.New("baseSHA is required when creating a new working branch")
-	}
-	if baseRef == "" && exists {
-		baseRef = branchHeadSHA
-	}
-
-	var (
-		actions    []gitlabCommitAction
-		cumulative []byte
-		err2       error
-	)
-	if len(bytes.TrimSpace(req.ParentPatch)) > 0 {
-		actions, cumulative, err2 = buildComposedGitLabActions(ctx, p.fetchRawFile, repo, baseRef, req.ParentPatch, req.Patch)
-		if err2 != nil {
-			return "", nil, err2
-		}
-	} else {
-		filePatches, err := parseUnifiedDiff(req.Patch)
-		if err != nil {
-			return "", nil, fmt.Errorf("parse unified diff: %w", err)
-		}
-		if len(filePatches) == 0 {
-			return "", nil, errors.New("patch produced zero file actions")
-		}
-		actions = make([]gitlabCommitAction, 0, len(filePatches))
-		for _, fp := range filePatches {
-			switch {
-			case fp.oldPath == "" && fp.newPath != "":
-				content, err := applyHunks("", fp.hunks)
-				if err != nil {
-					return "", nil, fmt.Errorf("create %s: %w", fp.newPath, err)
-				}
-				actions = append(actions, gitlabCommitAction{
-					Action:          "create",
-					FilePath:        fp.newPath,
-					Content:         content,
-					ExecuteFileMode: fp.executeFileMode,
-				})
-			case fp.newPath == "" && fp.oldPath != "":
-				actions = append(actions, gitlabCommitAction{
-					Action:   "delete",
-					FilePath: fp.oldPath,
-				})
-			case fp.oldPath != "" && fp.newPath != "" && fp.oldPath != fp.newPath && len(fp.hunks) == 0:
-				actions = append(actions, gitlabCommitAction{
-					Action:          "move",
-					PreviousPath:    fp.oldPath,
-					FilePath:        fp.newPath,
-					ExecuteFileMode: fp.executeFileMode,
-				})
-			case fp.oldPath != "" && fp.newPath != "":
-				raw, err := p.fetchRawFile(ctx, repo, fp.oldPath, baseRef)
-				if err != nil {
-					return "", nil, fmt.Errorf("fetch base file %s@%s: %w", fp.oldPath, baseRef, err)
-				}
-				content, err := applyHunks(raw, fp.hunks)
-				if err != nil {
-					return "", nil, fmt.Errorf("apply patch to %s: %w", fp.newPath, err)
-				}
-				if fp.oldPath != fp.newPath {
-					actions = append(actions, gitlabCommitAction{
-						Action:          "move",
-						PreviousPath:    fp.oldPath,
-						FilePath:        fp.newPath,
-						Content:         content,
-						ExecuteFileMode: fp.executeFileMode,
-					})
-				} else {
-					actions = append(actions, gitlabCommitAction{
-						Action:          "update",
-						FilePath:        fp.newPath,
-						Content:         content,
-						ExecuteFileMode: fp.executeFileMode,
-					})
-				}
-			}
-		}
-	}
-
-	payload := map[string]interface{}{
-		"branch":         branch,
-		"commit_message": req.CommitTitle,
-		"author_name":    p.authorName,
-		"author_email":   p.authorEmail,
-		"actions":        actions,
-	}
-	if !exists {
-		payload["start_sha"] = baseRef
-	} else if req.ReplaceBranch {
-		payload["start_sha"] = baseRef
-		payload["force"] = true
-	}
-
-	endpoint := p.provider.projectAPI(repo, "/repository/commits")
-	var out struct {
-		ID string `json:"id"`
-	}
-	if err := doJSONRequest(ctx, p.provider.client, "gitlab", http.MethodPost, endpoint, p.provider.headers(), payload, &out); err != nil {
-		return "", nil, err
-	}
-	if strings.TrimSpace(out.ID) == "" {
-		return "", nil, errors.New("gitlab commit response missing id")
-	}
-	return out.ID, cumulative, nil
+	return p.pushAtomicCAS(ctx, atomicCASPushParams{
+		repoPath:        repo,
+		branch:          branch,
+		baseSHA:         req.BaseSHA,
+		expectedHeadSHA: req.ExpectedHeadSHA,
+		parentPatch:     req.ParentPatch,
+		patch:           req.Patch,
+		commitTitle:     req.CommitTitle,
+		replaceBranch:   req.ReplaceBranch,
+	})
 }
 
-// ReplaceBranchWithLease replaces an existing bot-owned branch tip via GitLab REST API
-// (zero git CLI, distroless-safe) guarded by expectedHeadSHA, SHA-256 verification, and
-// PatchInspector safety rules.
+// ReplaceBranchWithLease replaces an existing bot-owned branch tip via in-memory
+// Smart HTTP git-receive-pack atomic CAS guarded by expectedHeadSHA, SHA-256 verification,
+// HardBlockedPatterns, and PatchInspector safety rules.
 func (p *GitLabCommitPusher) ReplaceBranchWithLease(
 	ctx context.Context,
 	repoPath, branch, expectedHeadSHA, baseSHA string,
@@ -454,17 +345,6 @@ func (p *GitLabCommitPusher) ReplaceBranchWithLease(
 		return "", errors.New("patchURI is required")
 	}
 
-	exists, liveHeadSHA, err := p.branchExists(ctx, repo, normBranch)
-	if err != nil {
-		return "", fmt.Errorf("check branch %s: %w", normBranch, err)
-	}
-	if !exists {
-		return "", fmt.Errorf("bot branch %q does not exist", normBranch)
-	}
-	if liveHeadSHA != expected {
-		return "", fmt.Errorf("%w: got %s, expected %s", ErrHumanCommitDetected, liveHeadSHA, expected)
-	}
-
 	patch, err := p.patchFetcher.FetchPatch(ctx, strings.TrimSpace(patchURI), 10*1024*1024)
 	if err != nil {
 		return "", fmt.Errorf("fetch replacement patch: %w", err)
@@ -478,6 +358,13 @@ func (p *GitLabCommitPusher) ReplaceBranchWithLease(
 	files, err := inspector.ExtractChangedFilesStrict(patch)
 	if err != nil {
 		return "", fmt.Errorf("replacement patch rejected: %w", err)
+	}
+	if hardHits := inspector.CheckHardBlockedPaths(files, p.hardBlockedPatterns); len(hardHits) > 0 {
+		return "", temporal.NewNonRetryableApplicationError(
+			"replacement patch touches hard-blocked paths: "+strings.Join(hardHits, ", "),
+			"ERR_POLICY",
+			nil,
+		)
 	}
 	extra := append([]string(nil), p.extraProtected...)
 	for _, raw := range p.immutablePrefixes {
@@ -504,118 +391,16 @@ func (p *GitLabCommitPusher) ReplaceBranchWithLease(
 		return "", fmt.Errorf("replacement patch blocked by DLP policy: %d file(s)", len(dlpHits))
 	}
 
-	filePatches, err := parseUnifiedDiff(patch)
-	if err != nil {
-		return "", fmt.Errorf("parse replacement diff: %w", err)
-	}
-	if len(filePatches) == 0 {
-		return "", errors.New("replacement patch produced zero file actions")
-	}
-	actions := make([]gitlabCommitAction, 0, len(filePatches))
-	for _, fp := range filePatches {
-		switch {
-		case fp.oldPath == "" && fp.newPath != "":
-			content, err := applyHunks("", fp.hunks)
-			if err != nil {
-				return "", fmt.Errorf("create %s: %w", fp.newPath, err)
-			}
-			actions = append(actions, gitlabCommitAction{
-				Action:          "create",
-				FilePath:        fp.newPath,
-				Content:         content,
-				ExecuteFileMode: fp.executeFileMode,
-			})
-		case fp.newPath == "" && fp.oldPath != "":
-			actions = append(actions, gitlabCommitAction{Action: "delete", FilePath: fp.oldPath})
-		case fp.oldPath != "" && fp.newPath != "":
-			raw, err := p.fetchRawFile(ctx, repo, fp.oldPath, baseRef)
-			if err != nil {
-				return "", fmt.Errorf("fetch base file %s@%s: %w", fp.oldPath, baseRef, err)
-			}
-			content, err := applyHunks(raw, fp.hunks)
-			if err != nil {
-				return "", fmt.Errorf("apply replacement patch to %s: %w", fp.newPath, err)
-			}
-			action := "update"
-			prev := ""
-			if fp.oldPath != fp.newPath {
-				action = "move"
-				prev = fp.oldPath
-			}
-			actions = append(actions, gitlabCommitAction{
-				Action:          action,
-				FilePath:        fp.newPath,
-				PreviousPath:    prev,
-				Content:         content,
-				ExecuteFileMode: fp.executeFileMode,
-			})
-		}
-	}
-
-	payload := map[string]interface{}{
-		"branch":         normBranch,
-		"start_sha":      baseRef,
-		"force":          true,
-		"commit_message": "Promote archived candidate cell",
-		"author_name":    p.authorName,
-		"author_email":   p.authorEmail,
-		"actions":        actions,
-	}
-	endpoint := p.provider.projectAPI(repo, "/repository/commits")
-	var out struct {
-		ID string `json:"id"`
-	}
-	if err := doJSONRequest(ctx, p.provider.client, "gitlab", http.MethodPost, endpoint, p.provider.headers(), payload, &out); err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(out.ID) == "" {
-		return "", errors.New("gitlab commit response missing id")
-	}
-	return out.ID, nil
-}
-
-func (p *GitLabCommitPusher) branchExists(ctx context.Context, repo, branch string) (bool, string, error) {
-	endpoint := p.provider.projectAPI(repo, "/repository/branches/"+url.PathEscape(branch))
-	var out gitlabBranchResp
-	err := doJSONRequest(ctx, p.provider.client, "gitlab", http.MethodGet, endpoint, p.provider.headers(), nil, &out)
-	if err != nil {
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-			return false, "", nil
-		}
-		return false, "", err
-	}
-	return true, strings.TrimSpace(out.Commit.ID), nil
-}
-
-func (p *GitLabCommitPusher) fetchRawFile(ctx context.Context, repo, filePath, ref string) (string, error) {
-	endpoint := fmt.Sprintf("%s/api/v4/projects/%s/repository/files/%s/raw?ref=%s",
-		p.provider.baseURL,
-		url.PathEscape(repo),
-		url.PathEscape(filePath),
-		url.QueryEscape(ref),
-	)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return "", err
-	}
-	for k, v := range p.provider.headers() {
-		req.Header.Set(k, v)
-	}
-	resp, err := p.provider.client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", &APIError{Provider: "gitlab", StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(data))}
-	}
-	return string(data), nil
+	newSHA, _, err := p.pushAtomicCAS(ctx, atomicCASPushParams{
+		repoPath:        repo,
+		branch:          normBranch,
+		baseSHA:         baseRef,
+		expectedHeadSHA: expected,
+		patch:           patch,
+		commitTitle:     "Promote archived candidate cell",
+		replaceBranch:   true,
+	})
+	return newSHA, err
 }
 
 // GitHubCommitPusher implements inspector.BranchPusher via GitHub's Git Data REST v3 API
@@ -1493,55 +1278,6 @@ func composeFileStates(
 		return nil, fmt.Errorf("compose child patch: %w", err)
 	}
 	return st, nil
-}
-
-func buildComposedGitLabActions(
-	ctx context.Context,
-	fetchRaw func(ctx context.Context, repo, filePath, ref string) (string, error),
-	repo, baseRef string,
-	parentPatch, childPatch []byte,
-) ([]gitlabCommitAction, []byte, error) {
-	st, err := composeFileStates(ctx, fetchRaw, repo, baseRef, parentPatch, childPatch)
-	if err != nil {
-		return nil, nil, err
-	}
-	paths := st.sortedPaths()
-	actions := make([]gitlabCommitAction, 0, len(paths))
-	for _, p := range paths {
-		b := st.base[p]
-		f := st.final[p]
-		if !b.exists && !f.exists {
-			continue
-		}
-		if b.exists && f.exists && b.content == f.content && f.exec == nil {
-			continue
-		}
-		switch {
-		case !b.exists && f.exists:
-			actions = append(actions, gitlabCommitAction{
-				Action:          "create",
-				FilePath:        p,
-				Content:         f.content,
-				ExecuteFileMode: f.exec,
-			})
-		case b.exists && !f.exists:
-			actions = append(actions, gitlabCommitAction{
-				Action:   "delete",
-				FilePath: p,
-			})
-		default:
-			actions = append(actions, gitlabCommitAction{
-				Action:          "update",
-				FilePath:        p,
-				Content:         f.content,
-				ExecuteFileMode: f.exec,
-			})
-		}
-	}
-	if len(actions) == 0 {
-		return nil, nil, errors.New("composed patch produced zero file actions")
-	}
-	return actions, synthesizeCumulativeDiff(st), nil
 }
 
 func synthesizeCumulativeDiff(st *composedPatchState) []byte {

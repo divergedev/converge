@@ -273,7 +273,7 @@ func ExternalRepairChildWorkflow(ctx workflow.Context, in ExternalRepairInput) (
 		CommitTitle:         commitMsg,
 	}).Get(ctx, &inspect); err != nil {
 		var appErr *temporal.ApplicationError
-		if (errors.As(err, &appErr) && appErr.Type() == "HumanPushConflict") || errors.Is(err, inspector.ErrHumanPushConflict) {
+		if (errors.As(err, &appErr) && (appErr.Type() == "HumanPushConflict" || appErr.Type() == "ERR_HUMAN_COMMIT_CONFLICT")) || errors.Is(err, inspector.ErrHumanPushConflict) {
 			res.Outcome = "CONFLICT"
 			res.Reason = "human_push_conflict"
 			return res, nil

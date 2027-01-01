@@ -46,8 +46,9 @@ type DiffInspectAndPushRequest struct {
 	ParentPatchURI              string `json:"parentPatchUri,omitempty"`
 	ExpectedParentPatchSHA256   string `json:"expectedParentPatchSha256,omitempty"`
 	ReplaceBranch               bool   `json:"replaceBranch,omitempty"`
-	MetaURI                     string `json:"metaUri"`
-	CommitTitle                 string `json:"commitTitle"`
+	MetaURI                     string   `json:"metaUri"`
+	CommitTitle                 string   `json:"commitTitle"`
+	HardBlockedPatterns         []string `json:"hardBlockedPatterns,omitempty"`
 }
 
 // DiffInspectAndPushResult returns bounded verification facts (never raw patch bytes).

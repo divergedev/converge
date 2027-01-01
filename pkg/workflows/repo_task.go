@@ -73,6 +73,7 @@ type RepoTaskInput struct {
 	HoldoutStage                   string                    `json:"holdoutStage,omitempty"`
 	HoldoutTargetURL               string                    `json:"holdoutTargetUrl,omitempty"`
 	HoldoutPreviewEnv              string                    `json:"holdoutPreviewEnv,omitempty"`
+	HardBlockedPatterns            []string                  `json:"hardBlockedPatterns,omitempty"`
 }
 
 // RepoTaskResult captures the terminal outcome of RepoTaskWorkflow.
@@ -2500,6 +2501,7 @@ taskLoop:
 				ReplaceBranch:       snap.ChangeID != "" && snap.HeadSHA != "" && strings.TrimSpace(ws.BaseSHA) != strings.TrimSpace(snap.HeadSHA),
 				MetaURI:             sbRes.MetaURI,
 				CommitTitle:         in.Order.IntentSummary,
+				HardBlockedPatterns: in.HardBlockedPatterns,
 			}
 			if activeCheckpoint != nil {
 				inspectReq.ParentPatchURI = activeCheckpoint.URI

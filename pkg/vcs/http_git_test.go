@@ -11,16 +11,19 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/cgi"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/inspector"
+	"go.temporal.io/sdk/temporal"
 )
 
 func TestHTTPArchiveStagers_GitLabAndGitHub(t *testing.T) {
@@ -79,37 +82,61 @@ func TestHTTPArchiveStagers_GitLabAndGitHub(t *testing.T) {
 	}
 }
 
-func TestGitLabCommitPusher_RetryMoveExecAndNoNewline(t *testing.T) {
-	branchExists := false
-	var posted struct {
-		Branch   string               `json:"branch"`
-		StartSHA string               `json:"start_sha"`
-		Actions  []gitlabCommitAction `json:"actions"`
+func newSmartHTTPGitServer(t *testing.T, repoRel string, onReceivePack func(bareDir string)) (*httptest.Server, string, string) {
+	t.Helper()
+	execPathOut, err := exec.Command("git", "--exec-path").Output()
+	if err != nil {
+		t.Skipf("git --exec-path unavailable: %v", err)
+	}
+	backend := filepath.Join(strings.TrimSpace(string(execPathOut)), "git-http-backend")
+	if _, err := os.Stat(backend); err != nil {
+		t.Skipf("git-http-backend unavailable at %s: %v", backend, err)
 	}
 
+	root := t.TempDir()
+	bare := filepath.Join(root, filepath.FromSlash(repoRel)+".git")
+	work := filepath.Join(root, "seed")
+	if err := os.MkdirAll(filepath.Dir(bare), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, root, "init", "--bare", bare)
+	runTestGit(t, bare, "config", "http.receivepack", "true")
+	runTestGit(t, bare, "config", "uploadpack.allowReachableSHA1InWant", "true")
+	runTestGit(t, bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+	runTestGit(t, bare, "config", "receive.denyNonFastForwards", "false")
+	runTestGit(t, bare, "config", "receive.denyCurrentBranch", "ignore")
+
+	runTestGit(t, root, "clone", bare, work)
+	if err := os.WriteFile(filepath.Join(work, "hello.txt"), []byte("line1\nold\nline3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("move me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, work, "add", ".")
+	runTestGit(t, work, "commit", "-m", "initial")
+	baseSHA := strings.TrimSpace(runTestGit(t, work, "rev-parse", "HEAD"))
+	runTestGit(t, work, "push", "origin", "HEAD:refs/heads/main")
+
+	cgiHandler := &cgi.Handler{
+		Path: backend,
+		Env: []string{
+			"GIT_PROJECT_ROOT=" + root,
+			"GIT_HTTP_EXPORT_ALL=1",
+		},
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/branches/"):
-			if !branchExists {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"commit": map[string]string{"id": "head99"}})
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/files/hello.txt/raw"):
-			_, _ = w.Write([]byte("line1\nold\nline3"))
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/repository/commits"):
-			posted = struct {
-				Branch   string               `json:"branch"`
-				StartSHA string               `json:"start_sha"`
-				Actions  []gitlabCommitAction `json:"actions"`
-			}{}
-			_ = json.NewDecoder(r.Body).Decode(&posted)
-			_ = json.NewEncoder(w).Encode(map[string]string{"id": "commit-1"})
-		default:
-			http.NotFound(w, r)
+		if onReceivePack != nil && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack") {
+			onReceivePack(bare)
 		}
+		cgiHandler.ServeHTTP(w, r)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv, bare, baseSHA
+}
+
+func TestGitLabCommitPusher_RetryMoveExecAndNoNewline(t *testing.T) {
+	srv, bare, baseSHA := newSmartHTTPGitServer(t, "org/repo", nil)
 
 	pusher, err := NewGitLabCommitPusher(GitLabConfig{BaseURL: srv.URL, Token: "gl-tok"})
 	if err != nil {
@@ -140,64 +167,57 @@ func TestGitLabCommitPusher_RetryMoveExecAndNoNewline(t *testing.T) {
 
 	sha, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
 		RepoPath:      "org/repo",
-		BaseSHA:       "base1",
+		BaseSHA:       baseSHA,
 		WorkingBranch: "converge/r1",
 		Patch:         []byte(patch),
 		CommitTitle:   "fix: update",
 	})
-	if err != nil || sha != "commit-1" {
+	if err != nil || sha == "" {
 		t.Fatalf("got sha=%q err=%v", sha, err)
 	}
-	if posted.StartSHA != "base1" || len(posted.Actions) != 3 {
-		t.Fatalf("unexpected posted payload: %+v", posted)
+	if got := runTestGit(t, bare, "show", sha+":hello.txt"); got != "line1\nnew\nline3" {
+		t.Fatalf("expected updated hello.txt, got %q", got)
 	}
-	if posted.Actions[0].Content != "line1\nnew\nline3" {
-		t.Fatalf("expected no-newline preserved, got %q", posted.Actions[0].Content)
+	if got := runTestGit(t, bare, "ls-tree", sha, "run.sh"); !strings.HasPrefix(got, "100755 ") {
+		t.Fatalf("expected executable mode 100755 on run.sh, got %q", got)
 	}
-	if posted.Actions[1].ExecuteFileMode == nil || !*posted.Actions[1].ExecuteFileMode {
-		t.Fatalf("expected execute_filemode=true, got %+v", posted.Actions[1])
+	if got := runTestGit(t, bare, "ls-tree", sha, "a.txt"); got != "" {
+		t.Fatalf("expected moved source a.txt removed, got %q", got)
 	}
-	if posted.Actions[2].Action != "move" || posted.Actions[2].PreviousPath != "a.txt" {
-		t.Fatalf("expected pure move action, got %+v", posted.Actions[2])
+	if got := runTestGit(t, bare, "show", sha+":b.txt"); got != "move me" {
+		t.Fatalf("expected moved target b.txt content, got %q", got)
 	}
 
-	branchExists = true
-	if _, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
-		RepoPath:      "org/repo",
-		WorkingBranch: "converge/r1",
-		Patch:         []byte("diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n line1\n-old\n+retry\n line3\n"),
-		CommitTitle:   "fix: retry",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if posted.StartSHA != "" {
-		t.Fatalf("expected start_sha omitted on retry, got %q", posted.StartSHA)
+	// Follow-up atomic CAS push with matching ExpectedHeadSHA succeeds.
+	sha2, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:        "org/repo",
+		BaseSHA:         sha,
+		ExpectedHeadSHA: sha,
+		WorkingBranch:   "converge/r1",
+		Patch:           []byte("diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n line1\n-new\n+retry\n line3"),
+		CommitTitle:     "fix: retry",
+	})
+	if err != nil || sha2 == "" || sha2 == sha {
+		t.Fatalf("expected CAS update to succeed, got sha2=%q err=%v", sha2, err)
 	}
 }
 
 func TestGitLabCommitPusher_HumanCommitMismatchAndCustomAuthor(t *testing.T) {
-	var seenBranch, seenAuthorName, seenAuthorEmail string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/branches/"):
-			seenBranch = r.RequestURI
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"commit": map[string]string{"id": "human-moved-sha"}})
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/files/hello.txt/raw"):
-			_, _ = w.Write([]byte("old\n"))
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/repository/commits"):
-			var body struct {
-				AuthorName  string `json:"author_name"`
-				AuthorEmail string `json:"author_email"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			seenAuthorName = body.AuthorName
-			seenAuthorEmail = body.AuthorEmail
-			_ = json.NewEncoder(w).Encode(map[string]string{"id": "commit-2"})
-		default:
-			http.NotFound(w, r)
+	var raced atomic.Bool
+	srv, bare, baseSHA := newSmartHTTPGitServer(t, "org/repo", func(bareDir string) {
+		// Simulate a concurrent human commit landing between info/refs and POST /git-receive-pack.
+		if !raced.CompareAndSwap(true, false) {
+			return
 		}
-	}))
-	defer srv.Close()
+		tmp := t.TempDir()
+		runTestGit(t, tmp, "clone", bareDir, "race")
+		raceDir := filepath.Join(tmp, "race")
+		runTestGit(t, raceDir, "checkout", "custom/r1")
+		_ = os.WriteFile(filepath.Join(raceDir, "human.txt"), []byte("concurrent\n"), 0o644)
+		runTestGit(t, raceDir, "add", "human.txt")
+		runTestGit(t, raceDir, "commit", "-m", "human commit")
+		runTestGit(t, raceDir, "push", "origin", "HEAD:refs/heads/custom/r1")
+	})
 
 	pusher, err := NewGitLabCommitPusher(GitLabConfig{
 		BaseURL:     srv.URL,
@@ -212,32 +232,34 @@ func TestGitLabCommitPusher_HumanCommitMismatchAndCustomAuthor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	patch := []byte("diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-old\n+new\n")
-	if _, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
-		RepoPath:        "org/repo",
-		WorkingBranch:   "converge/r1",
-		ExpectedHeadSHA: "bot-sha-1",
-		Patch:           patch,
-		CommitTitle:     "fix: update",
-	}); !errors.Is(err, ErrHumanCommitDetected) {
-		t.Fatalf("expected ErrHumanCommitDetected, got %v", err)
+	patch := []byte("diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n line1\n-old\n+bot\n line3")
+	firstSHA, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:      "org/repo",
+		BaseSHA:       baseSHA,
+		WorkingBranch: "converge/r1",
+		Patch:         patch,
+		CommitTitle:   "fix: first",
+	})
+	if err != nil {
+		t.Fatalf("first push failed: %v", err)
 	}
-	if !strings.HasSuffix(seenBranch, "/custom%2Fr1") {
-		t.Fatalf("expected normalized branch path, got %q", seenBranch)
+	if got := runTestGit(t, bare, "log", "-1", "--format=%an <%ae>", firstSHA); got != "custom-bot <custom-bot@example.invalid>" {
+		t.Fatalf("expected custom author metadata, got %q", got)
 	}
 
-	sha, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
+	// Trigger race between info/refs and git-receive-pack; CAS must reject atomically.
+	raced.Store(true)
+	_, err = pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
 		RepoPath:        "org/repo",
+		BaseSHA:         firstSHA,
+		ExpectedHeadSHA: firstSHA,
 		WorkingBranch:   "converge/r1",
-		ExpectedHeadSHA: "human-moved-sha",
-		Patch:           patch,
-		CommitTitle:     "fix: update",
+		Patch:           []byte("diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n line1\n-bot\n+overwrite\n line3"),
+		CommitTitle:     "fix: race",
 	})
-	if err != nil || sha != "commit-2" {
-		t.Fatalf("expected matching ExpectedHeadSHA push to succeed, got sha=%q err=%v", sha, err)
-	}
-	if seenAuthorName != "custom-bot" || seenAuthorEmail != "custom-bot@example.invalid" {
-		t.Fatalf("expected custom author metadata, got %q <%q>", seenAuthorName, seenAuthorEmail)
+	var appErr *temporal.ApplicationError
+	if !errors.Is(err, ErrHumanCommitDetected) || !errors.Is(err, inspector.ErrHumanPushConflict) || !errors.As(err, &appErr) || appErr.Type() != "ERR_HUMAN_COMMIT_CONFLICT" || !appErr.NonRetryable() {
+		t.Fatalf("expected non-retryable ERR_HUMAN_COMMIT_CONFLICT wrapping ErrHumanCommitDetected, got %v", err)
 	}
 }
 
@@ -320,34 +342,31 @@ func TestGitHubCommitPusher_CreatesAndUpdatesBranchViaGitDataAPI(t *testing.T) {
 }
 
 func TestGitLabCommitPusher_ReplaceBranchAndCumulativeComposition(t *testing.T) {
-	var seenPayload map[string]interface{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/branches/"):
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"commit": map[string]string{"id": "bot-head-1"}})
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/files/"):
-			_, _ = w.Write([]byte("line1\n"))
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/repository/commits"):
-			_ = json.NewDecoder(r.Body).Decode(&seenPayload)
-			_ = json.NewEncoder(w).Encode(map[string]string{"id": "replaced-sha-2"})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
+	srv, bare, baseSHA := newSmartHTTPGitServer(t, "org/repo", nil)
 
 	pusher, err := NewGitLabCommitPusher(GitLabConfig{BaseURL: srv.URL, Token: "tok"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	parentPatch := []byte("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-line1\n+line1-parent\n")
+	parentPatch := []byte("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-move me\n+line1-parent\n")
 	childPatch := []byte("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-line1-parent\n+line1-fork\n")
+
+	botHead, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:      "org/repo",
+		BaseSHA:       baseSHA,
+		WorkingBranch: "converge/r1",
+		Patch:         parentPatch,
+		CommitTitle:   "parent",
+	})
+	if err != nil {
+		t.Fatalf("seed bot branch failed: %v", err)
+	}
 
 	// Reject stale head on ReplaceBranch.
 	if _, _, err := pusher.ApplyAndPushCumulative(t.Context(), inspector.ApplyAndPushRequest{
 		RepoPath:        "org/repo",
-		BaseSHA:         "base-1",
-		ExpectedHeadSHA: "wrong-head",
+		BaseSHA:         baseSHA,
+		ExpectedHeadSHA: strings.Repeat("0", 40),
 		WorkingBranch:   "converge/r1",
 		ParentPatch:     parentPatch,
 		Patch:           childPatch,
@@ -360,8 +379,8 @@ func TestGitLabCommitPusher_ReplaceBranchAndCumulativeComposition(t *testing.T) 
 	// Reject non-bot branch on ReplaceBranch.
 	if _, _, err := pusher.ApplyAndPushCumulative(t.Context(), inspector.ApplyAndPushRequest{
 		RepoPath:        "org/repo",
-		BaseSHA:         "base-1",
-		ExpectedHeadSHA: "bot-head-1",
+		BaseSHA:         baseSHA,
+		ExpectedHeadSHA: botHead,
 		WorkingBranch:   "main",
 		ParentPatch:     parentPatch,
 		Patch:           childPatch,
@@ -373,22 +392,22 @@ func TestGitLabCommitPusher_ReplaceBranchAndCumulativeComposition(t *testing.T) 
 
 	sha, cumDiff, err := pusher.ApplyAndPushCumulative(t.Context(), inspector.ApplyAndPushRequest{
 		RepoPath:        "org/repo",
-		BaseSHA:         "base-1",
-		ExpectedHeadSHA: "bot-head-1",
+		BaseSHA:         baseSHA,
+		ExpectedHeadSHA: botHead,
 		WorkingBranch:   "converge/r1",
 		ParentPatch:     parentPatch,
 		Patch:           childPatch,
 		ReplaceBranch:   true,
 		CommitTitle:     "fork",
 	})
-	if err != nil || sha != "replaced-sha-2" {
+	if err != nil || sha == "" || sha == botHead {
 		t.Fatalf("got sha=%q err=%v", sha, err)
 	}
-	if seenPayload["start_sha"] != "base-1" || seenPayload["force"] != true {
-		t.Fatalf("expected start_sha=base-1 and force=true, got %#v", seenPayload)
+	if got := runTestGit(t, bare, "show", sha+":a.txt"); got != "line1-fork" {
+		t.Fatalf("expected replaced a.txt content, got %q", got)
 	}
-	if !strings.Contains(string(cumDiff), "+line1-fork") || !strings.Contains(string(cumDiff), "-line1") {
-		t.Fatalf("expected cumulative diff from base-1 to fork, got %q", string(cumDiff))
+	if !strings.Contains(string(cumDiff), "+line1-fork") || !strings.Contains(string(cumDiff), "-move me") {
+		t.Fatalf("expected cumulative diff from baseSHA to fork, got %q", string(cumDiff))
 	}
 }
 
@@ -500,27 +519,10 @@ func (f staticPatchFetcher) FetchPatch(_ context.Context, uri string, _ int64) (
 }
 
 func TestGitLabCommitPusher_ReplaceBranchWithLease(t *testing.T) {
-	goodPatch := []byte("diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-old\n+new\n")
+	srv, bare, baseSHA := newSmartHTTPGitServer(t, "grp/svc", nil)
+	goodPatch := []byte("diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n line1\n-old\n+new\n line3")
 	sum := sha256.Sum256(goodPatch)
 	goodDigest := hex.EncodeToString(sum[:])
-
-	var gotPayload map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/branches/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"commit": map[string]any{"id": "head-live"},
-			})
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repository/files/"):
-			_, _ = w.Write([]byte("old\n"))
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/repository/commits"):
-			_ = json.NewDecoder(r.Body).Decode(&gotPayload)
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "head-replaced"})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
 
 	pusher, err := NewGitLabCommitPusher(GitLabConfig{BaseURL: srv.URL, Token: "tok"})
 	if err != nil {
@@ -530,24 +532,37 @@ func TestGitLabCommitPusher_ReplaceBranchWithLease(t *testing.T) {
 		data: map[string][]byte{"gs://bkt/p1.diff": goodPatch},
 	})
 
-	newSHA, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", "head-live", "base-1", "gs://bkt/p1.diff", goodDigest)
-	if err != nil || newSHA != "head-replaced" {
-		t.Fatalf("ReplaceBranchWithLease = (%q, %v), want (head-replaced, nil)", newSHA, err)
-	}
-	if gotPayload["start_sha"] != "base-1" || gotPayload["force"] != true {
-		t.Fatalf("expected start_sha=base-1 and force=true, got %+v", gotPayload)
+	liveHead, err := pusher.ApplyAndPush(t.Context(), inspector.ApplyAndPushRequest{
+		RepoPath:      "grp/svc",
+		BaseSHA:       baseSHA,
+		WorkingBranch: "factory/run-1",
+		Patch:         []byte("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-move me\n+first\n"),
+		CommitTitle:   "seed",
+	})
+	if err != nil {
+		t.Fatalf("seed branch failed: %v", err)
 	}
 
-	// Stale expectedHeadSHA fails closed.
-	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", "head-stale", "base-1", "gs://bkt/p1.diff", goodDigest); !errors.Is(err, ErrHumanCommitDetected) {
-		t.Fatalf("expected ErrHumanCommitDetected on stale head, got %v", err)
+	newSHA, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", liveHead, baseSHA, "gs://bkt/p1.diff", goodDigest)
+	if err != nil || newSHA == "" || newSHA == liveHead {
+		t.Fatalf("ReplaceBranchWithLease = (%q, %v), want new SHA", newSHA, err)
+	}
+	if got := runTestGit(t, bare, "show", newSHA+":hello.txt"); got != "line1\nnew\nline3" {
+		t.Fatalf("expected replaced hello.txt, got %q", got)
+	}
+
+	// Stale expectedHeadSHA fails closed with non-retryable ERR_HUMAN_COMMIT_CONFLICT.
+	_, err = pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", strings.Repeat("0", 40), baseSHA, "gs://bkt/p1.diff", goodDigest)
+	var appErr *temporal.ApplicationError
+	if !errors.Is(err, ErrHumanCommitDetected) || !errors.As(err, &appErr) || appErr.Type() != "ERR_HUMAN_COMMIT_CONFLICT" || !appErr.NonRetryable() {
+		t.Fatalf("expected non-retryable ERR_HUMAN_COMMIT_CONFLICT on stale head, got %v", err)
 	}
 	// Protected branch fails closed.
-	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "main", "head-live", "base-1", "gs://bkt/p1.diff", goodDigest); err == nil {
+	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "main", liveHead, baseSHA, "gs://bkt/p1.diff", goodDigest); err == nil {
 		t.Fatal("expected protected branch rejected")
 	}
 	// SHA-256 mismatch fails closed.
-	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", "head-live", "base-1", "gs://bkt/p1.diff", strings.Repeat("0", 64)); err == nil {
+	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", newSHA, baseSHA, "gs://bkt/p1.diff", strings.Repeat("0", 64)); err == nil {
 		t.Fatal("expected SHA mismatch rejected")
 	}
 }
@@ -605,6 +620,21 @@ func TestParseUnifiedDiff_AndReplaceBranchWithLease_Hardening(t *testing.T) {
 			return nil, nil
 		}),
 	)
+
+	// HardBlockedPatterns must fail closed with non-retryable ERR_POLICY before touching the remote.
+	hardPatch := []byte("diff --git a/specs/tla/Model.tla b/specs/tla/Model.tla\nnew file mode 100644\n--- /dev/null\n+++ b/specs/tla/Model.tla\n@@ -0,0 +1 @@\n+---- MODULE Model ----\n")
+	pusher.WithPatchFetcher(staticPatchFetcher{
+		data: map[string][]byte{
+			"gs://bkt/imm.diff":   immPatch,
+			"gs://bkt/clean.diff": cleanPatch,
+			"gs://bkt/hard.diff":  hardPatch,
+		},
+	}).WithHardBlockedPatterns([]string{"**/*.tla", "**/authz.yaml"})
+	_, hardErr := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", "head-live", "base-1", "gs://bkt/hard.diff", digestOf(hardPatch))
+	var appErr *temporal.ApplicationError
+	if !errors.As(hardErr, &appErr) || appErr.Type() != "ERR_POLICY" || !appErr.NonRetryable() {
+		t.Fatalf("expected non-retryable ERR_POLICY for HardBlockedPatterns, got %v", hardErr)
+	}
 
 	if _, err := pusher.ReplaceBranchWithLease(t.Context(), "grp/svc", "factory/run-1", "head-live", "base-1", "gs://bkt/imm.diff", digestOf(immPatch)); err == nil || !strings.Contains(err.Error(), "protected paths") {
 		t.Fatalf("expected immutable prefix rejection, got %v", err)
