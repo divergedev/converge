@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -223,5 +224,74 @@ func TestPostgresMigration0006_Embedded(t *testing.T) {
 		if !strings.Contains(ddl, want) {
 			t.Fatalf("expected postgres migration to contain %q", want)
 		}
+	}
+}
+
+func TestWorkOrderKindPersistenceAndMigration0008(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+
+	checkStore := func(t *testing.T, store RunIndex) {
+		t.Helper()
+		rec := RunRecord{
+			WorkflowID:    "wf-kind-1",
+			RunID:         "r-kind-1",
+			Kind:          "repo_task",
+			WorkOrderKind: "alert_repro",
+			DataRegion:    "us",
+			Team:          "platform",
+			RepoPath:      "org/svc",
+			Visibility:    "org_wide",
+			State:         "RUNNING",
+			StateVersion:  1,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if err := store.UpsertRun(ctx, rec); err != nil {
+			t.Fatalf("upsert initial run: %v", err)
+		}
+		got, err := store.GetRun(ctx, auth.ReadScope{GlobalRead: true}, rec.WorkflowID)
+		if err != nil {
+			t.Fatalf("get initial run: %v", err)
+		}
+		if got.Kind != "repo_task" || got.WorkOrderKind != "alert_repro" {
+			t.Fatalf("expected Kind=repo_task WorkOrderKind=alert_repro, got Kind=%q WorkOrderKind=%q", got.Kind, got.WorkOrderKind)
+		}
+
+		// Subsequent upsert with empty WorkOrderKind preserves previously stored value.
+		rec.WorkOrderKind = ""
+		rec.State = "WAITING_APPROVAL"
+		rec.StateVersion = 2
+		rec.UpdatedAt = now.Add(time.Minute)
+		if err := store.UpsertRun(ctx, rec); err != nil {
+			t.Fatalf("upsert follow-up run: %v", err)
+		}
+		got, err = store.GetRun(ctx, auth.ReadScope{GlobalRead: true}, rec.WorkflowID)
+		if err != nil {
+			t.Fatalf("get follow-up run: %v", err)
+		}
+		if got.Kind != "repo_task" || got.WorkOrderKind != "alert_repro" {
+			t.Fatalf("expected preserved WorkOrderKind=alert_repro and Kind=repo_task, got Kind=%q WorkOrderKind=%q", got.Kind, got.WorkOrderKind)
+		}
+	}
+
+	t.Run("memory", func(t *testing.T) {
+		checkStore(t, NewMemoryStore())
+	})
+	t.Run("sqlite", func(t *testing.T) {
+		store, err := NewSQLiteStore(ctx, filepath.Join(t.TempDir(), "index.db"))
+		if err != nil {
+			t.Fatalf("open sqlite: %v", err)
+		}
+		defer func() { _ = store.Close() }()
+		checkStore(t, store)
+	})
+
+	raw, err := migrationsFS.ReadFile("migrations/0008_work_order_kind_postgres.sql")
+	if err != nil {
+		t.Fatalf("read 0008 postgres migration: %v", err)
+	}
+	if !strings.Contains(string(raw), "work_order_kind") {
+		t.Fatalf("expected 0008 postgres migration to contain work_order_kind, got %q", string(raw))
 	}
 }

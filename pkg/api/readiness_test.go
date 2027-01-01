@@ -8,6 +8,7 @@ import (
 	"connectrpc.com/connect"
 	convergev1 "github.com/divergedev/converge/gen/converge/v1"
 	"github.com/divergedev/converge/pkg/auth"
+	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/eval"
 	"github.com/divergedev/converge/pkg/index"
 )
@@ -142,5 +143,64 @@ func TestReadinessAPI_ScopeIsolationDemotionAndChannelGates(t *testing.T) {
 	svcReq.Header().Set("Authorization", "Bearer svc-secret")
 	if _, err := srv.ApplyRepoAutonomyAction(ctx, svcReq); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("expected CodePermissionDenied for non-interactive channel, got %v", err)
+	}
+}
+
+func TestGetRunAutoMergeExplanation_UsesPersistedWorkOrderKind(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	runIdx := index.NewMemoryStore()
+	if err := runIdx.UpsertRun(ctx, index.RunRecord{
+		WorkflowID:    "wf-alert-repro-1",
+		RunID:         "run-alert-repro-1",
+		Kind:          "repo_task",
+		WorkOrderKind: string(converge.WorkOrderKindAlertRepro),
+		Team:          "platform",
+		DataRegion:    "us",
+		RepoPath:      "org/us-svc",
+		Visibility:    auth.VisibilityTeamScoped,
+		Tier:          "tier0",
+		State:         "WAITING_APPROVAL",
+		HeadSHA:       "abc123",
+		CISourceSHA:   "abc123",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}); err != nil {
+		t.Fatalf("upsert run: %v", err)
+	}
+
+	provider := NewDefaultReadinessProvider(DefaultReadinessConfig{
+		CatalogLister: stubCatalogLister{
+			repos: []CatalogRepo{
+				{RepoPath: "org/us-svc", Team: "platform", DataRegion: "us", Visibility: auth.VisibilityTeamScoped, AutoMergeAllowed: true},
+			},
+		},
+		RunIndex:   runIdx,
+		StateStore: eval.NewMemoryAutonomyStateStore(),
+		Now:        func() time.Time { return now },
+	})
+
+	scope := auth.ReadScope{ReadableTeams: []string{"platform"}, AllowedRegions: []string{"us"}}
+	exp, err := provider.GetRunAutoMergeExplanation(ctx, scope, "wf-alert-repro-1")
+	if err != nil {
+		t.Fatalf("GetRunAutoMergeExplanation: %v", err)
+	}
+	if exp.Allowed {
+		t.Fatalf("expected Allowed=false for alert_repro, got %+v", exp)
+	}
+	if exp.PrimaryReason != "work_order_kind_disallows_automerge" {
+		t.Fatalf("expected PrimaryReason=work_order_kind_disallows_automerge, got %q", exp.PrimaryReason)
+	}
+	var found bool
+	for _, ch := range exp.Checks {
+		if ch.Name == "work_order_kind" {
+			found = true
+			if ch.Passed || ch.Detail != "kind=alert_repro" {
+				t.Fatalf("unexpected work_order_kind check: %+v", ch)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected work_order_kind check in explanation, got %+v", exp.Checks)
 	}
 }

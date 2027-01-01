@@ -24,6 +24,7 @@ type RunRecord struct {
 	RunID                 string     `json:"runId"`
 	MissionID             string     `json:"missionId,omitempty"`
 	Kind                  string     `json:"kind"`
+	WorkOrderKind         string     `json:"workOrderKind,omitempty"`
 	DataRegion            string     `json:"dataRegion"`
 	Team                  string     `json:"team"`
 	Environment           string     `json:"environment,omitempty"`

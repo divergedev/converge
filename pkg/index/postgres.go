@@ -31,6 +31,7 @@ var postgresMigrationFiles = []string{
 	"migrations/0005_failure_memories_postgres.sql",
 	"migrations/0006_digest_deliveries_postgres.sql",
 	"migrations/0007_human_gate_and_alert_state_postgres.sql",
+	"migrations/0008_work_order_kind_postgres.sql",
 }
 
 // NewPostgresStore connects a pgxpool.Pool to dsn and applies the embedded Postgres schema migrations
@@ -136,7 +137,7 @@ func (s *PostgresStore) UpsertRun(ctx context.Context, rec RunRecord) error {
 	}
 	_, err := s.pool.Exec(ctx, `
 INSERT INTO runs (
-  workflow_id, mission_id, run_id, kind, data_region, team, environment, tenant_id,
+  workflow_id, mission_id, run_id, kind, work_order_kind, data_region, team, environment, tenant_id,
   repo_path, visibility, tier, priority, state, outcome, active_step, reason_code,
   attempts, max_attempts, change_id, change_url, preview_url, head_sha, ci_source_sha,
   codemod_only, touched_protected_paths, proofs_verified, merge_confidence, spend_cents_usd, budget_limit_cents_usd,
@@ -144,18 +145,19 @@ INSERT INTO runs (
   origin, last_evaluated_head_sha, reevaluate_after,
   content_expires_at, created_at, updated_at
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8,
-  $9, $10, $11, $12, $13, $14, $15, $16,
-  $17, $18, $19, $20, $21, $22, $23,
-  $24, $25, $26, $27, $28, $29,
-  $30, $31, $32, $33::jsonb, $34, $35,
-  $36, $37, $38,
-  $39, $40, $41
+  $1, $2, $3, $4, $5, $6, $7, $8, $9,
+  $10, $11, $12, $13, $14, $15, $16, $17,
+  $18, $19, $20, $21, $22, $23, $24,
+  $25, $26, $27, $28, $29, $30,
+  $31, $32, $33, $34::jsonb, $35, $36,
+  $37, $38, $39,
+  $40, $41, $42
 )
 ON CONFLICT (workflow_id) DO UPDATE SET
   mission_id = EXCLUDED.mission_id,
   run_id = EXCLUDED.run_id,
   kind = EXCLUDED.kind,
+  work_order_kind = CASE WHEN EXCLUDED.work_order_kind <> '' THEN EXCLUDED.work_order_kind ELSE runs.work_order_kind END,
   data_region = EXCLUDED.data_region,
   team = EXCLUDED.team,
   environment = EXCLUDED.environment,
@@ -194,7 +196,7 @@ ON CONFLICT (workflow_id) DO UPDATE SET
 WHERE (EXCLUDED.state_version > 0 AND runs.state_version > 0 AND EXCLUDED.state_version >= runs.state_version)
    OR ((EXCLUDED.state_version = 0 OR runs.state_version = 0) AND EXCLUDED.updated_at >= runs.updated_at)
 `,
-		rec.WorkflowID, rec.MissionID, rec.RunID, rec.Kind, rec.DataRegion, rec.Team, rec.Environment, rec.TenantID,
+		rec.WorkflowID, rec.MissionID, rec.RunID, rec.Kind, rec.WorkOrderKind, rec.DataRegion, rec.Team, rec.Environment, rec.TenantID,
 		rec.RepoPath, rec.Visibility, rec.Tier, rec.Priority, rec.State, rec.Outcome, rec.ActiveStep, rec.ReasonCode,
 		rec.Attempts, rec.MaxAttempts, rec.ChangeID, rec.ChangeURL, rec.PreviewURL, rec.HeadSHA, rec.CISourceSHA,
 		rec.CodemodOnly, rec.TouchedProtectedPaths, rec.ProofsVerified, rec.MergeConfidence, rec.SpendCentsUSD, rec.BudgetLimitCentsUSD,
@@ -214,7 +216,7 @@ func scanPostgresRun(s rowScanner) (RunRecord, error) {
 	var reeval sql.NullTime
 	var expires sql.NullTime
 	err := s.Scan(
-		&rec.WorkflowID, &rec.MissionID, &rec.RunID, &rec.Kind, &rec.DataRegion, &rec.Team, &rec.Environment, &rec.TenantID,
+		&rec.WorkflowID, &rec.MissionID, &rec.RunID, &rec.Kind, &rec.WorkOrderKind, &rec.DataRegion, &rec.Team, &rec.Environment, &rec.TenantID,
 		&rec.RepoPath, &rec.Visibility, &rec.Tier, &rec.Priority, &rec.State, &rec.Outcome, &rec.ActiveStep, &rec.ReasonCode,
 		&rec.Attempts, &rec.MaxAttempts, &rec.ChangeID, &rec.ChangeURL, &rec.PreviewURL, &rec.HeadSHA, &rec.CISourceSHA,
 		&rec.CodemodOnly, &rec.TouchedProtectedPaths, &rec.ProofsVerified, &rec.MergeConfidence, &rec.SpendCentsUSD, &rec.BudgetLimitCentsUSD,

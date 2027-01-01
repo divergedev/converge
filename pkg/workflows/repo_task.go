@@ -572,6 +572,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			RunID:                 in.Order.RunID,
 			MissionID:             in.Order.MissionID,
 			Kind:                  "repo_task",
+			WorkOrderKind:         string(in.Order.Kind),
 			DataRegion:            in.Order.DataRegion,
 			Team:                  in.Order.Team,
 			Environment:           in.Order.Environment,
