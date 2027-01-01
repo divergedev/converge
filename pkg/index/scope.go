@@ -44,6 +44,7 @@ func normalizeRunRecord(rec RunRecord, now time.Time) RunRecord {
 	if strings.TrimSpace(rec.Kind) == "" {
 		rec.Kind = "repo_task"
 	}
+	rec.WorkOrderKind = strings.TrimSpace(rec.WorkOrderKind)
 	rec.Origin = strings.TrimSpace(rec.Origin)
 	if rec.Origin == "" {
 		rec.Origin = "factory"

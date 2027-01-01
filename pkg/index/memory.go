@@ -65,6 +65,9 @@ func (s *MemoryStore) UpsertRun(_ context.Context, rec RunRecord) error {
 		if rec.CreatedAt.IsZero() || (!existing.CreatedAt.IsZero() && existing.CreatedAt.Before(rec.CreatedAt)) {
 			rec.CreatedAt = existing.CreatedAt
 		}
+		if rec.WorkOrderKind == "" {
+			rec.WorkOrderKind = existing.WorkOrderKind
+		}
 		if existing.ContentRedacted {
 			rec.ContentRedacted = true
 			rec.WaitingOn = ""

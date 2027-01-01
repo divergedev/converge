@@ -152,6 +152,7 @@ func (p *DefaultReadinessProvider) GetRunAutoMergeExplanation(
 		Policy:        pol,
 		Order: converge.WorkOrder{
 			RunID:          rec.RunID,
+			Kind:           converge.WorkOrderKind(rec.WorkOrderKind),
 			Team:           rec.Team,
 			DataRegion:     rec.DataRegion,
 			AllowAutoMerge: pol.AllowAutoMerge,

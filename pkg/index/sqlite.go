@@ -61,6 +61,7 @@ var sqliteMigrationFiles = []string{
 	"migrations/0005_failure_memories_sqlite.sql",
 	"migrations/0006_digest_deliveries_sqlite.sql",
 	"migrations/0007_human_gate_and_alert_state_sqlite.sql",
+	"migrations/0008_work_order_kind_sqlite.sql",
 }
 
 func applySQLiteMigrations(ctx context.Context, db *sql.DB, now time.Time) error {
@@ -89,6 +90,12 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		}
 		if mig == "migrations/0007_human_gate_and_alert_state_sqlite.sql" {
 			if err := applySQLiteMigration0007(ctx, db, mig, appliedAt); err != nil {
+				return err
+			}
+			continue
+		}
+		if mig == "migrations/0008_work_order_kind_sqlite.sql" {
+			if err := applySQLiteMigration0008(ctx, db, mig, appliedAt); err != nil {
 				return err
 			}
 			continue
@@ -220,6 +227,34 @@ func applySQLiteMigration0007(ctx context.Context, db *sql.DB, version, appliedA
 	return nil
 }
 
+func applySQLiteMigration0008(ctx context.Context, db *sql.DB, version, appliedAt string) error {
+	runsCols, err := sqliteTableColumns(ctx, db, "runs")
+	if err != nil {
+		return fmt.Errorf("index/sqlite: inspect runs columns for %s: %w", version, err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("index/sqlite: begin migration %s: %w", version, err)
+	}
+	if !runsCols["work_order_kind"] {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE runs ADD COLUMN work_order_kind TEXT NOT NULL DEFAULT '';"); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("index/sqlite: apply migration %s column work_order_kind: %w", version, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+		version, appliedAt,
+	); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("index/sqlite: record migration %s: %w", version, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("index/sqlite: commit migration %s: %w", version, err)
+	}
+	return nil
+}
+
 func sqliteTableColumns(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
 	rows, err := db.QueryContext(ctx, "PRAGMA table_info("+table+")")
 	if err != nil {
@@ -290,7 +325,7 @@ func (s *SQLiteStore) UpsertRun(ctx context.Context, rec RunRecord) error {
 	rec = normalizeRunRecord(rec, s.now())
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO runs (
-  workflow_id, mission_id, run_id, kind, data_region, team, environment, tenant_id,
+  workflow_id, mission_id, run_id, kind, work_order_kind, data_region, team, environment, tenant_id,
   repo_path, visibility, tier, priority, state, outcome, active_step, reason_code,
   attempts, max_attempts, change_id, change_url, preview_url, head_sha, ci_source_sha,
   codemod_only, touched_protected_paths, proofs_verified, merge_confidence, spend_cents_usd, budget_limit_cents_usd,
@@ -298,7 +333,7 @@ INSERT INTO runs (
   origin, last_evaluated_head_sha, reevaluate_after,
   content_expires_at, created_at, updated_at
 ) VALUES (
-  ?, ?, ?, ?, ?, ?, ?, ?,
+  ?, ?, ?, ?, ?, ?, ?, ?, ?,
   ?, ?, ?, ?, ?, ?, ?, ?,
   ?, ?, ?, ?, ?, ?, ?,
   ?, ?, ?, ?, ?, ?,
@@ -310,6 +345,7 @@ ON CONFLICT(workflow_id) DO UPDATE SET
   mission_id = excluded.mission_id,
   run_id = excluded.run_id,
   kind = excluded.kind,
+  work_order_kind = CASE WHEN excluded.work_order_kind != '' THEN excluded.work_order_kind ELSE runs.work_order_kind END,
   data_region = excluded.data_region,
   team = excluded.team,
   environment = excluded.environment,
@@ -348,7 +384,7 @@ ON CONFLICT(workflow_id) DO UPDATE SET
 WHERE (excluded.state_version > 0 AND runs.state_version > 0 AND excluded.state_version >= runs.state_version)
    OR ((excluded.state_version = 0 OR runs.state_version = 0) AND excluded.updated_at >= runs.updated_at)
 `,
-		rec.WorkflowID, rec.MissionID, rec.RunID, rec.Kind, rec.DataRegion, rec.Team, rec.Environment, rec.TenantID,
+		rec.WorkflowID, rec.MissionID, rec.RunID, rec.Kind, rec.WorkOrderKind, rec.DataRegion, rec.Team, rec.Environment, rec.TenantID,
 		rec.RepoPath, rec.Visibility, rec.Tier, rec.Priority, rec.State, rec.Outcome, rec.ActiveStep, rec.ReasonCode,
 		rec.Attempts, rec.MaxAttempts, rec.ChangeID, rec.ChangeURL, rec.PreviewURL, rec.HeadSHA, rec.CISourceSHA,
 		boolToInt(rec.CodemodOnly), boolToInt(rec.TouchedProtectedPaths), boolToInt(rec.ProofsVerified), rec.MergeConfidence, rec.SpendCentsUSD, rec.BudgetLimitCentsUSD,
@@ -363,7 +399,7 @@ WHERE (excluded.state_version > 0 AND runs.state_version > 0 AND excluded.state_
 }
 
 const runSelectColumns = `
-  workflow_id, mission_id, run_id, kind, data_region, team, environment, tenant_id,
+  workflow_id, mission_id, run_id, kind, work_order_kind, data_region, team, environment, tenant_id,
   repo_path, visibility, tier, priority, state, outcome, active_step, reason_code,
   attempts, max_attempts, change_id, change_url, preview_url, head_sha, ci_source_sha,
   codemod_only, touched_protected_paths, proofs_verified, merge_confidence, spend_cents_usd, budget_limit_cents_usd,
@@ -384,7 +420,7 @@ func scanSQLiteRun(s rowScanner) (RunRecord, error) {
 	var expiresAt sql.NullString
 	var createdStr, updatedStr string
 	err := s.Scan(
-		&rec.WorkflowID, &rec.MissionID, &rec.RunID, &rec.Kind, &rec.DataRegion, &rec.Team, &rec.Environment, &rec.TenantID,
+		&rec.WorkflowID, &rec.MissionID, &rec.RunID, &rec.Kind, &rec.WorkOrderKind, &rec.DataRegion, &rec.Team, &rec.Environment, &rec.TenantID,
 		&rec.RepoPath, &rec.Visibility, &rec.Tier, &rec.Priority, &rec.State, &rec.Outcome, &rec.ActiveStep, &rec.ReasonCode,
 		&rec.Attempts, &rec.MaxAttempts, &rec.ChangeID, &rec.ChangeURL, &rec.PreviewURL, &rec.HeadSHA, &rec.CISourceSHA,
 		&codemodInt, &protectedInt, &proofsVerifiedInt, &rec.MergeConfidence, &rec.SpendCentsUSD, &rec.BudgetLimitCentsUSD,
