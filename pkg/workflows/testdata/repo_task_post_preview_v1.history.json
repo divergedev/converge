@@ -1,0 +1,1727 @@
+{
+  "events": [
+    {
+      "eventId": "1",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+      "workflowExecutionStartedEventAttributes": {
+        "workflowType": {
+          "name": "RepoTaskWorkflow"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJvcmRlciI6eyJSdW5JRCI6InBvc3QtcHJldmlldy12MS1nb2xkZW4iLCJLaW5kIjoiIiwiVGllciI6MCwiUHJpb3JpdHkiOjAsIlRlYW0iOiIiLCJEcml2ZXIiOiIiLCJTb3VyY2VSZWYiOiIiLCJUYXJnZXRSZXBvcyI6bnVsbCwiSW50ZW50U3VtbWFyeSI6IkdvbGRlbiBwb3N0LXByZXZpZXcgdjEgcmVwbGF5IiwiQnVkZ2V0Q2VudHNVU0QiOjAsIk1heFJlcGFpckF0dGVtcHRzIjoxLCJBbGxvd0F1dG9NZXJnZSI6ZmFsc2UsIkRhdGFSZWdpb24iOiIiLCJFbnZpcm9ubWVudCI6IiIsIlRlbmFudElEIjoiIiwiTWlzc2lvbklEIjoiIn0sInJlcG9QYXRoIjoiYWNtZS9zdmMiLCJlZmZlY3RpdmVUaWVyIjoyLCJjb2RlbW9kT25seSI6ZmFsc2UsImNvbW1hbmQiOiJVcGRhdGUgaGFuZGxlciIsIm1vZGVsIjoidGVzdC1tb2RlbCIsInBvbGxJbnRlcnZhbCI6MTAwMDAwMDAwMCwidGFza1F1ZXVlcyI6e30sImhvbGRvdXRCdW5kbGVSZWYiOiJnczovL2FjbWUtaG9sZG91dHMvdjEvc3ZjLzEuMC4wL2VlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWUucGIiLCJob2xkb3V0QnVuZGxlU2hhMjU2IjoiZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZSIsImhvbGRvdXRTdGFnZSI6InBvc3RfcHJldmlldyJ9"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "eventId": "2",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "3",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "2"
+      }
+    },
+    {
+      "eventId": "4",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "2",
+        "startedEventId": "3"
+      }
+    },
+    {
+      "eventId": "5",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "5",
+        "activityType": {
+          "name": "CheckControlFlags"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "4"
+      }
+    },
+    {
+      "eventId": "6",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "5"
+      }
+    },
+    {
+      "eventId": "7",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJwYXVzZWQiOmZhbHNlLCJhdXRvTWVyZ2VQYXVzZWQiOmZhbHNlfQ=="
+            }
+          ]
+        },
+        "scheduledEventId": "5",
+        "startedEventId": "6"
+      }
+    },
+    {
+      "eventId": "8",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "9",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "8"
+      }
+    },
+    {
+      "eventId": "10",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "8",
+        "startedEventId": "9"
+      }
+    },
+    {
+      "eventId": "11",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "11",
+        "activityType": {
+          "name": "ResolveRepoPolicy"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "10"
+      }
+    },
+    {
+      "eventId": "12",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "11"
+      }
+    },
+    {
+      "eventId": "13",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJSZXBvUGF0aCI6ImFjbWUvc3ZjIiwiVGVhbSI6IiIsIkhpZ2hBc3N1cmFuY2VFeGNsdWRlZCI6ZmFsc2UsIkFsbG93QXV0b01lcmdlIjpmYWxzZSwiQWxsb3dMTE1BdXRvTWVyZ2UiOmZhbHNlLCJNaW5Db25maWRlbmNlIjowLCJTYW5kYm94UHJldmVyaWZ5Q21kIjoiIiwiQXV0b0VzY2FsYXRlT25TdHVjayI6ZmFsc2UsIkFyY2hpdmVNb2RlIjoiIiwiTWF4UGFyYWxsZWxCdWlsZGVycyI6MCwiQWxsb3dFeHRlcm5hbEF1dG9NZXJnZSI6ZmFsc2UsIkFsbG93RXh0ZXJuYWxWZXJpZnlPbmx5IjpmYWxzZSwiRXh0ZXJuYWxTaGFkb3dNb2RlIjpmYWxzZSwiQWxsb3dlZEV4dGVybmFsQXV0aG9ycyI6bnVsbCwiUmVxdWlyZWRDcml0ZXJpYSI6bnVsbCwiRXh0ZXJuYWxSZXF1aXJlZENyaXRlcmlhIjpudWxsLCJFeHRlcm5hbE1hbmFnZWRMYWJlbCI6IiIsIkV4dGVybmFsRXNjYWxhdGlvbkxhYmVsUHJlZml4IjoiIn0="
+            }
+          ]
+        },
+        "scheduledEventId": "11",
+        "startedEventId": "12"
+      }
+    },
+    {
+      "eventId": "14",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "15",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "14"
+      }
+    },
+    {
+      "eventId": "16",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "14",
+        "startedEventId": "15"
+      }
+    },
+    {
+      "eventId": "17",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "17",
+        "activityType": {
+          "name": "PrepareWorkspace"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "16"
+      }
+    },
+    {
+      "eventId": "18",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "17"
+      }
+    },
+    {
+      "eventId": "19",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJtYWluQmFzZVNoYSI6ImJhc2UxMTEiLCJiYXNlU2hhIjoiYmFzZTExMSIsInRhcmJhbGxVcmwiOiIiLCJ1cGxvYWRQYXRjaFVybCI6IiIsInVwbG9hZE1ldGFVcmwiOiIiLCJncmFwaEdlbmVyYXRlZEF0IjoiMDAwMS0wMS0wMVQwMDowMDowMFoifQ=="
+            }
+          ]
+        },
+        "scheduledEventId": "17",
+        "startedEventId": "18"
+      }
+    },
+    {
+      "eventId": "20",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "21",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "20"
+      }
+    },
+    {
+      "eventId": "22",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "20",
+        "startedEventId": "21"
+      }
+    },
+    {
+      "eventId": "23",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "23",
+        "activityType": {
+          "name": "RecordTraceEvent"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "22"
+      }
+    },
+    {
+      "eventId": "24",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "23"
+      }
+    },
+    {
+      "eventId": "25",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "scheduledEventId": "23",
+        "startedEventId": "24"
+      }
+    },
+    {
+      "eventId": "26",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "27",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "26"
+      }
+    },
+    {
+      "eventId": "28",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "26",
+        "startedEventId": "27"
+      }
+    },
+    {
+      "eventId": "29",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "29",
+        "activityType": {
+          "name": "ExecuteSandbox"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "28"
+      }
+    },
+    {
+      "eventId": "30",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "29"
+      }
+    },
+    {
+      "eventId": "31",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJFeGl0Q29kZSI6MCwiVGVybWluYXRpb25SZWFzb24iOiIiLCJQYXRjaFNIQTI1NiI6InNoYTEiLCJQcmV2aWV3VVJMIjoiIiwiUGF0Y2hVUkkiOiJnczovL2FjbWUtcGF0Y2hlcy9wMS5kaWZmIiwiTWV0YVVSSSI6ImdzOi8vYWNtZS1wYXRjaGVzL20xLmpzb24iLCJEdXJhdGlvbk1TIjowfQ=="
+            }
+          ]
+        },
+        "scheduledEventId": "29",
+        "startedEventId": "30"
+      }
+    },
+    {
+      "eventId": "32",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "33",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "32"
+      }
+    },
+    {
+      "eventId": "34",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "32",
+        "startedEventId": "33"
+      }
+    },
+    {
+      "eventId": "35",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "35",
+        "activityType": {
+          "name": "RecordTraceEvent"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "34"
+      }
+    },
+    {
+      "eventId": "36",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "35"
+      }
+    },
+    {
+      "eventId": "37",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "scheduledEventId": "35",
+        "startedEventId": "36"
+      }
+    },
+    {
+      "eventId": "38",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "39",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "38"
+      }
+    },
+    {
+      "eventId": "40",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "38",
+        "startedEventId": "39"
+      }
+    },
+    {
+      "eventId": "41",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "41",
+        "activityType": {
+          "name": "InspectDiffAndPush"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "40"
+      }
+    },
+    {
+      "eventId": "42",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "41"
+      }
+    },
+    {
+      "eventId": "43",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJoZWFkU2hhIjoiaGVhZDQ0NCIsInRvdWNoZWRQcm90ZWN0ZWRQYXRocyI6ZmFsc2UsImNoYW5nZWRGaWxlc0NvdW50IjoxLCJlbXB0eURpZmYiOmZhbHNlfQ=="
+            }
+          ]
+        },
+        "scheduledEventId": "41",
+        "startedEventId": "42"
+      }
+    },
+    {
+      "eventId": "44",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "45",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "44"
+      }
+    },
+    {
+      "eventId": "46",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "44",
+        "startedEventId": "45"
+      }
+    },
+    {
+      "eventId": "47",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "47",
+        "activityType": {
+          "name": "CheckControlFlags"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "46"
+      }
+    },
+    {
+      "eventId": "48",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "47"
+      }
+    },
+    {
+      "eventId": "49",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJwYXVzZWQiOmZhbHNlLCJhdXRvTWVyZ2VQYXVzZWQiOmZhbHNlfQ=="
+            }
+          ]
+        },
+        "scheduledEventId": "47",
+        "startedEventId": "48"
+      }
+    },
+    {
+      "eventId": "50",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "51",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "50"
+      }
+    },
+    {
+      "eventId": "52",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "50",
+        "startedEventId": "51"
+      }
+    },
+    {
+      "eventId": "53",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "53",
+        "activityType": {
+          "name": "EnsureRepoLease"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "52"
+      }
+    },
+    {
+      "eventId": "54",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "53"
+      }
+    },
+    {
+      "eventId": "55",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "scheduledEventId": "53",
+        "startedEventId": "54"
+      }
+    },
+    {
+      "eventId": "56",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "57",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "56"
+      }
+    },
+    {
+      "eventId": "58",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "56",
+        "startedEventId": "57"
+      }
+    },
+    {
+      "eventId": "59",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_SIGNAL_EXTERNAL_WORKFLOW_EXECUTION_INITIATED",
+      "signalExternalWorkflowExecutionInitiatedEventAttributes": {
+        "workflowTaskCompletedEventId": "58",
+        "workflowExecution": {
+          "workflowId": "converge-lease:acme/svc"
+        },
+        "signalName": "converge.lease.acquire",
+        "control": "59"
+      }
+    },
+    {
+      "eventId": "60",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_EXTERNAL_WORKFLOW_EXECUTION_SIGNALED",
+      "externalWorkflowExecutionSignaledEventAttributes": {
+        "initiatedEventId": "59",
+        "workflowExecution": {
+          "workflowId": "converge-lease:acme/svc"
+        }
+      }
+    },
+    {
+      "eventId": "61",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "62",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "61"
+      }
+    },
+    {
+      "eventId": "63",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "61",
+        "startedEventId": "62"
+      }
+    },
+    {
+      "eventId": "64",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "64",
+        "workflowTaskCompletedEventId": "63"
+      }
+    },
+    {
+      "eventId": "65",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED",
+      "workflowExecutionSignaledEventAttributes": {
+        "signalName": "converge.lease.granted",
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJyZXBvUGF0aCI6IiIsImVwb2NoIjoxLCJwdXJwb3NlIjoiIn0="
+            }
+          ]
+        }
+      }
+    },
+    {
+      "eventId": "66",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "67",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "66"
+      }
+    },
+    {
+      "eventId": "68",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "66",
+        "startedEventId": "67"
+      }
+    },
+    {
+      "eventId": "69",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_TIMER_CANCELED",
+      "timerCanceledEventAttributes": {
+        "timerId": "64",
+        "startedEventId": "64",
+        "workflowTaskCompletedEventId": "68"
+      }
+    },
+    {
+      "eventId": "70",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "70",
+        "activityType": {
+          "name": "RecordTraceEvent"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "68"
+      }
+    },
+    {
+      "eventId": "71",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "70"
+      }
+    },
+    {
+      "eventId": "72",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "scheduledEventId": "70",
+        "startedEventId": "71"
+      }
+    },
+    {
+      "eventId": "73",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "74",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "73"
+      }
+    },
+    {
+      "eventId": "75",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "73",
+        "startedEventId": "74"
+      }
+    },
+    {
+      "eventId": "76",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "76",
+        "activityType": {
+          "name": "OpenDraftChange"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "75"
+      }
+    },
+    {
+      "eventId": "77",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "76"
+      }
+    },
+    {
+      "eventId": "78",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJjaGFuZ2VJZCI6IjkyIn0="
+            }
+          ]
+        },
+        "scheduledEventId": "76",
+        "startedEventId": "77"
+      }
+    },
+    {
+      "eventId": "79",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "80",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "79"
+      }
+    },
+    {
+      "eventId": "81",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "79",
+        "startedEventId": "80"
+      }
+    },
+    {
+      "eventId": "82",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_SIGNAL_EXTERNAL_WORKFLOW_EXECUTION_INITIATED",
+      "signalExternalWorkflowExecutionInitiatedEventAttributes": {
+        "workflowTaskCompletedEventId": "81",
+        "workflowExecution": {
+          "workflowId": "converge-lease:acme/svc"
+        },
+        "signalName": "converge.lease.release",
+        "control": "82"
+      }
+    },
+    {
+      "eventId": "83",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_EXTERNAL_WORKFLOW_EXECUTION_SIGNALED",
+      "externalWorkflowExecutionSignaledEventAttributes": {
+        "initiatedEventId": "82",
+        "workflowExecution": {
+          "workflowId": "converge-lease:acme/svc"
+        }
+      }
+    },
+    {
+      "eventId": "84",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "85",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "84"
+      }
+    },
+    {
+      "eventId": "86",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "84",
+        "startedEventId": "85"
+      }
+    },
+    {
+      "eventId": "87",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "87",
+        "activityType": {
+          "name": "RecordTraceEvent"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "86"
+      }
+    },
+    {
+      "eventId": "88",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "87"
+      }
+    },
+    {
+      "eventId": "89",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "scheduledEventId": "87",
+        "startedEventId": "88"
+      }
+    },
+    {
+      "eventId": "90",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "91",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "90"
+      }
+    },
+    {
+      "eventId": "92",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "90",
+        "startedEventId": "91"
+      }
+    },
+    {
+      "eventId": "93",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "93",
+        "workflowTaskCompletedEventId": "92"
+      }
+    },
+    {
+      "eventId": "94",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "94",
+        "workflowTaskCompletedEventId": "92"
+      }
+    },
+    {
+      "eventId": "95",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED",
+      "workflowExecutionSignaledEventAttributes": {
+        "signalName": "converge.task.ci_result",
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJoZWFkU2hhIjoiaGVhZDQ0NCIsInNvdXJjZVNoYSI6ImhlYWQ0NDQiLCJwYXNzZWQiOnRydWV9"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "eventId": "96",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "97",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "96"
+      }
+    },
+    {
+      "eventId": "98",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "96",
+        "startedEventId": "97"
+      }
+    },
+    {
+      "eventId": "99",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_TIMER_CANCELED",
+      "timerCanceledEventAttributes": {
+        "timerId": "94",
+        "startedEventId": "94",
+        "workflowTaskCompletedEventId": "98"
+      }
+    },
+    {
+      "eventId": "100",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "100",
+        "workflowTaskCompletedEventId": "98"
+      }
+    },
+    {
+      "eventId": "101",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED",
+      "workflowExecutionSignaledEventAttributes": {
+        "signalName": "converge.task.review_verdict",
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJkZWNpc2lvbiI6eyJWZXJkaWN0IjoiQVBQUk9WRUQiLCJBcHByb3ZlZFNIQSI6ImhlYWQ0NDQiLCJBdXRob3JBY3RvciI6ImJvdCIsIkFwcHJvdmVyQWN0b3IiOiJyZXZpZXdlci0xIiwiTWVyZ2VDb25maWRlbmNlIjo1LCJUcnVuY2F0ZWREaWZmIjpmYWxzZSwiVmVyaWZpY2F0aW9uSGludCI6IiIsIlZlcmRpY3RTZXEiOjAsIklkZW1wb3RlbmN5S2V5IjoiIn19"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "eventId": "102",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "103",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "102"
+      }
+    },
+    {
+      "eventId": "104",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "102",
+        "startedEventId": "103"
+      }
+    },
+    {
+      "eventId": "105",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_TIMER_CANCELED",
+      "timerCanceledEventAttributes": {
+        "timerId": "100",
+        "startedEventId": "100",
+        "workflowTaskCompletedEventId": "104"
+      }
+    },
+    {
+      "eventId": "106",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_TIMER_CANCELED",
+      "timerCanceledEventAttributes": {
+        "timerId": "93",
+        "startedEventId": "93",
+        "workflowTaskCompletedEventId": "104"
+      }
+    },
+    {
+      "eventId": "107",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "107",
+        "activityType": {
+          "name": "CollectCIProofs"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "104"
+      }
+    },
+    {
+      "eventId": "108",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "107"
+      }
+    },
+    {
+      "eventId": "109",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "W3siQ3JpdGVyaW9uSUQiOiJjaS11bml0IiwiUHJvb2ZLaW5kIjoiY2kiLCJTdGF0dXMiOiJQUk9WRU4iLCJTdW1tYXJ5IjoiIiwiQ29tbWFuZCI6IiIsIkFydGlmYWN0VVJJIjoiIiwiU0hBMjU2IjoiIn1d"
+            }
+          ]
+        },
+        "scheduledEventId": "107",
+        "startedEventId": "108"
+      }
+    },
+    {
+      "eventId": "110",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "111",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "110"
+      }
+    },
+    {
+      "eventId": "112",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "110",
+        "startedEventId": "111"
+      }
+    },
+    {
+      "eventId": "113",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "Version",
+        "details": {
+          "change-id": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "InJlcG8tdGFzay1wb3N0LXByZXZpZXctaG9sZG91dC12MSI="
+              }
+            ]
+          },
+          "version": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "MQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "112"
+      }
+    },
+    {
+      "eventId": "114",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "Version",
+        "details": {
+          "change-id": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "InJlcG8tdGFzay1wcmV2aWV3LXByb3Zpc2lvbi12MSI="
+              }
+            ]
+          },
+          "version": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "MQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "112"
+      }
+    },
+    {
+      "eventId": "115",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "115",
+        "activityType": {
+          "name": "EnsurePreview"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "112"
+      }
+    },
+    {
+      "eventId": "116",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "115"
+      }
+    },
+    {
+      "eventId": "117",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJuYW1lIjoiZmFjdG9yeS1wZy1hdXRvIiwidGFyZ2V0VXJsIjoiaHR0cHM6Ly9wcmV2aWV3cy5leGFtcGxlLmNvbSIsInByZXZpZXdFbnZIZWFkZXIiOiJmYWN0b3J5LXBnLWF1dG8ifQ=="
+            }
+          ]
+        },
+        "scheduledEventId": "115",
+        "startedEventId": "116"
+      }
+    },
+    {
+      "eventId": "118",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "119",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "118"
+      }
+    },
+    {
+      "eventId": "120",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "118",
+        "startedEventId": "119"
+      }
+    },
+    {
+      "eventId": "121",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "121",
+        "activityType": {
+          "name": "EvaluateHoldout"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "120"
+      }
+    },
+    {
+      "eventId": "122",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "121"
+      }
+    },
+    {
+      "eventId": "123",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJwYXNzZWQiOmZhbHNlLCJleGVjdXRlZCI6MSwiZmFpbGVkIjoxLCJmZWVkYmFjayI6ImhvbGRvdXQ6IEZBSUwgZXhlY3V0ZWQ9MSBwYXNzZWQ9MCBmYWlsZWQ9MSIsImJ1bmRsZVNoYTI1NiI6ImVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWUifQ=="
+            }
+          ]
+        },
+        "scheduledEventId": "121",
+        "startedEventId": "122"
+      }
+    },
+    {
+      "eventId": "124",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "125",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "124"
+      }
+    },
+    {
+      "eventId": "126",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "124",
+        "startedEventId": "125"
+      }
+    },
+    {
+      "eventId": "127",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "127",
+        "activityType": {
+          "name": "DeletePreview"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "126"
+      }
+    },
+    {
+      "eventId": "128",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "127"
+      }
+    },
+    {
+      "eventId": "129",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "scheduledEventId": "127",
+        "startedEventId": "128"
+      }
+    },
+    {
+      "eventId": "130",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "131",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "130"
+      }
+    },
+    {
+      "eventId": "132",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "130",
+        "startedEventId": "131"
+      }
+    },
+    {
+      "eventId": "133",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "133",
+        "activityType": {
+          "name": "UpdateChangeBody"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "132"
+      }
+    },
+    {
+      "eventId": "134",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "133"
+      }
+    },
+    {
+      "eventId": "135",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "scheduledEventId": "133",
+        "startedEventId": "134"
+      }
+    },
+    {
+      "eventId": "136",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "137",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "136"
+      }
+    },
+    {
+      "eventId": "138",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "136",
+        "startedEventId": "137"
+      }
+    },
+    {
+      "eventId": "139",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "139",
+        "activityType": {
+          "name": "MarkChangeReady"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "138"
+      }
+    },
+    {
+      "eventId": "140",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "139"
+      }
+    },
+    {
+      "eventId": "141",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "scheduledEventId": "139",
+        "startedEventId": "140"
+      }
+    },
+    {
+      "eventId": "142",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "143",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "142"
+      }
+    },
+    {
+      "eventId": "144",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "142",
+        "startedEventId": "143"
+      }
+    },
+    {
+      "eventId": "145",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "145",
+        "activityType": {
+          "name": "RecordTraceEvent"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "144"
+      }
+    },
+    {
+      "eventId": "146",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "145"
+      }
+    },
+    {
+      "eventId": "147",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "scheduledEventId": "145",
+        "startedEventId": "146"
+      }
+    },
+    {
+      "eventId": "148",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "149",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "148"
+      }
+    },
+    {
+      "eventId": "150",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "148",
+        "startedEventId": "149"
+      }
+    },
+    {
+      "eventId": "151",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "151",
+        "activityType": {
+          "name": "RecordAudit"
+        },
+        "taskQueue": {
+          "name": "converge-control-plane"
+        },
+        "workflowTaskCompletedEventId": "150"
+      }
+    },
+    {
+      "eventId": "152",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "151"
+      }
+    },
+    {
+      "eventId": "153",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "activityTaskCompletedEventAttributes": {
+        "scheduledEventId": "151",
+        "startedEventId": "152"
+      }
+    },
+    {
+      "eventId": "154",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "converge-control-plane"
+        }
+      }
+    },
+    {
+      "eventId": "155",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "154"
+      }
+    },
+    {
+      "eventId": "156",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "154",
+        "startedEventId": "155"
+      }
+    },
+    {
+      "eventId": "157",
+      "eventTime": "2026-12-30T12:00:00Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+      "workflowExecutionCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJydW5JZCI6InBvc3QtcHJldmlldy12MS1nb2xkZW4iLCJyZXBvUGF0aCI6ImFjbWUvc3ZjIiwib3V0Y29tZSI6IkVTQ0FMQVRFRCIsImNoYW5nZUlkIjoiOTIiLCJoZWFkU2hhIjoiaGVhZDQ0NCIsImF0dGVtcHRzIjoxLCJyZWFzb24iOiJob2xkb3V0X3ZlcmlmaWNhdGlvbl9mYWlsZWQiLCJwcm9vZkJ1bmRsZSI6eyJSZXBvUGF0aCI6IiIsIk9yaWdpbiI6IiIsIkJhc2VTSEEiOiIiLCJNYWluQmFzZVNIQSI6IiIsIkhlYWRTSEEiOiIiLCJDSVNvdXJjZVNIQSI6IiIsIkNvZGVtb2RPbmx5IjpmYWxzZSwiVG91Y2hlZFByb3RlY3RlZFBhdGhzIjpmYWxzZSwiQ29tbWl0QXV0aG9ycyI6bnVsbCwiUmVzdWx0cyI6bnVsbCwiU3BlbmRDZW50c1VTRCI6MCwiRGF0YVJlZ2lvbiI6IiIsIkV4dGVybmFsTExNUmVwYWlyZWQiOmZhbHNlfX0="
+            }
+          ]
+        },
+        "workflowTaskCompletedEventId": "156"
+      }
+    }
+  ]
+}

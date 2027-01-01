@@ -38,6 +38,72 @@ func TestExplainAutoMerge_ParityWithEvaluateAutoMerge(t *testing.T) {
 			wantReason: "high_assurance_excluded",
 		},
 		{
+			name:       "work_order_kind invalid",
+			base:       validAutoMergeInput,
+			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKind("bogus") },
+			wantReason: "invalid_work_order_kind",
+		},
+		{
+			name:       "work_order_kind alert_repro requires human review",
+			base:       validAutoMergeInput,
+			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindAlertRepro },
+			wantReason: "work_order_kind_disallows_automerge",
+		},
+		{
+			name:       "work_order_kind review_fixup requires human review",
+			base:       validAutoMergeInput,
+			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindReviewFixup },
+			wantReason: "work_order_kind_disallows_automerge",
+		},
+		{
+			name:       "work_order_kind flake_quarantine requires human review",
+			base:       validAutoMergeInput,
+			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindFlakeQuarantine },
+			wantReason: "work_order_kind_disallows_automerge",
+		},
+		{
+			name:       "work_order_kind cve_fix allowed",
+			base:       validAutoMergeInput,
+			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindCVEFix },
+			wantAllow:  true,
+			wantReason: "allowed",
+		},
+		{
+			name:       "work_order_kind dependency_fix allowed",
+			base:       validAutoMergeInput,
+			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindDependencyFix },
+			wantAllow:  true,
+			wantReason: "allowed",
+		},
+		{
+			name:       "work_order_kind fleet_bump allowed",
+			base:       validAutoMergeInput,
+			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindFleetBump },
+			wantAllow:  true,
+			wantReason: "allowed",
+		},
+		{
+			name:       "work_order_kind ticket allowed",
+			base:       validAutoMergeInput,
+			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindTicket },
+			wantAllow:  true,
+			wantReason: "allowed",
+		},
+		{
+			name:       "work_order_kind contract_propagation allowed",
+			base:       validAutoMergeInput,
+			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindContractPropagation },
+			wantAllow:  true,
+			wantReason: "allowed",
+		},
+		{
+			name:       "work_order_kind unspecified allowed",
+			base:       validAutoMergeInput,
+			mutate:     func(in *AutoMergeInput) { in.Order.Kind = WorkOrderKindUnspecified },
+			wantAllow:  true,
+			wantReason: "allowed",
+		},
+		{
 			name:       "auto_merge_disabled_by_policy via order",
 			base:       validAutoMergeInput,
 			mutate:     func(in *AutoMergeInput) { in.Order.AllowAutoMerge = false },
@@ -364,6 +430,35 @@ func TestFormatAutoMergeExplanationMarkdown(t *testing.T) {
 			t.Fatalf("expected deterministic markdown output:\n---first---\n%s\n---second---\n%s", first, second)
 		}
 	})
+}
+
+func TestExplainAutoMerge_RedactsInvalidWorkOrderKindDetail(t *testing.T) {
+	rawKind := "sk-TESTONLYNOTREALSECRET1234567890"
+	in := validAutoMergeInput()
+	in.Order.Kind = WorkOrderKind(rawKind)
+	exp := ExplainAutoMerge(in)
+	if exp.Allowed || exp.PrimaryReason != "invalid_work_order_kind" {
+		t.Fatalf("unexpected explanation: %+v", exp)
+	}
+	var found bool
+	for _, c := range exp.Checks {
+		if c.Name != "work_order_kind" {
+			continue
+		}
+		found = true
+		if c.Passed {
+			t.Fatal("expected work_order_kind check to fail")
+		}
+		if strings.Contains(c.Detail, rawKind) {
+			t.Fatalf("expected invalid kind detail to redact raw value, got %q", c.Detail)
+		}
+		if c.Detail != "kind=<invalid>" {
+			t.Fatalf("Detail = %q, want %q", c.Detail, "kind=<invalid>")
+		}
+	}
+	if !found {
+		t.Fatal("work_order_kind check not found in explanation")
+	}
 }
 
 func countUnescapedPipes(s string) int {

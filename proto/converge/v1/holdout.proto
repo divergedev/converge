@@ -63,6 +63,44 @@ message HoldoutProvenance {
   google.protobuf.Timestamp built_at = 6;
 }
 
+message HeaderExtraction {
+  string header_name = 1;      // closed: location | etag | x-request-id | x-correlation-id
+  bool last_path_segment = 2;  // REQUIRED true when header_name == "location"
+}
+
+message VariableExtraction {
+  string var_name = 1;         // ^[a-z][a-z0-9_]{0,31}$
+  oneof source {
+    string json_path = 2;      // ^\$(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[[0-9]{1,4}\]){1,16}$
+    HeaderExtraction header = 3;
+  }
+}
+
+message HttpStep {
+  HttpMethod method = 1;
+  string path = 2;
+  repeated HoldoutHeader headers = 3;
+  bytes body = 4;
+  google.protobuf.Duration max_latency = 5;
+  repeated HoldoutAssertion assertions = 6;
+  repeated VariableExtraction extractions = 7; // max 4/step, 8/scenario
+}
+
+message WaitConditionStep {                    // max 2/scenario
+  HttpStep poll = 1;                           // GET or HEAD only; <= 4 extractions
+  google.protobuf.Duration interval = 2;       // [1s..15s]
+  google.protobuf.Duration timeout = 3;        // [5s..120s]
+}
+
+message HoldoutStep {
+  string id = 1; // ^[a-z0-9][a-z0-9._-]{1,62}$
+  oneof kind {
+    HttpStep http = 2;
+    WaitConditionStep wait_condition = 3;
+  }
+  reserved 4; // reserved for future browser step
+}
+
 message HoldoutScenario {
   string id = 1;
   string repo_pattern = 2;
@@ -73,6 +111,7 @@ message HoldoutScenario {
   google.protobuf.Duration max_latency = 7;
   AuthProfile auth_profile = 8;
   repeated HoldoutAssertion assertions = 9;
+  repeated HoldoutStep steps = 10;
 }
 
 message HoldoutBundle {

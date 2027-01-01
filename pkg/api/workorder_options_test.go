@@ -336,3 +336,29 @@ func TestSubmitWorkOrder_DefaultBudgetIsAuthorized(t *testing.T) {
 		t.Fatalf("legacy status = %d body = %s, want 403 BUDGET_EXCEEDED", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSubmitWorkOrder_InvalidKindRejected(t *testing.T) {
+	ctrl := &spyController{}
+	srv := NewServer(Config{AuthToken: "tok", Controller: ctrl})
+	order := &convergev1.WorkOrder{RunId: "r-bad-kind", Kind: convergev1.WorkOrderKind(9)}
+	for _, req := range []*convergev1.SubmitWorkOrderRequest{
+		{Spec: &convergev1.SubmitWorkOrderRequest_Task{Task: &convergev1.RepoTaskSpec{Order: order, RepoPath: "acme/a"}}},
+		{Spec: &convergev1.SubmitWorkOrderRequest_Fleet{Fleet: &convergev1.FleetRolloutSpec{Order: order}}},
+		{Spec: &convergev1.SubmitWorkOrderRequest_Factory{Factory: &convergev1.FactoryRunSpec{Order: order}}},
+	} {
+		if _, err := srv.SubmitWorkOrder(t.Context(), optionsRequest(req)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("SubmitWorkOrder(invalid kind) err = %v, want InvalidArgument", err)
+		}
+	}
+
+	legacyReq := httptest.NewRequest(http.MethodPost, "/api/v1/workorders", strings.NewReader(`{"kind":"task","task":{"repoPath":"acme/a","order":{"runId":"r-bad-kind","kind":"SSN-123-45-6789"}}}`))
+	legacyReq.Header.Set("Authorization", "Bearer tok")
+	rec := httptest.NewRecorder()
+	srv.LegacyWorkOrderHandler().ServeHTTP(rec, legacyReq)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("legacy invalid kind status = %d (%s), want 400", rec.Code, rec.Body.String())
+	}
+	if ctrl.lastTask != nil || ctrl.lastFleet != nil || ctrl.lastFactory != nil {
+		t.Fatal("controller must not be invoked for invalid WorkOrderKind")
+	}
+}

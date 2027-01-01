@@ -33,10 +33,14 @@ tla:
 		$(TLA_DIR)/FactoryControlPlane_pause_steer.cfg \
 		$(TLA_DIR)/FactoryControlPlane_multi_safety.cfg \
 		$(TLA_DIR)/FactoryControlPlane_train_liveness.cfg \
-		$(TLA_DIR)/FactoryControlPlane_external_adopt.cfg; do \
+		$(TLA_DIR)/FactoryControlPlane_external_adopt.cfg \
+		$(TLA_DIR)/FactoryControlPlane_work_kind_guard.cfg \
+		$(TLA_DIR)/FactoryControlPlane_review_steer.cfg; do \
 		echo "=== TLC: $$cfg ==="; \
 		tlc -workers auto -metadir "$$tmpdir" -config "$$cfg" $(TLA_SPEC); \
 	done; \
+	echo "=== TLC: $(TLA_DIR)/GardenerGovernance.cfg ==="; \
+	tlc -workers auto -metadir "$$tmpdir" -config $(TLA_DIR)/GardenerGovernance.cfg $(TLA_DIR)/GardenerGovernance.tla; \
 	echo "=== TLC: $(TLA_DIR)/MissionGovernance.cfg ==="; \
 	tlc -workers auto -metadir "$$tmpdir" -config $(TLA_DIR)/MissionGovernance.cfg $(TLA_DIR)/MissionGovernance.tla; \
 	echo "=== TLC: $(TLA_DIR)/FactoryControlPlaneArchive.cfg ==="; \

@@ -42,7 +42,8 @@ var defaultProtectedGlobs = []string{
 // protected control-plane, CI, or caller-specified paths touched by a patch.
 //
 // extraPatterns supports exact relative paths (e.g. "buf.yaml"), path prefixes
-// ending in "/" (e.g. "specs/tla/"), or path.Match globs (e.g. "*.secret").
+// ending in "/" (e.g. "specs/tla/"), or segment-aware globs with doublestar
+// ("**") support (e.g. "*.secret", "**/migrations/**").
 func CheckProtectedPaths(changedFiles []string, extraPatterns []string) []string {
 	var hits []string
 	for _, raw := range changedFiles {
@@ -70,11 +71,13 @@ func isProtectedPath(p string, extraPatterns []string) bool {
 		}
 	}
 	for _, pat := range defaultProtectedGlobs {
-		if ok, err := path.Match(pat, lower); err == nil && ok {
+		if ok, err := MatchGlob(pat, lower); err == nil && ok {
 			return true
 		}
-		if ok, err := path.Match(pat, base); err == nil && ok {
-			return true
+		if !strings.Contains(pat, "/") {
+			if ok, err := MatchGlob(pat, base); err == nil && ok {
+				return true
+			}
 		}
 	}
 	for _, rawPat := range extraPatterns {
@@ -88,11 +91,13 @@ func isProtectedPath(p string, extraPatterns []string) bool {
 		if pat == lower || pat == base {
 			return true
 		}
-		if ok, err := path.Match(pat, lower); err == nil && ok {
+		if ok, err := MatchGlob(pat, lower); err == nil && ok {
 			return true
 		}
-		if ok, err := path.Match(pat, base); err == nil && ok {
-			return true
+		if !strings.Contains(pat, "/") {
+			if ok, err := MatchGlob(pat, base); err == nil && ok {
+				return true
+			}
 		}
 	}
 	return false
@@ -171,11 +176,13 @@ func matchesFileGlob(filePath, glob string) bool {
 	}
 	lowerFile := strings.ToLower(filePath)
 	lowerGlob := strings.ToLower(glob)
-	if ok, err := path.Match(lowerGlob, lowerFile); err == nil && ok {
+	if ok, err := MatchGlob(lowerGlob, lowerFile); err == nil && ok {
 		return true
 	}
-	if ok, err := path.Match(lowerGlob, path.Base(lowerFile)); err == nil && ok {
-		return true
+	if !strings.Contains(lowerGlob, "/") {
+		if ok, err := MatchGlob(lowerGlob, path.Base(lowerFile)); err == nil && ok {
+			return true
+		}
 	}
 	return false
 }

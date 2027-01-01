@@ -2521,6 +2521,8 @@ func parseMissionPriorityString(s string) converge.Priority {
 		return converge.PriorityP1Fleet
 	case "p2", "p2_product":
 		return converge.PriorityP2Product
+	case "p3", "p3_backlog":
+		return converge.PriorityP3Backlog
 	default:
 		return converge.PriorityUnspecified
 	}
@@ -2534,6 +2536,8 @@ func missionPriorityToString(p converge.Priority) string {
 		return "p1_fleet"
 	case converge.PriorityP2Product:
 		return "p2_product"
+	case converge.PriorityP3Backlog:
+		return "p3_backlog"
 	default:
 		return ""
 	}

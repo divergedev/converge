@@ -49,6 +49,17 @@ var (
 		string(converge.OriginFactory):  {},
 		string(converge.OriginExternal): {},
 	}
+	allowedEconomicsWorkOrderKinds = map[string]struct{}{
+		string(converge.WorkOrderKindUnspecified):         {},
+		string(converge.WorkOrderKindCVEFix):              {},
+		string(converge.WorkOrderKindDependencyFix):       {},
+		string(converge.WorkOrderKindFleetBump):           {},
+		string(converge.WorkOrderKindTicket):              {},
+		string(converge.WorkOrderKindContractPropagation): {},
+		string(converge.WorkOrderKindAlertRepro):          {},
+		string(converge.WorkOrderKindReviewFixup):         {},
+		string(converge.WorkOrderKindFlakeQuarantine):     {},
+	}
 	allowedEconomicsArchiveModes = map[string]struct{}{
 		ArchiveModeUnspecified:       {},
 		ArchiveModeLinear:            {},
@@ -74,6 +85,7 @@ type RunEconomicsRecord struct {
 	Team                string    `json:"team,omitempty"`
 	Repo                string    `json:"repo"`
 	Origin              string    `json:"origin"`
+	WorkOrderKind       string    `json:"work_order_kind,omitempty"`
 	ArchiveMode         string    `json:"archive_mode"`
 	Outcome             string    `json:"outcome"`
 	Attempts            int       `json:"attempts"`
@@ -110,11 +122,12 @@ type EconomicsSummary struct {
 }
 
 // EconomicsRollup aggregates RunEconomicsRecord entries globally and partitioned
-// by origin and repository.
+// by origin, repository, and optional work_order_kind.
 type EconomicsRollup struct {
 	EconomicsSummary
-	ByOrigin map[string]EconomicsSummary `json:"by_origin"`
-	ByRepo   map[string]EconomicsSummary `json:"by_repo"`
+	ByOrigin        map[string]EconomicsSummary `json:"by_origin"`
+	ByRepo          map[string]EconomicsSummary `json:"by_repo"`
+	ByWorkOrderKind map[string]EconomicsSummary `json:"by_work_order_kind,omitempty"`
 }
 
 // ValidateRunEconomicsRecord validates a RunEconomicsRecord strictly and fails
@@ -133,6 +146,7 @@ func ValidateRunEconomicsRecord(rec RunEconomicsRecord) error {
 		{"team", rec.Team},
 		{"repo", rec.Repo},
 		{"origin", rec.Origin},
+		{"work_order_kind", rec.WorkOrderKind},
 		{"archive_mode", rec.ArchiveMode},
 		{"outcome", rec.Outcome},
 		{"traceparent", rec.Traceparent},
@@ -155,6 +169,9 @@ func ValidateRunEconomicsRecord(rec RunEconomicsRecord) error {
 
 	if _, ok := allowedEconomicsOrigins[rec.Origin]; !ok {
 		return errors.New("economics: invalid origin")
+	}
+	if _, ok := allowedEconomicsWorkOrderKinds[rec.WorkOrderKind]; !ok {
+		return errors.New("economics: invalid work_order_kind")
 	}
 	if _, ok := allowedEconomicsArchiveModes[rec.ArchiveMode]; !ok {
 		return errors.New("economics: invalid archive_mode")
@@ -384,6 +401,7 @@ func AggregateRunEconomics(records []RunEconomicsRecord) EconomicsRollup {
 	var total summaryAccumulator
 	byOriginAcc := make(map[string]*summaryAccumulator)
 	byRepoAcc := make(map[string]*summaryAccumulator)
+	byKindAcc := make(map[string]*summaryAccumulator)
 
 	for _, rec := range records {
 		total.add(rec)
@@ -401,6 +419,15 @@ func AggregateRunEconomics(records []RunEconomicsRecord) EconomicsRollup {
 			byRepoAcc[rec.Repo] = repoAcc
 		}
 		repoAcc.add(rec)
+
+		if rec.WorkOrderKind != "" {
+			kindAcc, ok := byKindAcc[rec.WorkOrderKind]
+			if !ok {
+				kindAcc = &summaryAccumulator{}
+				byKindAcc[rec.WorkOrderKind] = kindAcc
+			}
+			kindAcc.add(rec)
+		}
 	}
 
 	byOrigin := make(map[string]EconomicsSummary, len(byOriginAcc))
@@ -411,10 +438,18 @@ func AggregateRunEconomics(records []RunEconomicsRecord) EconomicsRollup {
 	for k, acc := range byRepoAcc {
 		byRepo[k] = acc.finalize()
 	}
+	var byKind map[string]EconomicsSummary
+	if len(byKindAcc) > 0 {
+		byKind = make(map[string]EconomicsSummary, len(byKindAcc))
+		for k, acc := range byKindAcc {
+			byKind[k] = acc.finalize()
+		}
+	}
 
 	return EconomicsRollup{
 		EconomicsSummary: total.finalize(),
 		ByOrigin:         byOrigin,
 		ByRepo:           byRepo,
+		ByWorkOrderKind:  byKind,
 	}
 }

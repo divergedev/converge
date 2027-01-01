@@ -101,6 +101,9 @@ func RunShadowReplay(ctx context.Context, tickets []ShadowTicket, cfg ShadowConf
 	var diffRatioSamples []float64
 
 	for _, tk := range tickets {
+		if ctx.Err() != nil {
+			break
+		}
 		out := runShadowTicket(ctx, tk, cfg)
 		card.Outcomes = append(card.Outcomes, out)
 		totalAttempts += out.Attempts
@@ -176,6 +179,12 @@ func runShadowTicket(ctx context.Context, tk ShadowTicket, cfg ShadowConfig) Sha
 	var ratioCount int
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+			out.Error = ctx.Err().Error()
+			out.HoldoutPassed = false
+			break
+		}
 		out.Attempts = attempt
 		req := converge.SandboxRequest{
 			RunID:       runID,
@@ -205,6 +214,12 @@ func runShadowTicket(ctx context.Context, tk ShadowTicket, cfg ShadowConfig) Sha
 			out.ChangedLines = cfg.ChangedLines(res)
 		}
 		if err != nil || res.ExitCode != 0 {
+			if err != nil && ctx.Err() != nil {
+				lastErr = ctx.Err()
+				out.Error = ctx.Err().Error()
+				out.HoldoutPassed = false
+				break
+			}
 			continue
 		}
 

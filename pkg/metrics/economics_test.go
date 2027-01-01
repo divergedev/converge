@@ -1,11 +1,14 @@
 package metrics
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/divergedev/converge/pkg/converge"
 )
 
 func float64Ptr(v float64) *float64 {
@@ -452,6 +455,96 @@ func TestAggregateRunEconomics(t *testing.T) {
 	svcB := rollup.ByRepo["acme/svc-b"]
 	if svcB.RunCount != 1 || svcB.MergedCount != 0 {
 		t.Fatalf("unexpected svc-b partition: %+v", svcB)
+	}
+}
+
+func TestRunEconomicsRecord_WorkOrderKindValidationAndRollup(t *testing.T) {
+	// All 9 valid WorkOrderKind values (unspecified + 8 defined) pass validation.
+	validKinds := []converge.WorkOrderKind{
+		converge.WorkOrderKindUnspecified,
+		converge.WorkOrderKindCVEFix,
+		converge.WorkOrderKindDependencyFix,
+		converge.WorkOrderKindFleetBump,
+		converge.WorkOrderKindTicket,
+		converge.WorkOrderKindContractPropagation,
+		converge.WorkOrderKindAlertRepro,
+		converge.WorkOrderKindReviewFixup,
+		converge.WorkOrderKindFlakeQuarantine,
+	}
+	for _, k := range validKinds {
+		rec := validTestEconomicsRecord()
+		rec.WorkOrderKind = string(k)
+		if err := ValidateRunEconomicsRecord(rec); err != nil {
+			t.Fatalf("expected valid work_order_kind %q, got error: %v", k, err)
+		}
+	}
+
+	// Invalid work_order_kind rejected.
+	badKind := validTestEconomicsRecord()
+	badKind.WorkOrderKind = "unknown_kind"
+	if err := ValidateRunEconomicsRecord(badKind); err == nil || !strings.Contains(err.Error(), "invalid work_order_kind") {
+		t.Fatalf("expected invalid work_order_kind error, got %v", err)
+	}
+
+	// DLP rejection on work_order_kind fails closed without leaking raw secret.
+	secret := "sk-TESTONLYNOTREALSECRET1234567890"
+	dlpKind := validTestEconomicsRecord()
+	dlpKind.WorkOrderKind = secret
+	if err := ValidateRunEconomicsRecord(dlpKind); err == nil || !strings.Contains(err.Error(), "secret_token_pattern") || strings.Contains(err.Error(), secret) {
+		t.Fatalf("expected DLP rule code without leaking secret, got %v", err)
+	}
+
+	// Origin remains strictly binary (factory | external).
+	for _, badOrigin := range []string{"alert_repro", "review_fixup", "flake_quarantine"} {
+		rec := validTestEconomicsRecord()
+		rec.Origin = badOrigin
+		if err := ValidateRunEconomicsRecord(rec); err == nil || !strings.Contains(err.Error(), "invalid origin") {
+			t.Fatalf("expected origin=%q rejected, got %v", badOrigin, err)
+		}
+	}
+
+	// ByWorkOrderKind aggregation skips empty WorkOrderKind and partitions non-empty values.
+	r1 := validTestEconomicsRecord()
+	r1.RunID = "r-kind-1"
+	r1.WorkOrderKind = string(converge.WorkOrderKindAlertRepro)
+	r1.Outcome = RunOutcomeEscalated
+	r2 := validTestEconomicsRecord()
+	r2.RunID = "r-kind-2"
+	r2.WorkOrderKind = string(converge.WorkOrderKindAlertRepro)
+	r2.Outcome = RunOutcomeMerged
+	r3 := validTestEconomicsRecord()
+	r3.RunID = "r-kind-3"
+	r3.WorkOrderKind = string(converge.WorkOrderKindCVEFix)
+	r4 := validTestEconomicsRecord()
+	r4.RunID = "r-kind-4"
+	r4.WorkOrderKind = ""
+
+	rollup := AggregateRunEconomics([]RunEconomicsRecord{r1, r2, r3, r4})
+	if len(rollup.ByWorkOrderKind) != 2 {
+		t.Fatalf("expected 2 work_order_kind buckets, got %+v", rollup.ByWorkOrderKind)
+	}
+	if rollup.ByWorkOrderKind[string(converge.WorkOrderKindAlertRepro)].RunCount != 2 {
+		t.Fatalf("unexpected alert_repro count: %+v", rollup.ByWorkOrderKind[string(converge.WorkOrderKindAlertRepro)])
+	}
+	if rollup.ByWorkOrderKind[string(converge.WorkOrderKindCVEFix)].RunCount != 1 {
+		t.Fatalf("unexpected cve_fix count: %+v", rollup.ByWorkOrderKind[string(converge.WorkOrderKindCVEFix)])
+	}
+
+	// MemoryEconomicsStore WorkOrderKind filter.
+	store := NewMemoryEconomicsStore()
+	ctx := context.Background()
+	for _, r := range []RunEconomicsRecord{r1, r2, r3, r4} {
+		if err := store.WriteRunEconomics(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filtered, skipped, err := store.ListRunEconomics(ctx, EconomicsQuery{
+		StartDate:     r1.CompletedAt,
+		EndDate:       r1.CompletedAt,
+		WorkOrderKind: string(converge.WorkOrderKindAlertRepro),
+	})
+	if err != nil || skipped != 0 || len(filtered) != 2 {
+		t.Fatalf("filtered WorkOrderKind query got len=%d skipped=%d err=%v, want len=2", len(filtered), skipped, err)
 	}
 }
 

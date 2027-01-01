@@ -51,7 +51,7 @@ func LeaseWorkflowID(repoPath string) string {
 }
 
 // RepoWriteLeaseWorkflow serializes short-lived default-branch mutations for a single
-// repository with monotonic fencing epochs, strict priority queuing (P0 > P1 > P2),
+// repository with monotonic fencing epochs, strict priority queuing (P0 > P1 > P2 > P3),
 // automatic TTL expiration (LeaseExpires), and loss-free Continue-as-New.
 func RepoWriteLeaseWorkflow(ctx workflow.Context, in RepoWriteLeaseInput) error {
 	leaseTTL := in.LeaseTTL
@@ -256,7 +256,7 @@ func RepoWriteLeaseWorkflow(ctx workflow.Context, in RepoWriteLeaseInput) error 
 }
 
 func normalizePriority(p converge.Priority) converge.Priority {
-	if p == converge.PriorityUnspecified {
+	if p < converge.PriorityP0Security || p > converge.PriorityP3Backlog {
 		return converge.PriorityP2Product
 	}
 	return p

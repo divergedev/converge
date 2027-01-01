@@ -138,6 +138,10 @@ func SanitizeForWORM(rec activities.AuditRecord) activities.AuditRecord {
 	}
 	rec.Order.IntentSummary = ""
 
+	if !rec.Order.Kind.IsValid() {
+		rec.Order.Kind = converge.WorkOrderKindUnspecified
+	}
+
 	if strings.TrimSpace(rec.ReasonCode) == "" {
 		rec.ReasonCode = NormalizeAuditReason(rec.Reason)
 	} else {

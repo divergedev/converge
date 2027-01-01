@@ -55,6 +55,18 @@ message RunSummary {
   string origin = 29;
 }
 
+message RunArtifactSummary {
+  string artifact_id = 1;            // ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$
+  string name = 2;
+  string content_type = 3;           // "image/png" | "image/webp"
+  string sha256 = 4;                 // Lowercase hex SHA-256
+  int64 size_bytes = 5;              // <= 1,048,576 (target <= 524,288 WebP)
+  string kind = 6;                   // "preview_keyframe" | "design_spec" | "holdout_proof"
+  string scenario_id = 7;
+  int32 step_index = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
 message RunDetail {
   RunSummary summary = 1;
   string active_step = 2;
@@ -63,6 +75,7 @@ message RunDetail {
   TaskStateSnapshot snapshot = 5;
   ProofBundle proof = 6;
   repeated RunEvent recent_events = 7;
+  repeated RunArtifactSummary artifacts = 8; // <= 32 entries, sorted by (kind, scenario_id, step_index, artifact_id)
 }
 
 message ActionInboxItem {

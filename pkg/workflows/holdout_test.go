@@ -541,7 +541,7 @@ func TestRepoTaskWorkflow_ProvisionsAndDeletesPreviewForHoldout(t *testing.T) {
 
 		var deleted []string
 		env.OnActivity(acts.EnsurePreview, mock.Anything, mock.Anything).Return(func(_ context.Context, req activities.EnsurePreviewRequest) (activities.EnsurePreviewResult, error) {
-			if req.RepoPath != "acme/platform/shell-bff" || req.CommitSHA != "head444" || req.ChangeID != "92" {
+			if req.RepoPath != "acme/platform/shell-bff" || req.CommitSHA != "head444" || req.ChangeID != "92" || req.Name != "factory-pg-post-preview-auto" {
 				t.Fatalf("unexpected EnsurePreviewRequest: %+v", req)
 			}
 			return activities.EnsurePreviewResult{

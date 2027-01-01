@@ -382,7 +382,10 @@ type PatchInspector struct {
 	ExtraProtectedPaths []string
 	// ImmutablePrefixes blocks any modification, addition, or deletion of files
 	// beneath the specified relative directory prefixes at arbitrary nesting depth.
-	ImmutablePrefixes   []string
+	ImmutablePrefixes []string
+	// HardBlockedPatterns contains doublestar glob patterns matched via converge.MatchGlob
+	// that fail closed with non-retryable ERR_POLICY before pushing.
+	HardBlockedPatterns []string
 	DiffRules           []converge.DiffContentRule
 	BlockOnDiffRuleHits bool
 	DLPInspector        dlp.Inspector
@@ -474,6 +477,14 @@ func (p *PatchInspector) ValidateCheckpoint(ctx context.Context, req activities.
 	normImmutable := normalizeImmutablePrefixes(p.ImmutablePrefixes)
 	extraProtected := append([]string(nil), p.ExtraProtectedPaths...)
 	extraProtected = append(extraProtected, normImmutable...)
+	if hardBlockedHits := CheckHardBlockedPaths(files, p.HardBlockedPatterns); len(hardBlockedHits) > 0 {
+		return activities.ValidateCheckpointResult{
+			Valid:        false,
+			DiffBytes:    len(patch),
+			FilesChanged: files,
+			RejectReason: "checkpoint touches hard-blocked paths: " + strings.Join(hardBlockedHits, ", "),
+		}, temporal.NewNonRetryableApplicationError("checkpoint touches hard-blocked paths: "+strings.Join(hardBlockedHits, ", "), "ERR_POLICY", nil)
+	}
 	if protectedHits := converge.CheckProtectedPaths(files, extraProtected); len(protectedHits) > 0 {
 		return activities.ValidateCheckpointResult{
 			Valid:        false,
@@ -620,6 +631,20 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 	}
 	sort.Strings(files)
 
+	combinedHardBlocked := append([]string(nil), p.HardBlockedPatterns...)
+	combinedHardBlocked = append(combinedHardBlocked, req.HardBlockedPatterns...)
+	if hardBlockedHits := CheckHardBlockedPaths(files, combinedHardBlocked); len(hardBlockedHits) > 0 {
+		return activities.DiffInspectAndPushResult{
+			TouchedProtectedPaths: true,
+			ProtectedHits:         hardBlockedHits,
+			ChangedFilesCount:     len(files),
+		}, temporal.NewNonRetryableApplicationError(
+			"patch touches hard-blocked paths: "+strings.Join(hardBlockedHits, ", "),
+			"ERR_POLICY",
+			nil,
+		)
+	}
+
 	normImmutable := normalizeImmutablePrefixes(p.ImmutablePrefixes)
 	extraProtected := append([]string(nil), p.ExtraProtectedPaths...)
 	extraProtected = append(extraProtected, normImmutable...)
@@ -718,6 +743,10 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 		headSHA, err = p.Pusher.ApplyAndPush(ctx, pushReq)
 	}
 	if err != nil {
+		var appErr *temporal.ApplicationError
+		if errors.As(err, &appErr) && appErr.Type() == "ERR_HUMAN_COMMIT_CONFLICT" && appErr.NonRetryable() {
+			return res, err
+		}
 		if errors.Is(err, ErrHumanPushConflict) {
 			return res, temporal.NewNonRetryableApplicationError(err.Error(), "HumanPushConflict", err)
 		}
@@ -837,7 +866,7 @@ func (l *LocalGitBranchPusher) applyAndPush(ctx context.Context, req ApplyAndPus
 	}
 	refSpec := "HEAD:refs/heads/" + normBranch
 	pushArgs := []string{"push"}
-	if req.ReplaceBranch {
+	if expectedHead != "" {
 		pushArgs = append(pushArgs, fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", normBranch, expectedHead))
 	}
 	pushArgs = append(pushArgs, "origin", refSpec)
@@ -1072,6 +1101,34 @@ func normalizeImmutablePrefixes(prefixes []string) []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// CheckHardBlockedPaths returns sorted files matching any doublestar glob pattern
+// via converge.MatchGlob. Malformed patterns fail closed by matching the file list entry.
+func CheckHardBlockedPaths(changedFiles, patterns []string) []string {
+	if len(changedFiles) == 0 || len(patterns) == 0 {
+		return nil
+	}
+	var hits []string
+	for _, raw := range changedFiles {
+		clean := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
+		if clean == "" {
+			continue
+		}
+		for _, rawPat := range patterns {
+			pat := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(rawPat), "\\", "/"), "/")
+			if pat == "" {
+				continue
+			}
+			ok, err := converge.MatchGlob(pat, clean)
+			if err != nil || ok {
+				hits = append(hits, clean)
+				break
+			}
+		}
+	}
+	sort.Strings(hits)
+	return hits
 }
 
 func checkImmutablePrefixes(changedFiles, prefixes []string) []string {

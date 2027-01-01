@@ -321,6 +321,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 func (s *Server) withHTTPContext(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth.StripUntrustedGatewayHeaders(r)
+		if r.URL != nil && r.URL.Path == convergev1connect.ConvergeServiceGetRunArtifactProcedure {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		ctx := context.WithValue(r.Context(), httpRequestContextKey{}, r)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -731,6 +734,9 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 	switch spec := req.Msg.Spec.(type) {
 	case *convergev1.SubmitWorkOrderRequest_Task:
 		in := RepoTaskInputFromProto(spec.Task)
+		if !in.Order.Kind.IsValid() {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid work_order kind"))
+		}
 		if in.Order.BudgetCentsUSD < 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("budget_cents_usd must not be negative"))
 		}
@@ -766,6 +772,9 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 
 	case *convergev1.SubmitWorkOrderRequest_Fleet:
 		in := FleetRolloutInputFromProto(spec.Fleet)
+		if !in.Order.Kind.IsValid() {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid work_order kind"))
+		}
 		if in.Order.BudgetCentsUSD < 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("budget_cents_usd must not be negative"))
 		}
@@ -794,6 +803,9 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 
 	case *convergev1.SubmitWorkOrderRequest_Factory:
 		in := FactoryRunInputFromProto(spec.Factory)
+		if !in.Order.Kind.IsValid() {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid work_order kind"))
+		}
 		if in.Order.BudgetCentsUSD < 0 {
 			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("budget_cents_usd must not be negative"))
 		}
@@ -1071,6 +1083,10 @@ func (s *Server) LegacyWorkOrderHandler() http.Handler {
 		order, err := extractWorkOrder(req)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if !order.Kind.IsValid() {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid work order kind"})
 			return
 		}
 		if order.BudgetCentsUSD < 0 {

@@ -18,12 +18,13 @@ const defaultEconomicsQueryDays = 7
 
 // EconomicsQuery defines date and scope filters for listing RunEconomicsRecord entries.
 type EconomicsQuery struct {
-	StartDate  time.Time
-	EndDate    time.Time
-	RepoPath   string
-	Origin     string
-	Team       string
-	DataRegion string
+	StartDate     time.Time
+	EndDate       time.Time
+	RepoPath      string
+	Origin        string
+	WorkOrderKind string
+	Team          string
+	DataRegion    string
 }
 
 // EconomicsReader lists validated, DLP-clean RunEconomicsRecord entries for executive FinOps rollups.
@@ -245,6 +246,9 @@ func matchesEconomicsQuery(rec RunEconomicsRecord, q EconomicsQuery) bool {
 		return false
 	}
 	if origin := strings.TrimSpace(q.Origin); origin != "" && !strings.EqualFold(rec.Origin, origin) {
+		return false
+	}
+	if kind := strings.TrimSpace(q.WorkOrderKind); kind != "" && !strings.EqualFold(rec.WorkOrderKind, kind) {
 		return false
 	}
 	if team := strings.TrimSpace(q.Team); team != "" && !strings.EqualFold(rec.Team, team) {

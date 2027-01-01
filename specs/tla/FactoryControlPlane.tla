@@ -15,7 +15,9 @@ CONSTANTS
   BudgetCents,       \* e.g. 50 (or 100 for retry config)
   StepCost,          \* e.g. 50
   MaxPauses,         \* e.g. 0, 1, or 2
-  MaxVerdictSeq      \* e.g. 1 or 2 (bounds monotonic verdictSeq for model checking)
+  MaxVerdictSeq,     \* e.g. 1 or 2 (bounds monotonic verdictSeq for model checking)
+  WorkKinds,         \* e.g. {"standard"} (or {"standard", "alert_repro", "review_fixup", "flake_quarantine"})
+  MaxReviewFixups    \* e.g. 0 (or 2 for review_steer config)
 
 SHAs == 1..MaxSHA
 Regions == {"cell", "remote"}
@@ -63,7 +65,9 @@ VARIABLES
   externalMRClosed,     \* [Runs -> BOOLEAN]
   criteriaSHA,          \* [Runs -> {0} \cup SHAs]
   requiredCriteriaMet,  \* [Runs -> BOOLEAN]
-  externalAuthorsValid  \* [Runs -> BOOLEAN]
+  externalAuthorsValid, \* [Runs -> BOOLEAN]
+  workKind,             \* [Runs -> WorkKinds]
+  reviewFixups          \* [Runs -> 0..MaxReviewFixups]
 
 vars == <<runState, runRepo, runTier, autoMergePolicyAllows, upstreamRun,
           repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
@@ -72,7 +76,7 @@ vars == <<runState, runRepo, runTier, autoMergePolicyAllows, upstreamRun,
           spend, protectedTouch, authorActor, approverActor, mergedBy, sandboxes,
           runRegion, repoRegion, pausedFrom, pauseCount,
           origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-          criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+          criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 Terminal(r) == runState[r] \in TerminalStates
 
@@ -85,6 +89,8 @@ UpstreamBlocked(r) ==
 AutoMergeCoreEligible(r) ==
   /\ runTier[r] = 0
   /\ ~protectedTouch[r]
+  /\ workKind[r] \notin {"alert_repro", "review_fixup", "flake_quarantine"}
+  /\ reviewFixups[r] = 0
   /\ (IF origin[r] = "external"
       THEN /\ ~externalLLMRepaired[r]
            /\ externalAuthorsValid[r]
@@ -145,6 +151,8 @@ Init ==
   /\ criteriaSHA = [r \in Runs |-> 0]
   /\ requiredCriteriaMet = [r \in Runs |-> FALSE]
   /\ externalAuthorsValid = [r \in Runs |-> FALSE]
+  /\ workKind \in [Runs -> WorkKinds]
+  /\ reviewFixups = [r \in Runs |-> 0]
 
 StartBuild(r) ==
   /\ origin[r] = "factory"
@@ -166,7 +174,7 @@ StartBuild(r) ==
                  protectedTouch, authorActor, approverActor, mergedBy,
                  runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 AdoptExternalMR(r, touched, detBot, authorsOK) ==
   /\ origin[r] = "external"
@@ -193,7 +201,7 @@ AdoptExternalMR(r, touched, detBot, authorsOK) ==
                  mergedAtMainSHA, reviewSHA, reviewVerdict, reviewConf,
                  reviewTruncated, verdictSeq, attempts, spend, approverActor, mergedBy,
                  runRegion, repoRegion, pausedFrom, pauseCount, origin,
-                 externalLLMRepaired, externalMRClosed>>
+                 externalLLMRepaired, externalMRClosed, workKind, reviewFixups>>
 
 RecordExternalCIPass(r) ==
   /\ origin[r] = "external"
@@ -209,7 +217,7 @@ RecordExternalCIPass(r) ==
                  protectedTouch, authorActor, approverActor, mergedBy, sandboxes,
                  runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 VerifyProofs(r, met) ==
   /\ origin[r] = "external"
@@ -225,7 +233,7 @@ VerifyProofs(r, met) ==
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 externalAuthorsValid>>
+                 externalAuthorsValid, workKind, reviewFixups>>
 
 RejectOutOfRegion(r) ==
   /\ runState[r] = "INIT"
@@ -238,7 +246,7 @@ RejectOutOfRegion(r) ==
                  spend, protectedTouch, authorActor, approverActor, mergedBy,
                  sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 FinishBuildAndTriggerCI(r, touched) ==
   /\ runState[r] = "BUILDING"
@@ -255,7 +263,7 @@ FinishBuildAndTriggerCI(r, touched) ==
                  reviewVerdict, reviewConf, reviewTruncated, verdictSeq, attempts, spend,
                  authorActor, approverActor, mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 RetryBuild(r) ==
   /\ origin[r] = "factory"
@@ -275,7 +283,7 @@ RetryBuild(r) ==
                  reviewConf, reviewTruncated, verdictSeq, protectedTouch, authorActor,
                  approverActor, mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 BeginPublishMR(r) ==
   /\ runState[r] = "VERIFYING"
@@ -294,7 +302,7 @@ BeginPublishMR(r) ==
                  reviewTruncated, verdictSeq, attempts, spend, protectedTouch, authorActor,
                  approverActor, mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 CommitPublishMR(r) ==
   /\ runState[r] = "PUBLISHING"
@@ -312,7 +320,7 @@ CommitPublishMR(r) ==
                  protectedTouch, approverActor, mergedBy, sandboxes,
                  runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 MainBranchAdvances(p) ==
   /\ \E r \in Runs : ~Terminal(r)
@@ -325,10 +333,11 @@ MainBranchAdvances(p) ==
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 ConcurrentPushInvalidatesMR(r, s) ==
-  /\ runState[r] \in {"PUBLISHED", "MERGING"}
+  /\ (runState[r] \in {"PUBLISHED", "MERGING"} \/
+       (MaxReviewFixups > 0 /\ runState[r] = "ESCALATED" /\ mrHeadSHA[r] # 0))
   /\ s \in SHAs /\ s > mrHeadSHA[r]
   /\ mrHeadSHA' = [mrHeadSHA EXCEPT ![r] = s]
   /\ criteriaSHA' = [criteriaSHA EXCEPT ![r] = 0]
@@ -340,7 +349,7 @@ ConcurrentPushInvalidatesMR(r, s) ==
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 externalAuthorsValid>>
+                 externalAuthorsValid, workKind, reviewFixups>>
 
 RecordReview(r, judge, verdict, conf, trunc) ==
   /\ runState[r] = "PUBLISHED"
@@ -364,7 +373,7 @@ RecordReview(r, judge, verdict, conf, trunc) ==
                  ciSourceSHA, attempts, spend, protectedTouch, authorActor,
                  mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 \* Models a delayed/stale review signal with seq <= verdictSeq[r]; rejected by monotonic guard.
 LateVerdictOverwrite(r, judge, verdict, conf, trunc, seq) ==
@@ -395,7 +404,7 @@ LateReviewRejectionBeforeMerge(r, judge) ==
                  protectedTouch, authorActor, mergedBy, sandboxes, runRegion,
                  repoRegion, pausedFrom, pauseCount, origin, externalDeterministic,
                  externalLLMRepaired, externalMRClosed, criteriaSHA,
-                 requiredCriteriaMet, externalAuthorsValid>>
+                 requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 RetryAfterReviewRejection(r) ==
   /\ origin[r] = "factory"
@@ -424,7 +433,7 @@ RetryAfterReviewRejection(r) ==
                  mergedAtMainSHA, mrHeadSHA, verdictSeq, protectedTouch, authorActor,
                  mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 ExternalRepair(r) ==
   /\ origin[r] = "external"
@@ -451,7 +460,7 @@ ExternalRepair(r) ==
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mergedAtMainSHA, mrHeadSHA, verdictSeq, protectedTouch, authorActor,
                  mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
-                 origin, externalDeterministic, externalMRClosed, externalAuthorsValid>>
+                 origin, externalDeterministic, externalMRClosed, externalAuthorsValid, workKind, reviewFixups>>
 
 BeginAutoMerge(r) ==
   /\ runState[r] = "PUBLISHED"
@@ -470,7 +479,7 @@ BeginAutoMerge(r) ==
                  reviewTruncated, verdictSeq, attempts, spend, protectedTouch, authorActor,
                  approverActor, mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 CommitAutoMerge(r) ==
   /\ runState[r] = "MERGING"
@@ -490,7 +499,7 @@ CommitAutoMerge(r) ==
                  reviewConf, reviewTruncated, verdictSeq, attempts, spend, protectedTouch,
                  authorActor, approverActor, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 LeaseExpires(r) ==
   /\ runState[r] = "MERGING"
@@ -505,7 +514,7 @@ LeaseExpires(r) ==
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 ZombieCommitAutoMerge(r) ==
   /\ runState[r] = "ZOMBIE_MERGING"
@@ -523,7 +532,7 @@ ZombieCommitAutoMerge(r) ==
                  protectedTouch, authorActor, approverActor, sandboxes,
                  runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 AbortStaleMerge(r) ==
   /\ runState[r] \in {"MERGING", "ZOMBIE_MERGING"}
@@ -539,7 +548,7 @@ AbortStaleMerge(r) ==
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 EscalateDraft(r) ==
   /\ runState[r] \in {"BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED"}
@@ -555,7 +564,7 @@ EscalateDraft(r) ==
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 CancelRun(r) ==
   /\ runState[r] \in {"INIT", "BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED", "PAUSED", "MERGING", "ZOMBIE_MERGING"}
@@ -572,7 +581,7 @@ CancelRun(r) ==
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, runRegion, repoRegion, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 PauseRun(r) ==
   /\ runState[r] \in {"INIT", "BUILDING", "VERIFYING", "PUBLISHED"}
@@ -590,7 +599,7 @@ PauseRun(r) ==
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, runRegion, repoRegion,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 ResumeRun(r) ==
   /\ runState[r] = "PAUSED"
@@ -605,7 +614,37 @@ ResumeRun(r) ==
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, runRegion, repoRegion, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
+
+ReviewFixupSteer(r) ==
+  /\ origin[r] = "factory"
+  /\ runState[r] \in {"PUBLISHED", "ESCALATED"}
+  /\ repoLeaseHolder[runRepo[r]] # r
+  /\ mrHeadSHA[r] # 0
+  /\ verifiedSHA[r] # 0
+  /\ mrHeadSHA[r] = verifiedSHA[r]
+  /\ reviewFixups[r] < MaxReviewFixups
+  /\ attempts[r] < MaxAttempts
+  /\ spend[r] + StepCost <= BudgetCents
+  /\ runState' = [runState EXCEPT ![r] = "BUILDING"]
+  /\ reviewFixups' = [reviewFixups EXCEPT ![r] = @ + 1]
+  /\ attempts' = [attempts EXCEPT ![r] = @ + 1]
+  /\ spend' = [spend EXCEPT ![r] = @ + StepCost]
+  /\ verifiedSHA' = [verifiedSHA EXCEPT ![r] = 0]
+  /\ ciSourceSHA' = [ciSourceSHA EXCEPT ![r] = 0]
+  /\ reviewSHA' = [reviewSHA EXCEPT ![r] = 0]
+  /\ reviewVerdict' = [reviewVerdict EXCEPT ![r] = "NONE"]
+  /\ reviewConf' = [reviewConf EXCEPT ![r] = 0]
+  /\ reviewTruncated' = [reviewTruncated EXCEPT ![r] = FALSE]
+  /\ approverActor' = [approverActor EXCEPT ![r] = "NONE"]
+  /\ mrBaseSHA' = [mrBaseSHA EXCEPT ![r] = mainHeadSHA[runRepo[r]]]
+  /\ sandboxes' = [sandboxes EXCEPT ![r] = {"builder"}]
+  /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
+                 repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
+                 mergedAtMainSHA, mrHeadSHA, verdictSeq, protectedTouch, authorActor,
+                 mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
+                 origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind>>
 
 PreemptSteer(r) ==
   /\ origin[r] = "factory"
@@ -630,7 +669,7 @@ PreemptSteer(r) ==
                  mergedAtMainSHA, mrHeadSHA, verdictSeq, protectedTouch, authorActor,
                  mergedBy, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 PauseTimeoutCancel(r) ==
   /\ runState[r] = "PAUSED"
@@ -644,7 +683,7 @@ PauseTimeoutCancel(r) ==
                  attempts, spend, protectedTouch, authorActor, approverActor,
                  mergedBy, runRegion, repoRegion, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 CancelBlockedDownstream(r) ==
   /\ runState[r] = "INIT"
@@ -657,7 +696,7 @@ CancelBlockedDownstream(r) ==
                  reviewTruncated, verdictSeq, attempts, spend, protectedTouch, authorActor,
                  approverActor, mergedBy, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 HumanMergeEscalated(r) ==
   /\ runState[r] = "ESCALATED"
@@ -673,7 +712,7 @@ HumanMergeEscalated(r) ==
                  reviewTruncated, verdictSeq, attempts, spend, protectedTouch, authorActor,
                  approverActor, sandboxes, runRegion, repoRegion, pausedFrom, pauseCount,
                  origin, externalDeterministic, externalLLMRepaired, externalMRClosed,
-                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid>>
+                 criteriaSHA, requiredCriteriaMet, externalAuthorsValid, workKind, reviewFixups>>
 
 Done ==
   /\ \A r \in Runs : Terminal(r)
@@ -710,6 +749,7 @@ Next ==
        \/ PauseRun(r)
        \/ ResumeRun(r)
        \/ PreemptSteer(r)
+       \/ ReviewFixupSteer(r)
        \/ PauseTimeoutCancel(r)
        \/ CancelBlockedDownstream(r)
        \/ HumanMergeEscalated(r)
@@ -798,6 +838,14 @@ NoExternalMergeWithoutRequiredCriteria ==
   \A r \in Runs :
     (origin[r] = "external" /\ runState[r] = "MERGED" /\ mergedBy[r] = "bot") =>
       (requiredCriteriaMet[r] /\ externalAuthorsValid[r])
+
+NoBotAutoMergeForDisallowedWorkKind ==
+  \A r \in Runs :
+    (runState[r] = "MERGED" /\ mergedBy[r] = "bot") =>
+      (workKind[r] \notin {"alert_repro", "review_fixup", "flake_quarantine"} /\ reviewFixups[r] = 0)
+
+BoundedReviewFixups ==
+  \A r \in Runs : reviewFixups[r] <= MaxReviewFixups
 
 \* --- Liveness & Temporal Safety ---
 EventuallyTerminates ==
